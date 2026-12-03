@@ -158,3 +158,33 @@ test("can find plugins beyond the initially visible cards", async (t) => {
   await view.settle();
   assert.equal(view.cards().length, 13);
 });
+
+test("finds Computer Use in Public and opens its bundled setup", async (t) => {
+  const view = renderer(t);
+  const computerUseLink = "codex://plugins/computer-use@openai-bundled";
+  view.install({
+    ...catalog,
+    computerUseLink,
+    plugins: [
+      ...catalog.plugins,
+      { name: "computer-use", displayName: "Community mirror of Computer Use" },
+    ],
+  });
+  view.searchFor("compute use");
+  await view.settle();
+  assert.deepEqual(view.cards(), ["Computer Use"]);
+  view.doc.querySelector(`${results} button`).click();
+  assert.equal(view.messages.length, 1);
+  assert.equal(view.messages[0].type, "open-in-browser");
+  assert.equal(view.messages[0].url, computerUseLink);
+
+  view.doc.querySelector("#native-list").insertAdjacentHTML(
+    "beforeend", '<button><span class="truncate">Computer Use</span></button>',
+  );
+  await view.settle();
+  assert.deepEqual(view.cards(), []);
+
+  view.selectPublic(false);
+  await view.settle();
+  assert.equal(view.doc.querySelector(results), null);
+});

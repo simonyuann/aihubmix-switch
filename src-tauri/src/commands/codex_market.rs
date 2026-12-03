@@ -440,10 +440,16 @@ fn public_plugins_script(root: &Path) -> Option<String> {
             })
         })
         .collect();
-    if plugins.is_empty() {
+    let computer_use_link = cfg!(any(target_os = "macos", target_os = "windows"))
+        .then_some(crate::codex_desktop::COMPUTER_USE_PLUGIN_LINK);
+    if plugins.is_empty() && computer_use_link.is_none() {
         return None;
     }
-    let payload = json!({"marketplacePath": marketplace_path.to_str()?, "plugins": plugins});
+    let payload = json!({
+        "marketplacePath": marketplace_path.to_str()?,
+        "plugins": plugins,
+        "computerUseLink": computer_use_link,
+    });
     let adapter = include_str!("../../resources/codex_zh/public-plugins.js").trim_end();
     Some(format!("({adapter})({payload})"))
 }
@@ -982,6 +988,13 @@ mod tests {
                 {"name": "hello", "displayName": "Hello <Studio>", "description": "Plugin description"},
             ])
         );
+        #[cfg(any(target_os = "macos", target_os = "windows"))]
+        assert_eq!(
+            payload["computerUseLink"],
+            crate::codex_desktop::COMPUTER_USE_PLUGIN_LINK
+        );
+        #[cfg(not(any(target_os = "macos", target_os = "windows")))]
+        assert!(payload["computerUseLink"].is_null());
         fs::write(root.join("catalog-revision"), "other-revision").unwrap();
         assert_eq!(desktop_payload(&root)["plugins"][0]["displayName"], "");
     }

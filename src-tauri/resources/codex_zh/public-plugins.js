@@ -23,6 +23,12 @@ function installPublicPluginCards(catalog) {
   const normalize = (text) => (text ?? "").normalize("NFKC").trim().toLowerCase();
   const tabName = (tab) => normalize(tab.getAttribute("aria-label") || tab.textContent);
   const isVisible = (element) => !element.closest("[hidden], [aria-hidden='true'], [inert]");
+  const computerUse = typeof catalog.computerUseLink === "string"
+    ? { name: "computer-use", displayName: "Computer Use", description: "OpenAI" }
+    : null;
+  const plugins = computerUse
+    ? [computerUse, ...catalog.plugins.filter((plugin) => plugin.name !== computerUse.name)]
+    : catalog.plugins;
 
   let cards;
   let lastPublic = false;
@@ -78,11 +84,11 @@ function installPublicPluginCards(catalog) {
     return null;
   }
 
-  function openPlugin(name) {
-    const url = new URL("codex://plugins/" + name);
+  function pluginUrl(plugin) {
+    if (plugin === computerUse) return catalog.computerUseLink;
+    const url = new URL("codex://plugins/" + plugin.name);
     url.searchParams.set("marketplacePath", catalog.marketplacePath);
-    // The desktop handles this URL in the current app and opens its local plugin detail.
-    window.electronBridge.sendMessageFromView({ type: "open-in-browser", url: url.href });
+    return url.href;
   }
 
   function textNode(tag, style, text) {
@@ -103,7 +109,9 @@ function installPublicPluginCards(catalog) {
     if (plugin.description) {
       action.append(textNode("span", "line-clamp-2 text-sm text-secondary", plugin.description));
     }
-    action.addEventListener("click", () => openPlugin(plugin.name));
+    action.addEventListener("click", () => {
+      window.electronBridge.sendMessageFromView({ type: "open-in-browser", url: pluginUrl(plugin) });
+    });
     return action;
   }
 
@@ -132,8 +140,9 @@ function installPublicPluginCards(catalog) {
         ]),
     );
     const terms = query.split(/\s+/).filter(Boolean);
-    const matches = catalog.plugins.filter((plugin) => {
+    const matches = plugins.filter((plugin) => {
       if (!/^[a-z0-9][a-z0-9-]{0,127}$/.test(plugin.name)) return false;
+      if (plugin === computerUse && nativeLabels.has(normalize(plugin.displayName))) return false;
       const label = normalize([plugin.name, plugin.displayName, plugin.description].join(" "));
       return terms.every((term) => label.includes(term));
     });

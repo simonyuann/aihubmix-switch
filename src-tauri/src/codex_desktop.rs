@@ -1107,7 +1107,6 @@ async fn launch_macos(
     ))
 }
 
-#[cfg(any(target_os = "macos", target_os = "windows"))]
 pub(crate) const COMPUTER_USE_PLUGIN_LINK: &str = "codex://plugins/computer-use@openai-bundled";
 
 #[tauri::command]
