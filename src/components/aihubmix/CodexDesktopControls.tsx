@@ -27,13 +27,19 @@ function startMessage(
   if (result.status === "unsupported")
     return "当前系统或 Codex 版本暂不支持从这里启动。";
 
-  if (preferences.language === "system") return "";
+  const pluginMessage =
+    preferences.plugins && result.plugins === "not_confirmed"
+      ? "「公开」中的本机插件展示尚未确认。"
+      : "";
+  if (preferences.language === "system") return pluginMessage;
   if (result.locale === "applied") {
-    return preferences.language === "zh-CN"
-      ? "已确认 Codex 界面显示简体中文。"
-      : "已确认 Codex 界面显示英文。";
+    const languageMessage =
+      preferences.language === "zh-CN"
+        ? "已确认 Codex 界面显示简体中文。"
+        : "已确认 Codex 界面显示英文。";
+    return languageMessage + pluginMessage;
   }
-  return result.message || "界面语言未能确认，请在 Codex 中检查。";
+  return (result.message || "界面语言未能确认，请在 Codex 中检查。") + pluginMessage;
 }
 
 const safeLaunchErrors = new Set([

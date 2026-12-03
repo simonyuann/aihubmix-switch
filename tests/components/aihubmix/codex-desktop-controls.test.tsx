@@ -205,7 +205,7 @@ describe("Codex Desktop controls", () => {
     expect(screen.queryByText("插件包下载中断")).not.toBeInTheDocument();
     expect(screen.queryByText(/正在准备插件库/)).not.toBeInTheDocument();
   });
-  it("launches with the requested preferences and omits unverified plugin status", async () => {
+  it("launches with the requested preferences and shows when Public placement is unconfirmed", async () => {
     setCodexDesktopPreferences({ language: "zh-CN", plugins: true, executablePath: "" });
     backend.invoke.mockImplementation((command: string) => {
       if (command === "codex_desktop_status") return Promise.resolve({ installed: true, running: false, platform: "macos" });
@@ -219,7 +219,7 @@ describe("Codex Desktop controls", () => {
       expect(screen.getByRole("button", { name: "启动 Codex" })).toBeEnabled(),
     );
     expect(screen.getByRole("status")).toHaveTextContent("已确认 Codex 界面显示简体中文");
-    expect(screen.getByRole("status")).not.toHaveTextContent("插件");
+    expect(screen.getByRole("status")).toHaveTextContent("「公开」中的本机插件展示尚未确认。");
   });
 
   it("explains when an automatic quit is unsuccessful", async () => {

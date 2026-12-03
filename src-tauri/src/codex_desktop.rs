@@ -325,8 +325,11 @@ pub async fn codex_desktop_status(
 }
 
 /// Keep both reservations open until their port numbers are known to be distinct.
-pub(crate) fn locale_ports(language: &str) -> Result<(Option<u16>, Option<u16>), String> {
-    if language == "system" {
+pub(crate) fn desktop_debug_ports(
+    language: &str,
+    public_plugins: bool,
+) -> Result<(Option<u16>, Option<u16>), String> {
+    if language == "system" && !public_plugins {
         return Ok((None, None));
     }
     let bind = || {
@@ -845,22 +848,7 @@ async fn apply_locale_inner(
         .redirect(reqwest::redirect::Policy::none())
         .build()
         .map_err(|_| "无法建立增强连接")?;
-    // Linux may advertise the extension worker well before the first desktop
-    // window exists. Reuse the same verified lookup for up to four 30 s windows.
-    #[cfg(target_os = "linux")]
-    let target = {
-        let page = || wait_target(&client, port, pid, "page", true);
-        let mut result = page().await;
-        for _ in 1..4 {
-            if result.is_ok() {
-                break;
-            }
-            result = page().await;
-        }
-        result?
-    };
-    #[cfg(not(target_os = "linux"))]
-    let target = wait_target(&client, port, pid, "page", true).await?;
+    let target = wait_startup_renderer(&client, port, pid).await?;
     let renderer = CdpClient::connect(&target, port).await?;
     let locale = run_codex_zncn(client.clone(), port, pid, language, renderer);
     let Some(inspector) = inspector else {
@@ -904,7 +892,7 @@ async fn close_node_inspector(port: u16, pid: u32) {
     let _ = tokio::time::timeout(Duration::from_secs(4), close).await;
 }
 
-pub(crate) async fn apply_locale(
+async fn apply_locale(
     port: u16,
     inspector: Option<u16>,
     pid: u32,
@@ -918,23 +906,31 @@ pub(crate) async fn apply_locale(
     result
 }
 
-/// Install an independently reviewed renderer adapter into the already
-/// verified Codex page. The adapter must report an explicit `{status:"ok"}`
-/// before callers mark it active. A market configuration alone is not proof
-/// that Codex Desktop actually loaded the adapter.
-#[allow(dead_code)]
-pub(crate) async fn install_renderer_bootstrap(
+async fn wait_startup_renderer(
+    client: &reqwest::Client,
     port: u16,
     pid: u32,
-    source: &str,
-) -> Result<bool, String> {
+) -> Result<String, String> {
+    // On Linux an extension worker sometimes starts well before the desktop.
+    let attempts = if cfg!(target_os = "linux") { 4 } else { 1 };
+    let mut result = wait_target(client, port, pid, "page", true).await;
+    for _ in 1..attempts {
+        if result.is_ok() {
+            break;
+        }
+        result = wait_target(client, port, pid, "page", true).await;
+    }
+    result
+}
+
+async fn install_renderer_bootstrap(port: u16, pid: u32, source: &str) -> Result<bool, String> {
     let client = reqwest::Client::builder()
         .no_proxy()
         .timeout(Duration::from_secs(2))
         .redirect(reqwest::redirect::Policy::none())
         .build()
         .map_err(|_| "无法建立增强连接")?;
-    let target = wait_target(&client, port, pid, "page", true).await?;
+    let target = wait_startup_renderer(&client, port, pid).await?;
     let mut cdp = CdpClient::connect(&target, port).await?;
     cdp.call(
         "Page.addScriptToEvaluateOnNewDocument",
@@ -946,6 +942,42 @@ pub(crate) async fn install_renderer_bootstrap(
         retain_registered_script_session(cdp);
     }
     Ok(installed)
+}
+
+pub(crate) async fn apply_desktop_enhancements(
+    renderer: Option<u16>,
+    inspector: Option<u16>,
+    pid: u32,
+    language: &str,
+    platform: &str,
+    public_plugins_script: Option<&str>,
+) -> (Result<bool, String>, bool) {
+    let Some(port) = renderer else {
+        return (Ok(false), false);
+    };
+    let locale = async {
+        if language == "system" {
+            return Ok(false);
+        }
+        apply_locale(port, inspector, pid, language, platform).await
+    };
+    let public_plugins = async {
+        let Some(script) = public_plugins_script else {
+            return false;
+        };
+        install_renderer_bootstrap(port, pid, script)
+            .await
+            .unwrap_or(false)
+    };
+    tokio::join!(locale, public_plugins)
+}
+
+pub(crate) fn desktop_plugin_status(enabled: bool, adapter_loaded: bool) -> &'static str {
+    match (enabled, adapter_loaded) {
+        (true, true) => "configured",
+        (true, false) => "not_confirmed",
+        (false, _) => "not_requested",
+    }
 }
 
 #[cfg(target_os = "macos")]
@@ -988,10 +1020,9 @@ async fn launch_macos(
         ));
     }
     prepare_language_preference(db, language).await;
-    // Plugin intent alone has no verified renderer adapter, so it must not
-    // expose a debugging interface that would not perform any useful work.
-    let enhanced = language != "system";
-    let (renderer, inspector) = locale_ports(language)?;
+    let public_plugins =
+        crate::commands::codex_market::desktop_public_plugins_script(plugins).await;
+    let (renderer, inspector) = desktop_debug_ports(language, public_plugins.is_some())?;
     let mut command = std::process::Command::new("/usr/bin/open");
     // The marketplace installer and provider switcher both use this exact
     // Codex home. LaunchServices does not necessarily inherit our process
@@ -1012,7 +1043,9 @@ async fn launch_macos(
         if let Some(inspector) = inspector {
             command.arg(format!("--inspect=127.0.0.1:{inspector}"));
         }
-        command.arg(format!("--lang={language}"));
+        if language != "system" {
+            command.arg(format!("--lang={language}"));
+        }
     }
     let status = command
         .stdout(std::process::Stdio::null())
@@ -1035,38 +1068,33 @@ async fn launch_macos(
             "partial",
             "not_confirmed",
             "not_confirmed",
-            if enhanced {
+            if renderer.is_some() {
                 "已请求启动 Codex，但无法确认进程或关闭调试接口；请检查桌面。其他本机进程可能访问该接口，退出 Codex 后关闭。"
             } else {
                 "已请求启动 Codex，但无法确认进程；请检查桌面。"
             },
         ));
     };
+    let (locale_result, plugins_loaded) = apply_desktop_enhancements(
+        renderer,
+        inspector,
+        pid,
+        language,
+        "macos",
+        public_plugins.as_deref(),
+    )
+    .await;
     let locale = if language == "system" {
         "not_requested"
+    } else if locale_result.unwrap_or(false) {
+        "applied"
     } else {
-        match apply_locale(
-            renderer.expect("enhanced launch has renderer port"),
-            inspector,
-            pid,
-            language,
-            "macos",
-        )
-        .await
-        {
-            Ok(true) => "applied",
-            Ok(false) | Err(_) => "not_confirmed",
-        }
-    };
-    let plugin_status = if plugins {
-        "configured"
-    } else {
-        "not_requested"
+        "not_confirmed"
     };
     let partial = locale == "not_confirmed";
     let message = if partial {
         "Codex 已启动，界面语言尚未确认。本机其他进程可能访问增强调试接口，退出 Codex 后关闭。"
-    } else if enhanced {
+    } else if locale == "applied" {
         "Codex 已启动并确认语言设置。本机其他进程可能访问增强调试接口，退出 Codex 后关闭。"
     } else {
         "Codex 已启动。"
@@ -1074,7 +1102,7 @@ async fn launch_macos(
     Ok(outcome(
         if partial { "partial" } else { "started" },
         locale,
-        plugin_status,
+        desktop_plugin_status(plugins, plugins_loaded),
         message,
     ))
 }
@@ -1212,9 +1240,16 @@ mod tests {
 
     #[test]
     fn debug_ports_match_the_language_request() {
-        assert_eq!(locale_ports("system").unwrap(), (None, None));
-        assert!(matches!(locale_ports("en-US").unwrap(), (Some(_), None)));
-        let (Some(renderer), Some(menu)) = locale_ports("zh-CN").unwrap() else {
+        assert_eq!(desktop_debug_ports("system", false).unwrap(), (None, None));
+        assert!(matches!(
+            desktop_debug_ports("system", true).unwrap(),
+            (Some(_), None)
+        ));
+        assert!(matches!(
+            desktop_debug_ports("en-US", false).unwrap(),
+            (Some(_), None)
+        ));
+        let (Some(renderer), Some(menu)) = desktop_debug_ports("zh-CN", true).unwrap() else {
             panic!("Chinese renderer and menu each need a loopback port");
         };
         assert_ne!(renderer, menu);
@@ -1520,13 +1555,17 @@ mod tests {
                     .is_err()
             );
         });
-        assert!(install_renderer_bootstrap(
-            port,
+        let (locale, public_plugins) = apply_desktop_enhancements(
+            Some(port),
+            None,
             std::process::id(),
-            "JSON.stringify({status:'ok'})"
+            "system",
+            std::env::consts::OS,
+            Some("JSON.stringify({status:'ok'})"),
         )
-        .await
-        .unwrap());
+        .await;
+        assert!(!locale.unwrap());
+        assert!(public_plugins);
         server.await.unwrap();
     }
 }

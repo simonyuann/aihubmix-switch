@@ -1,7 +1,10 @@
 //! Desktop launch on non-macOS platforms. Never reads or changes user credentials.
 #[cfg(target_os = "windows")]
 use crate::codex_desktop::prepare_restart;
-use crate::codex_desktop::{apply_locale, locale_ports, outcome, DesktopStatus, LaunchOutcome};
+use crate::codex_desktop::{
+    apply_desktop_enhancements, desktop_debug_ports, desktop_plugin_status, outcome, DesktopStatus,
+    LaunchOutcome,
+};
 use std::path::PathBuf;
 
 #[cfg(target_os = "linux")]
@@ -265,11 +268,13 @@ pub(crate) async fn launch(
         command.env("PATH", crate::codex_plugin_runtime::launch_path(&node)?);
     }
     crate::codex_desktop::prepare_language_preference(db, language).await;
-    let (renderer, inspector) = locale_ports(language)?;
+    let public_plugins =
+        crate::commands::codex_market::desktop_public_plugins_script(plugins).await;
+    let (renderer, inspector) = desktop_debug_ports(language, public_plugins.is_some())?;
     if let Some(port) = renderer {
         // Use upstream's X11 mode when XWayland or X11 is available; preserve
         // explicit input-method choices and support Wayland-only sessions.
-        if x11 {
+        if language != "system" && x11 {
             command.arg("--ozone-platform=x11");
             if !env_set("GTK_IM_MODULE")
                 && !env_set("XMODIFIERS")
@@ -285,8 +290,10 @@ pub(crate) async fn launch(
         }
         command
             .arg("--remote-debugging-address=127.0.0.1")
-            .arg(format!("--remote-debugging-port={port}"))
-            .arg(format!("--lang={language}"));
+            .arg(format!("--remote-debugging-port={port}"));
+        if language != "system" {
+            command.arg(format!("--lang={language}"));
+        }
     }
     if let Some(port) = inspector {
         command.arg(format!("--inspect=127.0.0.1:{port}"));
@@ -301,27 +308,27 @@ pub(crate) async fn launch(
     {
         return Err("无法启动 Codex Desktop".into());
     }
-    let locale = if let Some(port) = renderer {
-        if apply_locale(port, inspector, pid, language, "linux")
-            .await
-            .unwrap_or(false)
-        {
-            "applied"
-        } else {
-            "not_confirmed"
-        }
-    } else {
+    let (locale_result, plugins_loaded) = apply_desktop_enhancements(
+        renderer,
+        inspector,
+        pid,
+        language,
+        "linux",
+        public_plugins.as_deref(),
+    )
+    .await;
+    let locale = if language == "system" {
         "not_requested"
+    } else if locale_result.unwrap_or(false) {
+        "applied"
+    } else {
+        "not_confirmed"
     };
     let partial = locale == "not_confirmed";
     Ok(outcome(
         if partial { "partial" } else { "started" },
         locale,
-        if plugins {
-            "configured"
-        } else {
-            "not_requested"
-        },
+        desktop_plugin_status(plugins, plugins_loaded),
         if partial {
             "Codex 已启动，界面语言尚未确认。"
         } else {
@@ -885,7 +892,9 @@ pub(crate) async fn launch(
         ));
     }
     crate::codex_desktop::prepare_language_preference(db, language).await;
-    let (renderer, inspector) = locale_ports(language)?;
+    let public_plugins =
+        crate::commands::codex_market::desktop_public_plugins_script(plugins).await;
+    let (renderer, inspector) = desktop_debug_ports(language, public_plugins.is_some())?;
     let mut args = Vec::new();
     if let Some(port) = renderer {
         args.push("--remote-debugging-address=127.0.0.1".to_string());
@@ -902,9 +911,19 @@ pub(crate) async fn launch(
     })
     .await
     .map_err(|_| "无法启动 Codex Desktop".to_string())??;
-    let (status, locale, message) = match renderer {
-        None => ("started", "not_requested", "Codex 已启动。"),
-        Some(port) => match apply_locale(port, inspector, pid, language, "windows").await {
+    let (locale_result, plugins_loaded) = apply_desktop_enhancements(
+        renderer,
+        inspector,
+        pid,
+        language,
+        "windows",
+        public_plugins.as_deref(),
+    )
+    .await;
+    let (status, locale, message) = if language == "system" {
+        ("started", "not_requested", "Codex 已启动。")
+    } else {
+        match locale_result {
             Ok(true) => ("started", "applied", "已确认 Codex 界面语言。"),
             Ok(false) => (
                 "partial",
@@ -919,16 +938,12 @@ pub(crate) async fn launch(
                     "Codex 已启动，未能连接汉化接口。请完全退出后重试。",
                 )
             }
-        },
+        }
     };
     Ok(outcome(
         status,
         locale,
-        if plugins {
-            "configured"
-        } else {
-            "not_requested"
-        },
+        desktop_plugin_status(plugins, plugins_loaded),
         message,
     ))
 }

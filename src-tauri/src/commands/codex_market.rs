@@ -6,7 +6,9 @@
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 use std::{
-    collections::HashSet,
+    collections::{HashMap, HashSet},
+    fs,
+    io::Read,
     path::{Path, PathBuf},
     time::Duration,
 };
@@ -23,6 +25,7 @@ const GIT_URL: &str = "https://github.com/BigPizzaV3/CodexPlusPlusPluginCache.gi
 const MAX_JSON_BYTES: usize = 8 * 1024 * 1024;
 const MAX_PLUGIN_BYTES: u64 = 512 * 1024 * 1024;
 const OWNER_MARKER: &str = "AIHubMix community marketplace v1\n";
+const PUBLIC_DISPLAY_INDEX: &str = "public-display-index.json";
 const GIT_NETWORK_ERROR: &str = "CODEX_MARKET_GIT_NETWORK_ERROR";
 static MARKET_LOCK: Mutex<()> = Mutex::const_new(());
 
@@ -120,6 +123,48 @@ pub struct MarketSetup {
     official_ready: bool,
     revision: String,
     restart_required: bool,
+}
+
+#[derive(Deserialize, Serialize)]
+#[serde(rename_all = "camelCase")]
+struct DesktopPluginCard {
+    name: String,
+    display_name: String,
+    description: String,
+}
+
+impl From<PublicPlugin> for DesktopPluginCard {
+    fn from(plugin: PublicPlugin) -> Self {
+        Self {
+            name: plugin.name,
+            display_name: card_text(&plugin.display_name, 160),
+            description: card_text(&plugin.description, 320),
+        }
+    }
+}
+
+#[derive(Deserialize, Serialize)]
+struct DesktopDisplayIndex {
+    revision: String,
+    plugins: Vec<DesktopPluginCard>,
+}
+
+fn card_text(text: &str, limit: usize) -> String {
+    text.trim().chars().take(limit).collect()
+}
+
+fn display_index(index: &Index) -> DesktopDisplayIndex {
+    let mut plugins = index
+        .plugins
+        .iter()
+        .cloned()
+        .map(|p| p.public(None))
+        .collect();
+    official::extend_list(&mut plugins, None);
+    DesktopDisplayIndex {
+        revision: index.revision.clone(),
+        plugins: plugins.into_iter().map(DesktopPluginCard::from).collect(),
+    }
 }
 
 fn valid_slug(s: &str) -> bool {
@@ -275,6 +320,142 @@ fn reject_link_or_non_dir(path: &Path) -> Result<(), String> {
 }
 fn managed_root() -> PathBuf {
     crate::config::get_app_config_dir().join("codex-community-market-v1")
+}
+
+fn read_regular_file(path: &Path, limit: usize) -> Option<Vec<u8>> {
+    let metadata = fs::symlink_metadata(path).ok()?;
+    if !metadata.is_file() || metadata.len() > limit as u64 {
+        return None;
+    }
+    let mut bytes = Vec::new();
+    fs::File::open(path)
+        .ok()?
+        .take(limit as u64 + 1)
+        .read_to_end(&mut bytes)
+        .ok()?;
+    (bytes.len() <= limit).then_some(bytes)
+}
+
+fn local_descriptor(root: &Path, item: &Value) -> Option<Value> {
+    let source = &item["source"];
+    if source["source"] != "local" {
+        return None;
+    }
+    let relative = source["path"].as_str()?.strip_prefix("./")?;
+    if !valid_plugin_path(relative) {
+        return None;
+    }
+    let mut directory = root.to_path_buf();
+    for part in relative.split('/').chain([".codex-plugin"]) {
+        directory.push(part);
+        if !fs::symlink_metadata(&directory).ok()?.is_dir() {
+            return None;
+        }
+    }
+    let descriptor: Value = serde_json::from_slice(&read_regular_file(
+        &directory.join("plugin.json"),
+        64 * 1024,
+    )?)
+    .ok()?;
+    (descriptor["name"] == item["name"]).then_some(descriptor)
+}
+
+fn public_plugins_script(root: &Path) -> Option<String> {
+    if !root.is_absolute()
+        || !fs::symlink_metadata(root).ok()?.is_dir()
+        || read_regular_file(&root.join(".aihubmix-owned"), OWNER_MARKER.len())?
+            != OWNER_MARKER.as_bytes()
+    {
+        return None;
+    }
+    let agents = root.join(".agents");
+    let directory = agents.join("plugins");
+    if !fs::symlink_metadata(agents).ok()?.is_dir()
+        || !fs::symlink_metadata(&directory).ok()?.is_dir()
+    {
+        return None;
+    }
+    let marketplace_path = directory.join("marketplace.json");
+    let manifest: Value =
+        serde_json::from_slice(&read_regular_file(&marketplace_path, MAX_JSON_BYTES)?).ok()?;
+    if manifest["name"] != MARKET {
+        return None;
+    }
+
+    let revision = read_regular_file(&root.join("catalog-revision"), 64).unwrap_or_default();
+    let mut metadata: HashMap<_, _> =
+        read_regular_file(&root.join(PUBLIC_DISPLAY_INDEX), MAX_JSON_BYTES)
+            .and_then(|bytes| serde_json::from_slice::<DesktopDisplayIndex>(&bytes).ok())
+            .filter(|index| index.revision.as_bytes() == revision)
+            .map(|index| {
+                index
+                    .plugins
+                    .into_iter()
+                    .map(|p| (p.name.clone(), p))
+                    .collect()
+            })
+            .unwrap_or_default();
+    let mut known = Vec::new();
+    official::extend_list(&mut known, None);
+    for plugin in known {
+        metadata
+            .entry(plugin.name.clone())
+            .or_insert_with(|| plugin.into());
+    }
+
+    let mut seen = HashSet::new();
+    let plugins: Vec<_> = manifest["plugins"]
+        .as_array()?
+        .iter()
+        .filter_map(|item| {
+            let name = item["name"].as_str().filter(|name| valid_slug(name))?;
+            if item["policy"]["installation"] == "NOT_AVAILABLE" || !seen.insert(name) {
+                return None;
+            }
+            let card = metadata.get(name);
+            let descriptor = card
+                .is_none()
+                .then(|| local_descriptor(root, item))
+                .flatten();
+            let field = |local: Option<&Value>, index: Option<&str>, limit| {
+                let text = index
+                    .or_else(|| local.and_then(Value::as_str))
+                    .unwrap_or_default();
+                card_text(text, limit)
+            };
+            Some(DesktopPluginCard {
+                name: name.to_owned(),
+                display_name: field(
+                    descriptor
+                        .as_ref()
+                        .map(|value| &value["interface"]["displayName"]),
+                    card.map(|p| p.display_name.as_str()),
+                    160,
+                ),
+                description: field(
+                    descriptor.as_ref().map(|value| &value["description"]),
+                    card.map(|p| p.description.as_str()),
+                    320,
+                ),
+            })
+        })
+        .collect();
+    if plugins.is_empty() {
+        return None;
+    }
+    let payload = json!({"marketplacePath": marketplace_path.to_str()?, "plugins": plugins});
+    let adapter = include_str!("../../resources/codex_zh/public-plugins.js").trim_end();
+    Some(format!("({adapter})({payload})"))
+}
+
+pub(crate) async fn desktop_public_plugins_script(enabled: bool) -> Option<String> {
+    if !enabled {
+        return None;
+    }
+    tokio::task::spawn_blocking(|| public_plugins_script(&managed_root()))
+        .await
+        .ok()
+        .flatten()
 }
 
 #[cfg(any(test, target_os = "windows"))]
@@ -580,6 +761,12 @@ pub async fn enable_codex_plugin_market(
         snapshot.index.revision.as_bytes(),
     )
     .map_err(|_| "插件市场已更新，但版本记录保存失败")?;
+    let display_path = root.join(PUBLIC_DISPLAY_INDEX);
+    if let Ok(bytes) = serde_json::to_vec(&display_index(&snapshot.index)) {
+        if let Err(error) = crate::config::atomic_write_private(&display_path, &bytes) {
+            log::debug!("Could not cache desktop plugin display metadata: {error}");
+        }
+    }
     Ok(MarketSetup {
         official_ready,
         revision: snapshot.index.revision,
@@ -746,6 +933,86 @@ pub async fn uninstall_codex_market_plugin(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn desktop_payload(root: &Path) -> Value {
+        let script = public_plugins_script(root).unwrap();
+        let (_, payload) = script.rsplit_once("\n})(").unwrap();
+        serde_json::from_str(payload.strip_suffix(')').unwrap()).unwrap()
+    }
+
+    #[test]
+    fn desktop_cards_follow_the_current_marketplace_and_use_its_manifest_path() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path().join("插件缓存");
+        let mut index = fixture();
+        index.plugins[0].display_name = "Hello <Studio>".into();
+        index.plugins[0].description = "Plugin description".into();
+        let mut manifest = marketplace_manifest(&index);
+        let entries = manifest["plugins"].as_array_mut().unwrap();
+        entries.extend([
+            json!({"name": "hello"}),
+            json!({"name": "bad/path"}),
+            json!({"name": "disabled", "policy": {"installation": "NOT_AVAILABLE"}}),
+        ]);
+        assert!(public_plugins_script(&root).is_none());
+        write_marketplace_value(&root, &manifest).unwrap();
+        fs::write(root.join("catalog-revision"), &index.revision).unwrap();
+        let mut display = display_index(&index);
+        display.plugins.push(DesktopPluginCard {
+            name: "missing-from-marketplace".into(),
+            display_name: "Missing".into(),
+            description: String::new(),
+        });
+        fs::write(
+            root.join(PUBLIC_DISPLAY_INDEX),
+            serde_json::to_vec(&display).unwrap(),
+        )
+        .unwrap();
+
+        let payload = desktop_payload(&root);
+        assert_eq!(
+            payload["marketplacePath"],
+            root.join(".agents/plugins/marketplace.json")
+                .to_str()
+                .unwrap()
+        );
+        assert_eq!(
+            payload["plugins"],
+            json!([
+                {"name": "hello", "displayName": "Hello <Studio>", "description": "Plugin description"},
+            ])
+        );
+        fs::write(root.join("catalog-revision"), "other-revision").unwrap();
+        assert_eq!(desktop_payload(&root)["plugins"][0]["displayName"], "");
+    }
+
+    #[test]
+    fn desktop_cards_read_existing_local_packages_without_refreshing_the_market() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path().join("market");
+        let mut manifest = mirror_marketplace_manifest(&fixture(), "catalog-old");
+        manifest["plugins"].as_array_mut().unwrap().push(json!({
+            "name": "outside", "source": {"source": "local", "path": "./../outside"}
+        }));
+        write_marketplace_value(&root, &manifest).unwrap();
+        let metadata = root.join("catalog-old/hello/.codex-plugin");
+        fs::create_dir_all(&metadata).unwrap();
+        fs::write(metadata.join("plugin.json"), br#"{"name":"hello","interface":{"displayName":"Hello working"},"description":"Stored locally"}"#).unwrap();
+        let outside = dir.path().join("outside/.codex-plugin");
+        fs::create_dir_all(&outside).unwrap();
+        fs::write(
+            outside.join("plugin.json"),
+            br#"{"name":"outside","description":"Do not read"}"#,
+        )
+        .unwrap();
+
+        let payload = desktop_payload(&root);
+        assert_eq!(payload["plugins"][0]["displayName"], "Hello working");
+        assert_eq!(payload["plugins"][0]["description"], "Stored locally");
+        assert_eq!(payload["plugins"][1]["description"], "");
+        fs::remove_file(root.join(".aihubmix-owned")).unwrap();
+        assert!(public_plugins_script(&root).is_none());
+    }
 
     #[test]
     fn mirror_manifest_has_only_local_sources() {

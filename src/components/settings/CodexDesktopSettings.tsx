@@ -101,12 +101,15 @@ export function CodexDesktopSettings() {
       if (!setCodexDesktopPreferences({ plugins })) {
         setError("偏好保存失败，请重试。");
       } else {
+        const enabledMessage =
+          "插件市场已开启。从 AIHub 启动桌面端后，可在「插件 → 公开」按需安装。";
         setNotice(
-          plugins && setup?.officialReady === false
-            ? "社区已开启。请在插件管理中重试同步官方插件。"
-            : plugins
-              ? "插件市场已开启。从 AIHub 启动桌面端后，可在「插件 → 个人」按需安装。"
-              : "插件市场已关闭。",
+          plugins
+            ? enabledMessage +
+                (setup?.officialReady === false
+                  ? "请在插件管理中重试同步官方插件。"
+                  : "")
+            : "插件市场已关闭。",
         );
       }
     } catch (cause) {
