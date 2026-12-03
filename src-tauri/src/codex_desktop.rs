@@ -1,6 +1,6 @@
 //! Codex Desktop launcher and opt-in runtime language configuration.
 //!
-//! The Chinese locale scripts are derived from Codex Zh Launcher, commit
+//! The shared locale runtime and scripts come from Codex Zh Launcher, commit
 //! f693bb4. Its MIT license and attribution are included alongside the scripts.
 //! This module never reads Codex credentials or modifies the installed app.
 
@@ -369,20 +369,24 @@ fn allowed_ws_url(url: &str, expected_port: u16) -> bool {
 }
 
 fn select_targets(targets: &[DebugTarget], port: u16, kind: &str) -> Vec<String> {
-    targets
+    let mut eligible: Vec<_> = targets
         .iter()
         .filter(|t| {
             if kind == "page" {
-                t.kind == "page"
+                matches!(t.kind.as_str(), "page" | "iframe" | "webview")
                     && (t.url.starts_with("app://-/") || t.url.starts_with("app://codex/"))
             } else {
                 t.kind == "node"
             }
         })
-        .filter_map(|t| t.websocket_url.as_ref())
-        .filter(|url| allowed_ws_url(url, port))
-        .cloned()
-        .collect()
+        .filter_map(|t| {
+            let url = t.websocket_url.as_ref()?;
+            allowed_ws_url(url, port).then_some((t.kind != "page", url))
+        })
+        .collect();
+    // Prefer the desktop's main page when Electron also advertises its frames.
+    eligible.sort_by_key(|(child, _)| *child);
+    eligible.into_iter().map(|(_, url)| url.clone()).collect()
 }
 
 fn renderer_ready(value: &serde_json::Value) -> bool {
@@ -438,6 +442,7 @@ async fn wait_target(
     port: u16,
     pid: u32,
     kind: &str,
+    require_bridge: bool,
 ) -> Result<String, String> {
     let find = async {
         loop {
@@ -454,7 +459,11 @@ async fn wait_target(
                                     return Ok(url);
                                 }
                                 if let Ok(mut cdp) = CdpClient::connect(&url, port).await {
-                                    let probe = r#"JSON.stringify({ready:!!(window.electronBridge && typeof window.electronBridge.sendMessageFromView === 'function') && (!!document.querySelector('#root') || (document.body && (document.body.innerText || '').length >= 40))})"#;
+                                    let probe = if require_bridge {
+                                        r#"JSON.stringify({ready:!!(window.electronBridge && typeof window.electronBridge.sendMessageFromView === 'function') && (!!document.querySelector('#root') || (document.body && (document.body.innerText || '').length >= 40))})"#
+                                    } else {
+                                        r#"JSON.stringify({ready:!!document.querySelector('#root') || !!(document.body && (document.body.innerText || '').length >= 40)})"#
+                                    };
                                     if let Ok(value) = cdp.evaluate(probe, false).await {
                                         if renderer_ready(&value) {
                                             return Ok(url);
@@ -652,8 +661,7 @@ pub(crate) async fn prepare_language_preference(
     }
 }
 
-#[cfg(target_os = "linux")]
-async fn linux_page_has_locale(
+async fn desktop_page_has_locale(
     client: &reqwest::Client,
     port: u16,
     pid: u32,
@@ -662,12 +670,12 @@ async fn linux_page_has_locale(
 ) -> Result<bool, String> {
     // A locale change can replace the page. Each probe must prove ownership
     // again and read visible labels from the current renderer.
-    let target = wait_target(client, port, pid, "page").await?;
+    let target = wait_target(client, port, pid, "page", false).await?;
     let mut cdp = CdpClient::connect(&target, port).await?;
     if language == "zh-CN"
         && cdp
             .evaluate(
-                include_str!("../resources/codex_zh/verify-linux-login.js"),
+                include_str!("../resources/codex_zh/verify-desktop-login.js"),
                 false,
             )
             .await?
@@ -694,6 +702,136 @@ where
     .is_ok()
 }
 
+async fn verify_desktop_locale(
+    client: &reqwest::Client,
+    port: u16,
+    pid: u32,
+    language: &str,
+) -> bool {
+    // Verify the post-reload window even if the settings bridge is between sessions.
+    tokio::time::sleep(Duration::from_millis(1500)).await;
+    let verify = include_str!("../resources/codex_zh/verify-locale.js").replace(
+        "__LOCALE_JSON__",
+        &serde_json::Value::String(language.into()).to_string(),
+    );
+    #[cfg(target_os = "linux")]
+    {
+        let probe = || async {
+            desktop_page_has_locale(client, port, pid, language, &verify)
+                .await
+                .unwrap_or(false)
+        };
+        retry_linux_locale_probe(Duration::from_secs(40), probe).await
+    }
+    #[cfg(not(target_os = "linux"))]
+    {
+        desktop_page_has_locale(client, port, pid, language, &verify)
+            .await
+            .unwrap_or(false)
+    }
+}
+
+fn run_codex_zncn_runtime(
+    language: &str,
+    desktop: impl FnMut(String, String) -> &'static str + 'static,
+) -> Result<bool, String> {
+    use rquickjs::{
+        function::{Func, MutFn},
+        Context, Function, Runtime,
+    };
+
+    let js = Runtime::new().map_err(|_| "无法初始化 Codex 汉化流程")?;
+    js.set_memory_limit(16 * 1024 * 1024);
+    let context = Context::full(&js).map_err(|_| "无法初始化 Codex 汉化流程")?;
+    let bootstrap = format!(
+            "if (location.protocol === 'app:' && ['-', 'codex'].includes(location.hostname)) {{\n{};\n{};\n{}\n}}",
+            include_str!("../resources/codex_zh/linux-statsig-hook.js"),
+            include_str!("../resources/codex_zh/i18n-bootstrap.js"),
+            include_str!("../resources/codex_zh/balance-error.js"),
+        );
+    let locale_literal = serde_json::Value::String(language.into()).to_string();
+    let original = include_str!("../resources/codex_zh/upstream-locale-script.js")
+        .replace("__LOCALE_JSON__", &locale_literal);
+    let compatibility = include_str!("../resources/codex_zh/locale-script.js")
+        .replace("__LOCALE_JSON__", &locale_literal);
+    context
+        .with(|ctx| {
+            let localize: Function =
+                ctx.eval(include_str!("../resources/codex_zh/launcher-runtime.js"))?;
+            localize.call((
+                language,
+                bootstrap,
+                original,
+                compatibility,
+                Func::from(MutFn::new(desktop)),
+            ))
+        })
+        .map_err(|_| "Codex 汉化流程执行失败".to_string())
+}
+
+async fn run_codex_zncn(
+    client: reqwest::Client,
+    port: u16,
+    pid: u32,
+    language: &str,
+    renderer: CdpClient,
+) -> Result<bool, String> {
+    let requested_language = language.to_owned();
+    let language = requested_language.clone();
+    let runtime = tokio::runtime::Handle::current();
+    tokio::task::spawn_blocking(move || {
+        let mut renderer = Some(renderer);
+        let mut registered = false;
+        let desktop = move |action: String, script: String| -> &'static str {
+            runtime.block_on(async {
+                match action.as_str() {
+                    "register" => {
+                        let Some(cdp) = renderer.as_mut() else {
+                            return "unavailable";
+                        };
+                        registered = cdp
+                            .call(
+                                "Page.addScriptToEvaluateOnNewDocument",
+                                serde_json::json!({ "source": script }),
+                            )
+                            .await
+                            .is_ok();
+                        if registered {
+                            "ok"
+                        } else {
+                            "unavailable"
+                        }
+                    }
+                    "evaluate" => {
+                        let Some(cdp) = renderer.as_mut() else {
+                            return "unavailable";
+                        };
+                        match cdp.evaluate(&script, true).await {
+                            Ok(value) if script_status(&value) => "ok",
+                            Ok(_) => "partial",
+                            Err(_) => "unavailable",
+                        }
+                    }
+                    "verify" => {
+                        if let Some(cdp) = renderer.take().filter(|_| registered) {
+                            retain_registered_script_session(cdp);
+                        }
+                        if verify_desktop_locale(&client, port, pid, &language).await {
+                            "ok"
+                        } else {
+                            "partial"
+                        }
+                    }
+                    _ => "unavailable",
+                }
+            })
+        };
+        run_codex_zncn_runtime(&requested_language, desktop)
+    })
+    .await
+    .map_err(|_| "Codex 汉化任务未完成".to_string())?
+}
+
 async fn apply_locale_inner(
     port: u16,
     inspector: Option<u16>,
@@ -711,7 +849,7 @@ async fn apply_locale_inner(
     // window exists. Reuse the same verified lookup for up to four 30 s windows.
     #[cfg(target_os = "linux")]
     let target = {
-        let page = || wait_target(&client, port, pid, "page");
+        let page = || wait_target(&client, port, pid, "page", true);
         let mut result = page().await;
         for _ in 1..4 {
             if result.is_ok() {
@@ -722,84 +860,24 @@ async fn apply_locale_inner(
         result?
     };
     #[cfg(not(target_os = "linux"))]
-    let target = wait_target(&client, port, pid, "page").await?;
-    let mut cdp = CdpClient::connect(&target, port).await?;
-    if language == "zh-CN" {
-        // All desktop platforms can read the language gate synchronously when
-        // creating the client, before the bootstrap's polling timer fires.
-        let bootstrap = format!(
-            "{};\n{};\n{}",
-            include_str!("../resources/codex_zh/linux-statsig-hook.js"),
-            include_str!("../resources/codex_zh/i18n-bootstrap.js"),
-            include_str!("../resources/codex_zh/balance-error.js")
-        );
-        cdp.call(
-            "Page.addScriptToEvaluateOnNewDocument",
-            serde_json::json!({"source": bootstrap}),
-        )
-        .await?;
-        // Match the upstream launcher: wait briefly for the i18n client to be
-        // patched before applying the locale. Applying immediately can race
-        // the renderer's initialization and leave the interface in English.
-        let wait = r#"(async function(){var start=Date.now();while(Date.now()-start<10000){var s=window.__codexZhI18nState||{};if((s.patchedClients||0)>0&&(s.patchedConfigs||0)>0)break;await new Promise(function(r){setTimeout(r,100)});}return true;})()"#;
-        let _ = cdp.evaluate(&format!("{bootstrap};\n{wait}"), true).await?;
-    }
-    let locale_js = include_str!("../resources/codex_zh/locale-script.js").replace(
-        "__LOCALE_JSON__",
-        &serde_json::to_string(language).map_err(|_| "语言配置无效")?,
-    );
-    // A successful locale write may reload the page before the reply arrives.
-    // Keep the registered Chinese bootstrap active through that reload and
-    // verify the rendered language independently below.
-    let _ = cdp.evaluate(&locale_js, true).await;
-    if language == "zh-CN" {
-        retain_registered_script_session(cdp);
-    } else {
-        drop(cdp);
-    }
-    // Locale changes may reload the renderer. Reacquire the target and inspect
-    // only fixed translated UI labels; never return or log page content.
-    tokio::time::sleep(Duration::from_millis(1500)).await;
-    #[cfg(not(target_os = "linux"))]
-    let target = wait_target(&client, port, pid, "page").await?;
-    #[cfg(not(target_os = "linux"))]
-    let mut cdp = CdpClient::connect(&target, port).await?;
-    let verify = include_str!("../resources/codex_zh/verify-locale.js").replace(
-        "__LOCALE_JSON__",
-        &serde_json::to_string(language).map_err(|_| "语言配置无效")?,
-    );
-    #[cfg(not(target_os = "linux"))]
-    let verified = script_status(&cdp.evaluate(&verify, true).await?);
-    #[cfg(target_os = "linux")]
-    let probe = || async {
-        linux_page_has_locale(&client, port, pid, language, &verify)
-            .await
-            .unwrap_or(false)
+    let target = wait_target(&client, port, pid, "page", true).await?;
+    let renderer = CdpClient::connect(&target, port).await?;
+    let locale = run_codex_zncn(client.clone(), port, pid, language, renderer);
+    let Some(inspector) = inspector else {
+        return locale.await;
     };
-    #[cfg(target_os = "linux")]
-    let verified = tokio::time::timeout(Duration::from_secs(15), probe())
-        .await
-        .unwrap_or(false);
-    if language == "zh-CN" {
-        if let Some(inspector) = inspector {
-            // Native menus are cosmetic and have a separate lifecycle.
-            let menu = async {
-                let target = wait_target(&client, inspector, pid, "node").await?;
-                let mut node = CdpClient::connect(&target, inspector).await?;
-                node.evaluate(&menu_script(platform)?, false).await
-            }
-            .await;
-            if !menu.as_ref().is_ok_and(script_status) {
-                log::debug!("Codex native menu translation was not confirmed");
-            }
-        }
+    // As in codex_zncn, the optional native menu and the window language are
+    // applied independently. The menu does not determine the window result.
+    let menu = async {
+        let target = wait_target(&client, inspector, pid, "node", false).await?;
+        let mut node = CdpClient::connect(&target, inspector).await?;
+        node.evaluate(&menu_script(platform)?, false).await
+    };
+    let (locale, menu) = tokio::join!(locale, menu);
+    if !menu.as_ref().is_ok_and(script_status) {
+        log::debug!("Codex native menu translation was not confirmed");
     }
-    // On a cold Linux profile the login screen can finish translating while
-    // menu localization is in flight. Retry only an unconfirmed result; never
-    // repeat the setting write, reload, or menu operation.
-    #[cfg(target_os = "linux")]
-    let verified = verified || retry_linux_locale_probe(Duration::from_secs(25), probe).await;
-    Ok(verified)
+    locale
 }
 
 async fn close_node_inspector(port: u16, pid: u32) {
@@ -813,7 +891,7 @@ async fn close_node_inspector(port: u16, pid: u32) {
             .redirect(reqwest::redirect::Policy::none())
             .build()
             .map_err(|_| ())?;
-        let target = wait_target(&client, port, pid, "node")
+        let target = wait_target(&client, port, pid, "node", false)
             .await
             .map_err(|_| ())?;
         let mut node = CdpClient::connect(&target, port).await.map_err(|_| ())?;
@@ -856,7 +934,7 @@ pub(crate) async fn install_renderer_bootstrap(
         .redirect(reqwest::redirect::Policy::none())
         .build()
         .map_err(|_| "无法建立增强连接")?;
-    let target = wait_target(&client, port, pid, "page").await?;
+    let target = wait_target(&client, port, pid, "page", true).await?;
     let mut cdp = CdpClient::connect(&target, port).await?;
     cdp.call(
         "Page.addScriptToEvaluateOnNewDocument",
@@ -1199,6 +1277,34 @@ mod tests {
         assert!(!renderer_ready(&serde_json::json!("{\"ready\":false}")));
         assert!(!renderer_ready(&serde_json::json!("not-json")));
     }
+    #[test]
+    fn codex_zncn_runtime_uses_the_embedded_upstream_script_and_verifies_after_reload() {
+        let operations = std::sync::Arc::new(Mutex::new(Vec::new()));
+        let record = operations.clone();
+        let verified = run_codex_zncn_runtime("zh-CN", move |operation, script| {
+            let mut record = record.lock().unwrap();
+            record.push(operation);
+            match record.len() {
+                1 => assert!(script.contains("__codexZhI18nState")),
+                2 => assert!(script.contains("patchedClients > 0")),
+                3 => {
+                    assert!(script.contains("module.Bct.settings"));
+                    assert!(script.contains(r#""zh-CN""#));
+                    // The renderer can reload without responding to the write.
+                    return "unavailable";
+                }
+                _ => {}
+            }
+            "ok"
+        })
+        .unwrap();
+        assert!(verified);
+        assert_eq!(
+            *operations.lock().unwrap(),
+            ["register", "evaluate", "evaluate", "verify"]
+        );
+    }
+
     #[test]
     fn result_requires_explicit_verified_status() {
         assert!(script_status(&serde_json::json!("{\"status\":\"ok\"}")));

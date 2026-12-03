@@ -8,7 +8,55 @@ const resources = new URL("../../src-tauri/resources/codex_zh/", import.meta.url
 const localeScript = readFileSync(new URL("locale-script.js", resources), "utf8")
   .replace("__LOCALE_JSON__", '"zh-CN"');
 
-async function runLocale({ exports = {}, bridge = "success", urls, importFails = false } = {}) {
+const upstreamLocaleScript = readFileSync(new URL("upstream-locale-script.js", resources), "utf8")
+  .replace("__LOCALE_JSON__", '"zh-CN"');
+const launchLocale = vm.runInNewContext(readFileSync(new URL("launcher-runtime.js", resources), "utf8"));
+
+test("verifies the reloaded UI even if codex_zncn loses the setting reply", () => {
+  const calls = [];
+  const confirmed = launchLocale("zh-CN", "i18n", "upstream", "compatibility", (action, script) => {
+    calls.push([action, script]);
+    return script.includes("(upstream)") ? "unavailable" : "ok";
+  });
+  assert.equal(confirmed, true);
+  assert.equal(calls.length, 4);
+  assert.deepEqual(calls[0], ["register", "i18n"]);
+  assert.ok(calls[1][1].includes("patchedConfigs"));
+  assert.ok(calls[2][1].includes("(upstream)"));
+  assert.deepEqual(calls[3], ["verify", ""]);
+});
+
+test("tries the compatibility script after a rejected write and requires visible confirmation", () => {
+  const calls = [];
+  const confirmed = launchLocale("en-US", "i18n", "upstream", "compatibility", (action, script) => {
+    calls.push([action, script]);
+    return script === "compatibility" ? "ok" : "partial";
+  });
+  assert.equal(confirmed, false);
+  assert.equal(calls.length, 3);
+  assert.ok(calls[0][1].includes("(upstream)"));
+  assert.deepEqual(calls.slice(1), [["evaluate", "compatibility"], ["verify", ""]]);
+});
+
+test("does not run the upstream preload import against a foreign asset", () => {
+  let upstreamCalls = 0;
+  const run = (href) => launchLocale("en-US", "", "upstream()", "", (action, script) => {
+    if (action === "verify") return "ok";
+    if (!script) return "partial";
+    return JSON.parse(vm.runInNewContext(script, {
+      document: { querySelector: () => ({ href }) },
+      window: { location: { host: "-" } },
+      URL,
+      upstream() { upstreamCalls++; return '{"status":"ok"}'; },
+    })).status;
+  });
+  assert.equal(run("https://example.org/assets/app-shared-demo.js"), true);
+  assert.equal(upstreamCalls, 0);
+  assert.equal(run("app://-/assets/app-shared-demo.js"), true);
+  assert.equal(upstreamCalls, 1);
+});
+
+async function runLocale({ exports = {}, bridge = "success", urls, importFails = false, source = localeScript } = {}) {
   let clock = 0;
   let bridgeCalls = 0;
   let reloads = 0;
@@ -47,6 +95,9 @@ async function runLocale({ exports = {}, bridge = "success", urls, importFails =
       querySelectorAll() {
         return (urls ?? ["app://-/assets/app-shared-test.js"]).map(href => ({ href }));
       },
+      querySelector() {
+        return this.querySelectorAll()[0];
+      },
     },
   });
   const module = new vm.SyntheticModule(Object.keys(exports), function () {
@@ -54,7 +105,7 @@ async function runLocale({ exports = {}, bridge = "success", urls, importFails =
   }, { context });
   await module.link(() => {});
   await module.evaluate();
-  const script = new vm.Script(localeScript, {
+  const script = new vm.Script(source, {
     importModuleDynamically(url) {
       imported.push(url);
       if (importFails) throw new Error("private import error");
@@ -83,6 +134,15 @@ function settingsService({ reject = false, effective = "zh-CN" } = {}) {
     },
   };
 }
+
+test("the pinned codex_zncn script writes, reads and refreshes the current renderer", async () => {
+  const service = settingsService();
+  const actual = await runLocale({ source: upstreamLocaleScript, exports: { Bct: service } });
+  assert.equal(actual.result.status, "ok");
+  assert.equal(actual.bridgeCalls, 0);
+  assert.equal(actual.reloads, 1);
+  assert.deepEqual(service.writes, [["localeOverride", "zh-CN"]]);
+});
 
 for (const name of ["Bct", "RenamedExport", "appServices"]) {
   test(`writes locale with settings export ${name}`, async () => {
@@ -172,8 +232,8 @@ test("verifies visible shell controls without using words from the open chat", a
   assert.equal(await check([control("插件"), control("插件")], "插件"), "partial");
 });
 
-test("confirms the signed-out Chinese Linux desktop from distinct visible login actions", () => {
-  const source = readFileSync(new URL("verify-linux-login.js", resources), "utf8");
+test("confirms the signed-out Chinese desktop from distinct visible login actions", () => {
+  const source = readFileSync(new URL("verify-desktop-login.js", resources), "utf8");
   const action = (innerText, hidden = false, inChat = false, aria = null) => ({
     innerText, getClientRects: () => hidden ? [] : [{}], closest: () => inChat ? {} : null,
     getAttribute: name => name === "aria-label" ? aria : null,

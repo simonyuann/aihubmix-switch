@@ -26,7 +26,6 @@ export interface CodexDesktopLaunchResult {
     | "partial";
   locale:
     | "applied"
-    | "scheduled"
     | "partial"
     | "not_confirmed"
     | "not_requested"

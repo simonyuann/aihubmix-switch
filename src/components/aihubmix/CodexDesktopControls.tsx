@@ -27,13 +27,13 @@ function startMessage(
   if (result.status === "unsupported")
     return "当前系统或 Codex 版本暂不支持从这里启动。";
 
-  if (
-    preferences.language !== "system" &&
-    result.locale !== "applied" &&
-    result.locale !== "scheduled"
-  )
-    return "界面语言未能确认，请在 Codex 中检查。";
-  return "";
+  if (preferences.language === "system") return "";
+  if (result.locale === "applied") {
+    return preferences.language === "zh-CN"
+      ? "已确认 Codex 界面显示简体中文。"
+      : "已确认 Codex 界面显示英文。";
+  }
+  return result.message || "界面语言未能确认，请在 Codex 中检查。";
 }
 
 const safeLaunchErrors = new Set([

@@ -1,4 +1,4 @@
-// The Linux desktop shows an authentication screen before its workspace shell.
+// The desktop shows an authentication screen before its workspace shell.
 // Only fixed visible actions count. Chat content and editable text are excluded.
 (function () {
   const visible = (element) => !element.closest(

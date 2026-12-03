@@ -34,17 +34,32 @@ describe("Codex Desktop controls", () => {
     expect(screen.queryByRole("status")).not.toBeInTheDocument();
   });
 
-  it("clears the loading state while Windows applies the language in the background", async () => {
+  it("waits for Windows to report whether the refreshed UI is Chinese", async () => {
     setCodexDesktopPreferences({ language: "zh-CN", plugins: false });
+    let finish: (value: unknown) => void = () => {};
+    const launch = new Promise((resolve) => { finish = resolve; });
     backend.invoke.mockImplementation((command: string) => command === "codex_desktop_status"
       ? Promise.resolve({ installed: true, running: false, platform: "windows" })
-      : Promise.resolve({ status: "started", locale: "scheduled", plugins: "not_requested" }));
+      : launch);
     render(<CodexDesktopControls />);
     fireEvent.click(screen.getByRole("button", { name: "启动 Codex" }));
-    await waitFor(() =>
-      expect(screen.getByRole("button", { name: "启动 Codex" })).toBeEnabled(),
-    );
-    expect(screen.queryByRole("status")).not.toBeInTheDocument();
+    expect(screen.getByRole("button", { name: "正在启动" })).toBeDisabled();
+
+    await act(async () => {
+      finish({ status: "started", locale: "applied", plugins: "not_requested" });
+    });
+    expect(screen.getByRole("status")).toHaveTextContent("已确认 Codex 界面显示简体中文");
+    expect(screen.getByRole("button", { name: "启动 Codex" })).toBeEnabled();
+  });
+
+  it("surfaces a Windows localization failure after Codex starts", async () => {
+    const message = "Codex 已启动，未能连接汉化接口。请完全退出后重试。";
+    backend.invoke.mockImplementation((command: string) => command === "codex_desktop_status"
+      ? Promise.resolve({ installed: true, running: false, platform: "windows" })
+      : Promise.resolve({ status: "partial", locale: "not_confirmed", plugins: "not_requested", message }));
+    render(<CodexDesktopControls />);
+    fireEvent.click(screen.getByRole("button", { name: "启动 Codex" }));
+    expect(await screen.findByRole("status")).toHaveTextContent(message);
   });
 
   it("offers manual selection of a Linux desktop executable in settings", async () => {
@@ -134,7 +149,8 @@ describe("Codex Desktop controls", () => {
     await waitFor(() =>
       expect(screen.getByRole("button", { name: "启动 Codex" })).toBeEnabled(),
     );
-    expect(screen.queryByRole("status")).not.toBeInTheDocument();
+    expect(screen.getByRole("status")).toHaveTextContent("已确认 Codex 界面显示简体中文");
+    expect(screen.getByRole("status")).not.toHaveTextContent("插件");
   });
 
   it("explains when an automatic quit is unsuccessful", async () => {

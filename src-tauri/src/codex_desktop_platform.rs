@@ -693,6 +693,7 @@ fn spawn_windows_desktop(
     args: &[String],
     plugin_path: Option<&str>,
     profile: &std::path::Path,
+    install_dir: Option<&std::path::Path>,
 ) -> Result<u32, String> {
     use std::os::windows::process::CommandExt;
     use std::process::{Command, Stdio};
@@ -705,6 +706,9 @@ fn spawn_windows_desktop(
         .stdin(Stdio::null())
         .stdout(Stdio::null())
         .stderr(Stdio::null());
+    if let Some(directory) = install_dir {
+        command.current_dir(directory);
+    }
     if let Some(path) = plugin_path {
         command.env("PATH", path);
     }
@@ -792,13 +796,25 @@ pub(crate) async fn launch(
         args.push(format!("--lang={language}"));
     }
     let pid = tokio::task::spawn_blocking(move || {
-        if let Some(path) = plugin_path.as_deref() {
+        if plugin_path.is_some() || install.app_id.is_empty() {
+            let install_dir = if install.app_id.is_empty() {
+                std::path::Path::new(&install.exe).parent()
+            } else {
+                None
+            };
             // The package-scoped alias lets the desktop inherit the private npm PATH.
-            let executable = install.scoped_alias.as_deref().unwrap_or(&install.exe);
-            return spawn_windows_desktop(executable, &args, Some(path), &profile);
-        }
-        if install.app_id.is_empty() {
-            return spawn_windows_desktop(&install.exe, &args, None, &profile);
+            let executable = if plugin_path.is_some() {
+                install.scoped_alias.as_deref().unwrap_or(&install.exe)
+            } else {
+                &install.exe
+            };
+            return spawn_windows_desktop(
+                executable,
+                &args,
+                plugin_path.as_deref(),
+                &profile,
+                install_dir,
+            );
         }
 
         // The Store activation broker starts the app independently of PowerShell.
@@ -834,28 +850,33 @@ public class CodexActivation { public static uint Start(string id, string args) 
     })
     .await
     .map_err(|_| "无法启动 Codex Desktop".to_string())??;
-    let locale = if let Some(port) = renderer {
-        let language = language.to_owned();
-        tokio::spawn(async move {
-            if !matches!(
-                apply_locale(port, inspector, pid, &language, "windows").await,
-                Ok(true)
-            ) {
-                log::debug!("Codex Windows locale was not confirmed");
+    let (status, locale, message) = match renderer {
+        None => ("started", "not_requested", "Codex 已启动。"),
+        Some(port) => match apply_locale(port, inspector, pid, language, "windows").await {
+            Ok(true) => ("started", "applied", "已确认 Codex 界面语言。"),
+            Ok(false) => (
+                "partial",
+                "not_confirmed",
+                "Codex 已启动，界面语言尚未确认。",
+            ),
+            Err(reason) => {
+                log::debug!("Codex Windows locale was not confirmed: {reason}");
+                (
+                    "partial",
+                    "not_confirmed",
+                    "Codex 已启动，未能连接汉化接口。请完全退出后重试。",
+                )
             }
-        });
-        "scheduled"
-    } else {
-        "not_requested"
+        },
     };
     Ok(outcome(
-        "started",
+        status,
         locale,
         if plugins {
             "configured"
         } else {
             "not_requested"
         },
-        "Codex 已请求启动，请以实际界面为准。",
+        message,
     ))
 }
