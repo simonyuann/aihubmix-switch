@@ -1,5 +1,6 @@
 import { useRef, useState } from "react";
 import { DesktopProgramLocation } from "@/components/settings/DesktopProgramLocation";
+import { settingsApi } from "@/lib/api/settings";
 import { isLinux, isWindows } from "@/lib/platform";
 import { Button } from "@/components/ui/button";
 import { Switch } from "@/components/ui/switch";
@@ -24,6 +25,7 @@ import {
 } from "@/components/settings/SettingsLayout";
 import {
   codexDesktop,
+  getCodexDesktopPreferences,
   setCodexDesktopPreferences,
   useCodexDesktopPreferences,
   type CodexDesktopLanguage,
@@ -33,6 +35,7 @@ export function CodexDesktopSettings() {
   const preferences = useCodexDesktopPreferences();
   const [error, setError] = useState("");
   const [pluginsBusy, setPluginsBusy] = useState(false);
+  const [copying, setCopying] = useState(false);
   const [enablingPlugins, setEnablingPlugins] = useState(false);
   const [marketProgress, setMarketProgress] = useState<MarketProgress | null>(
     null,
@@ -44,6 +47,43 @@ export function CodexDesktopSettings() {
     setError(
       setCodexDesktopPreferences(updates) ? "" : "偏好保存失败，请重试。",
     );
+  }
+
+  async function copyInstallation() {
+    if (gate.current) return;
+    gate.current = true;
+    setCopying(true);
+    setError("");
+    setNotice("");
+    const sourcePath = preferences.executablePath;
+    try {
+      const destination = await settingsApi.pickDirectory();
+      if (!destination) return;
+      const executablePath = await codexDesktop.copyInstallation(
+        sourcePath,
+        destination,
+      );
+      if (getCodexDesktopPreferences().executablePath !== sourcePath) {
+        setNotice(
+          `副本已保存到 ${executablePath}。当前程序位置已变更，可手动选择副本。`,
+        );
+      } else if (setCodexDesktopPreferences({ executablePath })) {
+        setNotice(
+          `已切换到 ${executablePath}。下次从 AIHub 启动时会使用此副本。`,
+        );
+      } else {
+        setError(
+          `副本已保存到 ${executablePath}，程序路径保存失败，请在设置中选择该程序。`,
+        );
+      }
+    } catch (cause) {
+      setError(
+        typeof cause === "string" ? cause : "无法复制 Codex 程序，请重试。",
+      );
+    } finally {
+      setCopying(false);
+      gate.current = false;
+    }
   }
 
   async function togglePlugins(plugins: boolean) {
@@ -94,6 +134,22 @@ export function CodexDesktopSettings() {
           onChange={(executablePath) => save({ executablePath })}
           canChoose={isWindows() || isLinux()}
         />
+        {isWindows() && (
+          <SettingsRow
+            label="程序迁移"
+            description="在选定文件夹中创建 Codex 副本。复制成功后，启动和插件管理会使用副本。"
+            control={
+              <Button
+                variant="outline"
+                size="compact"
+                disabled={copying || pluginsBusy}
+                onClick={() => void copyInstallation()}
+              >
+                {copying ? "正在准备副本…" : "复制到可写目录"}
+              </Button>
+            }
+          />
+        )}
         <SettingsRow
           label="Codex 界面语言"
           control={
@@ -122,7 +178,11 @@ export function CodexDesktopSettings() {
           control={
             <>
               <CodexPluginMarketDialog>
-                <Button variant="outline" size="compact" disabled={pluginsBusy}>
+                <Button
+                  variant="outline"
+                  size="compact"
+                  disabled={pluginsBusy || copying}
+                >
                   管理插件
                 </Button>
               </CodexPluginMarketDialog>
@@ -130,7 +190,7 @@ export function CodexDesktopSettings() {
                 aria-label="社区插件市场"
                 checked={preferences.plugins}
                 onCheckedChange={(plugins) => void togglePlugins(plugins)}
-                disabled={pluginsBusy}
+                disabled={pluginsBusy || copying}
               />
             </>
           }
@@ -138,12 +198,12 @@ export function CodexDesktopSettings() {
       </SettingsCard>
       {enablingPlugins && <CodexMarketProgress progress={marketProgress} />}
       {error && (
-        <p role="alert" className="text-caption text-destructive">
+        <p role="alert" className="break-all text-caption text-destructive">
           {error}
         </p>
       )}
       {notice && (
-        <p role="status" className="text-caption text-fg-3">
+        <p role="status" className="break-all text-caption text-fg-3">
           {notice}
         </p>
       )}

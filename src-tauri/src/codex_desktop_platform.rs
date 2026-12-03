@@ -519,6 +519,11 @@ fn windows_selected_install(path: Option<&str>) -> Option<WindowsInstall> {
             return Some(installed);
         }
     }
+    windows_portable_install(path)
+}
+
+#[cfg(target_os = "windows")]
+fn windows_portable_install(path: &str) -> Option<WindowsInstall> {
     let script = r#"$p=$env:AIHUB_CODEX_EXE; if (!(Test-Path -LiteralPath $p -PathType Leaf)) { exit 1 }; $name=[IO.Path]::GetFileName($p); if ($name -notin @('ChatGPT.exe','Codex.exe')) { exit 1 }; $s=Get-AuthenticodeSignature -LiteralPath $p; if ($s.Status -ne 'Valid' -or $s.SignerCertificate.Subject -notin @('CN=50BDFD77-8903-4850-9FFE-6E8522F64D5B','CN=OpenAI, L.L.C.','CN="OpenAI OpCo, LLC", O="OpenAI OpCo, LLC", L=San Francisco, S=California, C=US')) { exit 1 }; @{exe=(Resolve-Path -LiteralPath $p).Path;app_id=''} | ConvertTo-Json -Compress"#;
     let result = powershell_with_timeout(
         script,
@@ -530,6 +535,34 @@ fn windows_selected_install(path: Option<&str>) -> Option<WindowsInstall> {
         return None;
     }
     serde_json::from_slice(&result.stdout).ok()
+}
+
+#[cfg(target_os = "windows")]
+pub(crate) fn copy_installation(
+    executable_path: Option<&str>,
+    destination: &str,
+) -> Result<String, String> {
+    use std::path::Path;
+
+    let install = windows_selected_install(executable_path)
+        .ok_or("未找到可复制的 Codex，请先选择当前安装的程序。")?;
+    if windows_running(&install.exe)? {
+        return Err("请保存工作并完全退出 Codex，再复制程序。".into());
+    }
+    let copied = crate::codex_desktop_copy::copy_installation(
+        Path::new(&install.exe),
+        Path::new(destination),
+        &crate::codex_config::get_codex_config_dir(),
+        |executable| {
+            windows_portable_install(executable.to_str().ok_or("副本路径无法识别。")?)
+                .map(|_| ())
+                .ok_or_else(|| "副本未通过独立版程序签名校验，当前程序位置已保留。".into())
+        },
+    )?;
+    copied
+        .into_os_string()
+        .into_string()
+        .map_err(|_| "副本路径无法识别。".into())
 }
 
 #[cfg(target_os = "windows")]

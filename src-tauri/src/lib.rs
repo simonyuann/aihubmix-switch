@@ -11,6 +11,8 @@ mod claude_mcp;
 mod claude_plugin;
 mod codex_config;
 mod codex_desktop;
+#[cfg(any(target_os = "windows", test))]
+mod codex_desktop_copy;
 #[cfg(any(target_os = "windows", target_os = "linux"))]
 mod codex_desktop_platform;
 mod codex_history_migration;
@@ -1593,6 +1595,7 @@ pub fn run() {
             claude_desktop_launch::launch_claude_desktop,
             claude_desktop_launch::cancel_claude_desktop_launch,
             codex_desktop::launch_codex_desktop,
+            codex_desktop::copy_codex_desktop_installation,
             commands::codex_market::list_codex_market_plugins,
             commands::codex_market::enable_codex_plugin_market,
             commands::codex_market::disable_codex_plugin_market,

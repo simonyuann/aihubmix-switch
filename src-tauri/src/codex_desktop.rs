@@ -1080,13 +1080,41 @@ async fn launch_macos(
 }
 
 #[tauri::command]
+pub async fn copy_codex_desktop_installation(
+    executable_path: Option<String>,
+    destination: String,
+) -> Result<String, String> {
+    #[cfg(target_os = "windows")]
+    {
+        let _guard = gate()
+            .try_lock()
+            .map_err(|_| "Codex 正在启动或复制，请稍候。")?;
+        tokio::task::spawn_blocking(move || {
+            crate::codex_desktop_platform::copy_installation(
+                executable_path.as_deref(),
+                &destination,
+            )
+        })
+        .await
+        .map_err(|_| "Codex 程序复制未完成".to_string())?
+    }
+    #[cfg(not(target_os = "windows"))]
+    {
+        let _ = (executable_path, destination);
+        Err("当前平台不支持此 Codex 程序复制功能。".into())
+    }
+}
+
+#[tauri::command]
 pub async fn launch_codex_desktop(
     state: tauri::State<'_, crate::store::AppState>,
     language: String,
     plugins: bool,
     executable_path: Option<String>,
 ) -> Result<LaunchOutcome, String> {
-    let _guard = gate().try_lock().map_err(|_| "Codex 正在启动。")?;
+    let _guard = gate()
+        .try_lock()
+        .map_err(|_| "Codex 正在启动或复制，请稍候。")?;
     #[cfg(not(any(target_os = "windows", target_os = "linux")))]
     let _ = &executable_path;
     if !matches!(language.as_str(), "system" | "zh-CN" | "en-US") {

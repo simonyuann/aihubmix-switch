@@ -9,7 +9,7 @@ vi.mock("@tauri-apps/api/core", () => ({
 
 import { CodexDesktopControls } from "@/components/aihubmix/CodexDesktopControls";
 import { CodexDesktopSettings } from "@/components/settings/CodexDesktopSettings";
-import { setCodexDesktopPreferences } from "@/lib/codexDesktop";
+import { getCodexDesktopPreferences, setCodexDesktopPreferences } from "@/lib/codexDesktop";
 
 beforeEach(() => {
   localStorage.clear();
@@ -60,6 +60,75 @@ describe("Codex Desktop controls", () => {
     render(<CodexDesktopControls />);
     fireEvent.click(screen.getByRole("button", { name: "启动 Codex" }));
     expect(await screen.findByRole("status")).toHaveTextContent(message);
+  });
+
+  it("switches Windows launch and plugin operations to the copied installation", async () => {
+    const ua = vi.spyOn(navigator, "userAgent", "get").mockReturnValue("Windows NT 10.0");
+    try {
+      const original = "C:/Program Files/WindowsApps/Codex/app/ChatGPT.exe";
+      const destination = "D:/我的程序";
+      const copied = `${destination}/Codex/ChatGPT.exe`;
+      setCodexDesktopPreferences({ executablePath: original, language: "system" });
+      backend.invoke.mockImplementation((command: string, args?: { executablePath?: string }) => {
+        if (command === "codex_desktop_status") {
+          return Promise.resolve({ installed: true, running: false, platform: "windows", executablePath: args?.executablePath });
+        }
+        if (command === "pick_directory") return Promise.resolve(destination);
+        if (command === "copy_codex_desktop_installation") return Promise.resolve(copied);
+        if (command === "enable_codex_plugin_market") return Promise.resolve({ restartRequired: true });
+        if (command === "launch_codex_desktop") return Promise.resolve({ status: "started", locale: "not_requested", plugins: "configured" });
+        throw new Error("Unexpected command");
+      });
+      render(<><CodexDesktopSettings /><CodexDesktopControls /></>);
+      fireEvent.click(screen.getByRole("button", { name: "复制到可写目录" }));
+      expect(await screen.findByText(/下次从 AIHub 启动时会使用此副本/)).toHaveTextContent(copied);
+      expect(backend.invoke).toHaveBeenCalledWith("copy_codex_desktop_installation", {
+        executablePath: original,
+        destination,
+      });
+      expect(getCodexDesktopPreferences().executablePath).toBe(copied);
+      fireEvent.click(screen.getByRole("switch", { name: "社区插件市场" }));
+      await screen.findByText(/插件市场已开启/);
+      expect(backend.invoke).toHaveBeenCalledWith("enable_codex_plugin_market", {
+        prepareLocal: false,
+        progress: expect.anything(),
+        executablePath: copied,
+      });
+      fireEvent.click(screen.getByRole("button", { name: "启动 Codex" }));
+      await waitFor(() => expect(backend.invoke).toHaveBeenCalledWith("launch_codex_desktop", {
+        language: "system",
+        plugins: true,
+        executablePath: copied,
+      }));
+    } finally {
+      ua.mockRestore();
+    }
+  });
+
+  it.each(["cancelled", "failed"])("preserves the selected program if copying was %s", async (outcome) => {
+    const ua = vi.spyOn(navigator, "userAgent", "get").mockReturnValue("Windows NT 10.0");
+    try {
+      const original = "C:/Apps/Codex.exe";
+      const failure = "所选文件夹下已有 Codex 目录，请选择其他位置。";
+      setCodexDesktopPreferences({ executablePath: original });
+      backend.invoke.mockImplementation((command: string) => {
+        if (command === "codex_desktop_status") return Promise.resolve({ installed: true, running: false, platform: "windows", executablePath: original });
+        if (command === "pick_directory") return Promise.resolve(outcome === "cancelled" ? null : "D:/Apps");
+        if (command === "copy_codex_desktop_installation") return Promise.reject(failure);
+        throw new Error("Unexpected command");
+      });
+      render(<CodexDesktopSettings />);
+      fireEvent.click(screen.getByRole("button", { name: "复制到可写目录" }));
+      await waitFor(() => expect(screen.getByRole("button", { name: "复制到可写目录" })).toBeEnabled());
+      expect(getCodexDesktopPreferences().executablePath).toBe(original);
+      if (outcome === "failed") {
+        expect(screen.getByRole("alert")).toHaveTextContent(failure);
+      } else {
+        expect(backend.invoke).not.toHaveBeenCalledWith("copy_codex_desktop_installation", expect.anything());
+      }
+    } finally {
+      ua.mockRestore();
+    }
   });
 
   it("offers manual selection of a Linux desktop executable in settings", async () => {

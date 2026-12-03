@@ -37,7 +37,7 @@ function startMessage(
 }
 
 const safeLaunchErrors = new Set([
-  "Codex 正在启动。",
+  "Codex 正在启动或复制，请稍候。",
   "插件目录正在更新，请稍后再启动 Codex。",
   "无法检查系统环境",
   "无法检查 Codex Desktop",
