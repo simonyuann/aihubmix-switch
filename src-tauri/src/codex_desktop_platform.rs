@@ -754,6 +754,81 @@ fn spawn_windows_desktop(
 }
 
 #[cfg(target_os = "windows")]
+fn windows_desktop_profile(install: &WindowsInstall) -> Result<PathBuf, String> {
+    let profile = crate::codex_config::get_codex_config_dir();
+    let default = crate::config::get_home_dir().join(".codex");
+    if !install.app_id.is_empty()
+        && !crate::commands::codex_market::paths_match_or_canonicalize(&profile, &default)
+    {
+        return Err("Microsoft Store 版 Codex 使用默认数据目录。请在 AIHub 设置中恢复默认 Codex 目录，或选择独立安装的 Codex Desktop。".into());
+    }
+    Ok(profile)
+}
+
+#[cfg(target_os = "windows")]
+fn activate_windows_desktop(
+    install: &WindowsInstall,
+    args: &[String],
+    plugin_path: Option<&str>,
+    profile: &std::path::Path,
+) -> Result<u32, String> {
+    if plugin_path.is_some() || install.app_id.is_empty() {
+        let install_dir = if install.app_id.is_empty() {
+            std::path::Path::new(&install.exe).parent()
+        } else {
+            None
+        };
+        // The package-scoped alias lets the desktop inherit the private npm PATH.
+        let executable = if plugin_path.is_some() {
+            install.scoped_alias.as_deref().unwrap_or(&install.exe)
+        } else {
+            &install.exe
+        };
+        return spawn_windows_desktop(executable, args, plugin_path, profile, install_dir);
+    }
+
+    // The Store activation broker starts the app independently of PowerShell.
+    let script = r#"
+$ErrorActionPreference = 'Stop'
+Add-Type -TypeDefinition @'
+using System;
+using System.Runtime.InteropServices;
+[ComImport, Guid("2e941141-7f97-4756-ba1d-9decde894a3d"), InterfaceType(ComInterfaceType.InterfaceIsIUnknown)]
+interface IApplicationActivationManager { [PreserveSig] int ActivateApplication([MarshalAs(UnmanagedType.LPWStr)] string id, [MarshalAs(UnmanagedType.LPWStr)] string args, uint options, out uint pid); }
+[ComImport, Guid("45BA127D-10A8-46EA-8AB7-56EA9078943C")] class ApplicationActivationManager { }
+public class CodexActivation { public static uint Start(string id, string args) { uint pid; int hr = ((IApplicationActivationManager)new ApplicationActivationManager()).ActivateApplication(id, args, 2, out pid); if (hr < 0) Marshal.ThrowExceptionForHR(hr); return pid; } }
+'@
+[CodexActivation]::Start($env:AIHUB_APP_ID, $env:AIHUB_ARGS)
+"#;
+    let result = powershell_with_timeout(
+        script,
+        &[
+            ("AIHUB_APP_ID", install.app_id.clone()),
+            ("AIHUB_ARGS", args.join(" ")),
+        ],
+        std::time::Duration::from_secs(30),
+    )?;
+    if !result.status.success() {
+        return Err("无法启动 Codex Desktop".into());
+    }
+    String::from_utf8_lossy(&result.stdout)
+        .trim()
+        .parse::<u32>()
+        .ok()
+        .filter(|pid| *pid > 0)
+        .ok_or_else(|| "无法启动 Codex Desktop".into())
+}
+
+#[cfg(target_os = "windows")]
+pub(crate) fn open_computer_use(executable_path: Option<&str>) -> Result<(), String> {
+    let install = windows_selected_install(executable_path)
+        .ok_or("未找到 Codex Desktop，请在设置中确认程序位置。")?;
+    let profile = windows_desktop_profile(&install)?;
+    let args = [crate::codex_desktop::COMPUTER_USE_PLUGIN_LINK.to_owned()];
+    activate_windows_desktop(&install, &args, None, &profile).map(|_| ())
+}
+
+#[cfg(target_os = "windows")]
 pub(crate) async fn launch(
     db: std::sync::Arc<crate::database::Database>,
     language: &str,
@@ -773,13 +848,7 @@ pub(crate) async fn launch(
             "未找到 Codex Desktop。",
         ));
     };
-    let profile = crate::codex_config::get_codex_config_dir();
-    let default = crate::config::get_home_dir().join(".codex");
-    if !install.app_id.is_empty()
-        && !crate::commands::codex_market::paths_match_or_canonicalize(&profile, &default)
-    {
-        return Err("Microsoft Store 版 Codex 使用默认数据目录。请在 AIHub 设置中恢复默认 Codex 目录，或选择独立安装的 Codex Desktop。".into());
-    }
+    let profile = windows_desktop_profile(&install)?;
     let plugin_path = if plugins && crate::commands::codex_market::needs_private_runtime().await? {
         if !install.app_id.is_empty() && install.scoped_alias.is_none() {
             return Err("未找到桌面插件启动入口，请在 Windows 设置中启用 ChatGPT 的应用执行别名，或从 AIHub 管理插件".into());
@@ -829,57 +898,7 @@ pub(crate) async fn launch(
         args.push(format!("--lang={language}"));
     }
     let pid = tokio::task::spawn_blocking(move || {
-        if plugin_path.is_some() || install.app_id.is_empty() {
-            let install_dir = if install.app_id.is_empty() {
-                std::path::Path::new(&install.exe).parent()
-            } else {
-                None
-            };
-            // The package-scoped alias lets the desktop inherit the private npm PATH.
-            let executable = if plugin_path.is_some() {
-                install.scoped_alias.as_deref().unwrap_or(&install.exe)
-            } else {
-                &install.exe
-            };
-            return spawn_windows_desktop(
-                executable,
-                &args,
-                plugin_path.as_deref(),
-                &profile,
-                install_dir,
-            );
-        }
-
-        // The Store activation broker starts the app independently of PowerShell.
-        let script = r#"
-$ErrorActionPreference = 'Stop'
-Add-Type -TypeDefinition @'
-using System;
-using System.Runtime.InteropServices;
-[ComImport, Guid("2e941141-7f97-4756-ba1d-9decde894a3d"), InterfaceType(ComInterfaceType.InterfaceIsIUnknown)]
-interface IApplicationActivationManager { [PreserveSig] int ActivateApplication([MarshalAs(UnmanagedType.LPWStr)] string id, [MarshalAs(UnmanagedType.LPWStr)] string args, uint options, out uint pid); }
-[ComImport, Guid("45BA127D-10A8-46EA-8AB7-56EA9078943C")] class ApplicationActivationManager { }
-public class CodexActivation { public static uint Start(string id, string args) { uint pid; int hr = ((IApplicationActivationManager)new ApplicationActivationManager()).ActivateApplication(id, args, 2, out pid); if (hr < 0) Marshal.ThrowExceptionForHR(hr); return pid; } }
-'@
-[CodexActivation]::Start($env:AIHUB_APP_ID, $env:AIHUB_ARGS)
-"#;
-        let result = powershell_with_timeout(
-            script,
-            &[
-                ("AIHUB_APP_ID", install.app_id),
-                ("AIHUB_ARGS", args.join(" ")),
-            ],
-            std::time::Duration::from_secs(30),
-        )?;
-        if !result.status.success() {
-            return Err("无法启动 Codex Desktop".into());
-        }
-        String::from_utf8_lossy(&result.stdout)
-            .trim()
-            .parse::<u32>()
-            .ok()
-            .filter(|pid| *pid > 0)
-            .ok_or_else(|| "无法启动 Codex Desktop".into())
+        activate_windows_desktop(&install, &args, plugin_path.as_deref(), &profile)
     })
     .await
     .map_err(|_| "无法启动 Codex Desktop".to_string())??;

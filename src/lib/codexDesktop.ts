@@ -103,6 +103,10 @@ export const codexDesktop = {
       executablePath,
       destination,
     }),
+  openComputerUse: () =>
+    invoke<void>("open_codex_computer_use", {
+      executablePath: getCodexDesktopPreferences().executablePath,
+    }),
   launch: (preferences: CodexDesktopPreferences) =>
     invoke<CodexDesktopLaunchResult>("launch_codex_desktop", {
       language: preferences.language,

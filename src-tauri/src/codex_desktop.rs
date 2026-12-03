@@ -1079,6 +1079,52 @@ async fn launch_macos(
     ))
 }
 
+#[cfg(any(target_os = "macos", target_os = "windows"))]
+pub(crate) const COMPUTER_USE_PLUGIN_LINK: &str = "codex://plugins/computer-use@openai-bundled";
+
+#[tauri::command]
+pub async fn open_codex_computer_use(executable_path: Option<String>) -> Result<(), String> {
+    #[cfg(not(target_os = "windows"))]
+    let _ = &executable_path;
+    #[cfg(any(target_os = "macos", target_os = "windows"))]
+    {
+        let _guard = gate()
+            .try_lock()
+            .map_err(|_| "Codex 正在启动或复制，请稍候。")?;
+        tokio::task::spawn_blocking(move || {
+            #[cfg(target_os = "windows")]
+            {
+                crate::codex_desktop_platform::open_computer_use(executable_path.as_deref())
+            }
+            #[cfg(target_os = "macos")]
+            {
+                let bundle =
+                    find_install().ok_or("未找到 Codex Desktop，请在设置中确认程序位置。")?;
+                let home = codex_home_env_argument(&crate::codex_config::get_codex_config_dir());
+                let status = std::process::Command::new("/usr/bin/open")
+                    .arg("-a")
+                    .arg(bundle)
+                    .arg("--env")
+                    .arg(home)
+                    .args(["-u", COMPUTER_USE_PLUGIN_LINK])
+                    .stdout(std::process::Stdio::null())
+                    .stderr(std::process::Stdio::null())
+                    .status()
+                    .map_err(|_| "无法打开 Codex 的 Computer Use 页面。")?;
+                if status.success() {
+                    Ok(())
+                } else {
+                    Err("无法打开 Codex 的 Computer Use 页面。".into())
+                }
+            }
+        })
+        .await
+        .map_err(|_| "无法打开 Codex 的 Computer Use 页面。".to_string())?
+    }
+    #[cfg(not(any(target_os = "macos", target_os = "windows")))]
+    Err("当前系统不支持 Codex 的 Computer Use 桌面插件。".into())
+}
+
 #[tauri::command]
 pub async fn copy_codex_desktop_installation(
     executable_path: Option<String>,

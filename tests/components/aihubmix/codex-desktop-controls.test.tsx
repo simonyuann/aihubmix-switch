@@ -301,6 +301,64 @@ describe("Codex Desktop controls", () => {
     expect(localStorage.getItem("aihubmix:codex-desktop-preferences")).toContain('"plugins":false');
   });
 
+  it("opens the official Computer Use page from the selected Windows copy without a catalog", async () => {
+    const os = vi.spyOn(navigator, "userAgent", "get").mockReturnValue("Windows NT 10.0");
+    try {
+      const executablePath = "D:/Apps/Codex/ChatGPT.exe";
+      setCodexDesktopPreferences({ executablePath });
+      backend.invoke.mockImplementation((command: string) => {
+        if (command === "codex_desktop_status")
+          return Promise.resolve({ installed: true, running: false, platform: "windows", executablePath });
+        if (command === "list_codex_market_plugins")
+          return Promise.reject(new Error("offline"));
+        if (command === "open_codex_computer_use") return Promise.resolve();
+        throw new Error("Unexpected command");
+      });
+      render(<CodexDesktopSettings />);
+      fireEvent.click(screen.getByRole("button", { name: "管理插件" }));
+      expect(await screen.findByRole("alert")).toHaveTextContent("无法加载插件列表");
+      const search = screen.getByRole("textbox", { name: "搜索插件" });
+      fireEvent.change(search, { target: { value: "unrelated" } });
+      expect(screen.queryByText("Computer Use")).not.toBeInTheDocument();
+      fireEvent.change(search, { target: { value: "compute use" } });
+      expect(screen.getByText("Computer Use")).toBeInTheDocument();
+      fireEvent.click(screen.getByRole("button", { name: "在 Codex 中打开" }));
+      await screen.findByText(/请在官方插件页完成安装和授权/);
+      expect(backend.invoke).toHaveBeenCalledWith("open_codex_computer_use", { executablePath });
+      expect(backend.invoke).not.toHaveBeenCalledWith("install_codex_market_plugin", expect.anything());
+    } finally {
+      os.mockRestore();
+    }
+  });
+
+  it("does not offer a desktop Computer Use install on Linux", async () => {
+    const os = vi.spyOn(navigator, "userAgent", "get").mockReturnValue("X11; Linux x86_64");
+    const platform = vi.spyOn(navigator, "platform", "get").mockReturnValue("Linux x86_64");
+    try {
+      backend.invoke.mockImplementation((command: string) => {
+        if (command === "codex_desktop_status")
+          return Promise.resolve({ installed: true, running: false, platform: "linux" });
+        return Promise.resolve({
+          source: "test",
+          revision: "fixed",
+          plugins: [{
+            id: "computer-use", name: "computer-use", displayName: "Computer Use",
+            description: "", requiresAuth: false, tags: [], installed: false,
+            officialUrl: "https://learn.chatgpt.com/docs/computer-use",
+          }],
+        });
+      });
+      render(<CodexDesktopSettings />);
+      fireEvent.click(screen.getByRole("button", { name: "管理插件" }));
+      await screen.findByText("没有找到匹配的插件。");
+      expect(screen.queryByText("Computer Use")).not.toBeInTheDocument();
+      expect(screen.queryByRole("button", { name: "安装" })).not.toBeInTheDocument();
+    } finally {
+      platform.mockRestore();
+      os.mockRestore();
+    }
+  });
+
   it("searches and installs a community plugin without claiming account authorization", async () => {
     backend.invoke.mockImplementation((command: string) => {
       if (command === "list_codex_market_plugins") return Promise.resolve({

@@ -1595,6 +1595,7 @@ pub fn run() {
             claude_desktop_launch::launch_claude_desktop,
             claude_desktop_launch::cancel_claude_desktop_launch,
             codex_desktop::launch_codex_desktop,
+            codex_desktop::open_codex_computer_use,
             codex_desktop::copy_codex_desktop_installation,
             commands::codex_market::list_codex_market_plugins,
             commands::codex_market::enable_codex_plugin_market,

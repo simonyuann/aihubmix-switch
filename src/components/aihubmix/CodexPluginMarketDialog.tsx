@@ -27,9 +27,25 @@ import {
   type CodexMarketPlugin,
   type CodexMarketProgress as MarketProgress,
 } from "@/lib/codexPluginMarket";
-import { setCodexDesktopPreferences } from "@/lib/codexDesktop";
+import { codexDesktop, setCodexDesktopPreferences } from "@/lib/codexDesktop";
+import { isMac, isWindows } from "@/lib/platform";
 
-function pluginMatches(plugin: CodexMarketPlugin, query: string) {
+type SearchablePlugin = Pick<
+  CodexMarketPlugin,
+  "name" | "displayName" | "description" | "author" | "tags"
+>;
+
+const COMPUTER_USE_ACTION = "open:computer-use";
+
+const COMPUTER_USE: SearchablePlugin = {
+  name: "computer-use",
+  displayName: "Computer Use",
+  description: "在 Codex 中安装并授权，用于操作电脑上的应用。",
+  author: "OpenAI",
+  tags: ["compute use", "电脑操作", "计算机使用", "@computer"],
+};
+
+function pluginMatches(plugin: SearchablePlugin, query: string) {
   const text = [
     plugin.displayName,
     plugin.name,
@@ -96,12 +112,42 @@ function PluginMarketContent() {
     };
   }, [reload]);
 
-  const matches = useMemo(() => {
-    const term = query.trim().toLocaleLowerCase();
-    return (catalog?.plugins ?? []).filter(
-      (plugin) => !term || pluginMatches(plugin, term),
-    );
-  }, [catalog, query]);
+  const term = query.trim().toLocaleLowerCase();
+  const matches = useMemo(
+    () =>
+      (catalog?.plugins ?? []).filter(
+        (plugin) =>
+          !(plugin.name === COMPUTER_USE.name && plugin.officialUrl) &&
+          pluginMatches(plugin, term),
+      ),
+    [catalog, term],
+  );
+  const showComputerUse =
+    (isMac() || isWindows()) && pluginMatches(COMPUTER_USE, term);
+
+  async function openComputerUse() {
+    if (gate.current) return;
+    gate.current = true;
+    setBusy(COMPUTER_USE_ACTION);
+    setError("");
+    setNotice("");
+    try {
+      await codexDesktop.openComputerUse();
+      if (mounted.current)
+        setNotice("已请求打开 Codex，请在官方插件页完成安装和授权。");
+    } catch (cause) {
+      if (mounted.current) {
+        setError(
+          typeof cause === "string"
+            ? cause
+            : "无法打开 Computer Use。请在 Codex 设置中的 Computer use 页面检查。",
+        );
+      }
+    } finally {
+      gate.current = false;
+      if (mounted.current) setBusy(null);
+    }
+  }
 
   async function enableMarket(prepareLocal = false) {
     if (gate.current) return;
@@ -237,6 +283,27 @@ function PluginMarketContent() {
             }}
           />
         </label>
+        {showComputerUse && (
+          <div className="flex items-center gap-3 rounded-panel border border-border px-4 py-3">
+            <div className="min-w-0 flex-1">
+              <p className="text-body font-medium text-fg-1">
+                {COMPUTER_USE.displayName}
+              </p>
+              <p className="mt-1 text-caption text-fg-3">
+                {COMPUTER_USE.author} · {COMPUTER_USE.description}
+              </p>
+            </div>
+            <Button
+              variant="outline"
+              size="compact"
+              className="shrink-0"
+              disabled={!!busy}
+              onClick={() => void openComputerUse()}
+            >
+              {busy === COMPUTER_USE_ACTION ? "正在打开…" : "在 Codex 中打开"}
+            </Button>
+          </div>
+        )}
         {loading && (
           <p role="status" className="text-body text-fg-3">
             正在加载插件列表…
@@ -267,9 +334,9 @@ function PluginMarketContent() {
         {!loading && catalog && (
           <>
             <p className="text-caption text-fg-3">
-              找到 {matches.length} 个插件
+              找到 {matches.length + Number(showComputerUse)} 个插件
               {matches.length > visibleCount
-                ? `，已显示 ${visibleCount} 个`
+                ? `，已显示 ${visibleCount + Number(showComputerUse)} 个`
                 : ""}
             </p>
             <div className="flex flex-wrap items-center justify-between gap-2 text-caption text-fg-2">
@@ -309,12 +376,15 @@ function PluginMarketContent() {
                 </Button>
               </div>
             )}
-            {!matches.length && (
+            {!matches.length && !showComputerUse && (
               <p className="py-6 text-center text-body text-fg-3">
                 没有找到匹配的插件。
               </p>
             )}
-            <ul className="divide-y divide-border rounded-panel border border-border">
+            <ul
+              hidden={!matches.length}
+              className="divide-y divide-border rounded-panel border border-border"
+            >
               {matches.slice(0, visibleCount).map((plugin) => (
                 <li
                   key={plugin.id}
