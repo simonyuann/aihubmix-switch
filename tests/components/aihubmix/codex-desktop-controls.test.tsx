@@ -301,7 +301,7 @@ describe("Codex Desktop controls", () => {
     expect(localStorage.getItem("aihubmix:codex-desktop-preferences")).toContain('"plugins":false');
   });
 
-  it("opens the official Computer Use page from the selected Windows copy without a catalog", async () => {
+  it("adds Computer Use to the same list when the plugin market is enabled", async () => {
     const os = vi.spyOn(navigator, "userAgent", "get").mockReturnValue("Windows NT 10.0");
     try {
       const executablePath = "D:/Apps/Codex/ChatGPT.exe";
@@ -310,21 +310,42 @@ describe("Codex Desktop controls", () => {
         if (command === "codex_desktop_status")
           return Promise.resolve({ installed: true, running: false, platform: "windows", executablePath });
         if (command === "list_codex_market_plugins")
-          return Promise.reject(new Error("offline"));
-        if (command === "open_codex_computer_use") return Promise.resolve();
+          return Promise.resolve({
+            source: "test",
+            revision: "fixed",
+            plugins: [
+              {
+                id: "hello", name: "hello", displayName: "Hello Plugin",
+                description: "", tags: [], installed: false, requiresAuth: false,
+              },
+              {
+                id: "computer-use", name: "computer-use", displayName: "Computer Use",
+                description: "", tags: [], installed: false, requiresAuth: true,
+              },
+            ],
+          });
+        if (command === "enable_codex_plugin_market")
+          return Promise.resolve({ restartRequired: true });
         throw new Error("Unexpected command");
       });
       render(<CodexDesktopSettings />);
       fireEvent.click(screen.getByRole("button", { name: "管理插件" }));
-      expect(await screen.findByRole("alert")).toHaveTextContent("无法加载插件列表");
-      const search = screen.getByRole("textbox", { name: "搜索插件" });
-      fireEvent.change(search, { target: { value: "unrelated" } });
+      await screen.findByText("Hello Plugin");
       expect(screen.queryByText("Computer Use")).not.toBeInTheDocument();
+      fireEvent.click(screen.getByRole("button", { name: "准备 Codex 插件库" }));
+      const computerUse = await screen.findByText("Computer Use");
+      expect(computerUse.closest("ul")).toBe(screen.getByText("Hello Plugin").closest("ul"));
+      expect(screen.queryByRole("button", { name: "在 Codex 中打开" })).not.toBeInTheDocument();
+
+      const search = screen.getByRole("textbox", { name: "搜索插件" });
       fireEvent.change(search, { target: { value: "compute use" } });
-      expect(screen.getByText("Computer Use")).toBeInTheDocument();
-      fireEvent.click(screen.getByRole("button", { name: "在 Codex 中打开" }));
-      await screen.findByText(/请在官方插件页完成安装和授权/);
-      expect(backend.invoke).toHaveBeenCalledWith("open_codex_computer_use", { executablePath });
+      expect(screen.getByRole("listitem")).toContainElement(screen.getByText("Computer Use"));
+      expect(screen.queryByText("Hello Plugin")).not.toBeInTheDocument();
+      expect(backend.invoke).toHaveBeenCalledWith(
+        "enable_codex_plugin_market",
+        expect.objectContaining({ executablePath, prepareLocal: true }),
+      );
+      expect(backend.invoke).not.toHaveBeenCalledWith("open_codex_computer_use", expect.anything());
       expect(backend.invoke).not.toHaveBeenCalledWith("install_codex_market_plugin", expect.anything());
     } finally {
       os.mockRestore();
@@ -335,6 +356,7 @@ describe("Codex Desktop controls", () => {
     const os = vi.spyOn(navigator, "userAgent", "get").mockReturnValue("X11; Linux x86_64");
     const platform = vi.spyOn(navigator, "platform", "get").mockReturnValue("Linux x86_64");
     try {
+      setCodexDesktopPreferences({ plugins: true });
       backend.invoke.mockImplementation((command: string) => {
         if (command === "codex_desktop_status")
           return Promise.resolve({ installed: true, running: false, platform: "linux" });
