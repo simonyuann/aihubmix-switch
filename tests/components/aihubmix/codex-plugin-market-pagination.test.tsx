@@ -100,16 +100,66 @@ describe("Codex plugin catalog pagination", () => {
     open.mockRestore();
   });
 
-  it("prepares the full library only on request", async () => {
+  it("prepares the directory without downloading the complete library", async () => {
     openMarket();
-    await screen.findByText(/375 MiB/);
+    await screen.findByText(/找到 165 个插件/);
     expect(codexPluginMarket.enable).not.toHaveBeenCalled();
-    fireEvent.click(screen.getByRole("button", { name: "准备 Codex 插件库" }));
+    expect(
+      screen.queryByRole("button", { name: /下载完整插件库/ }),
+    ).not.toBeInTheDocument();
+    fireEvent.click(screen.getByRole("button", { name: "同步官方插件" }));
     expect(codexPluginMarket.enable).toHaveBeenCalledWith(
       expect.any(Function),
-      true,
+      false,
     );
-    await screen.findByText(/本机插件库已就绪/);
+    await screen.findByText(/插件目录已启用/);
+  });
+
+  it("uses the official category and opens hosted installs on ChatGPT", async () => {
+    const open = vi.spyOn(settingsApi, "openExternal").mockResolvedValue();
+    const spotifyUrl =
+      "https://chatgpt.com/plugins/plugin_asdk_app_68de829bf7648191acd70a907364c67c";
+    vi.mocked(codexPluginMarket.list).mockResolvedValueOnce({
+      source: "community",
+      revision: "fixture",
+      downloadBytes: 0,
+      plugins: [
+        {
+          id: "spotify",
+          name: "spotify",
+          displayName: "Spotify",
+          description: "",
+          author: "",
+          version: "",
+          license: "",
+          tags: [],
+          skills: 0,
+          requiresAuth: true,
+          installed: null,
+          inApiCatalog: false,
+          officialUrl: spotifyUrl,
+          hosted: true,
+          categories: ["entertainment"],
+        },
+      ],
+    });
+    openMarket();
+    await screen.findByText("Spotify");
+    const categories = screen.getByLabelText("官方分类");
+    fireEvent.change(categories, { target: { value: "travel" } });
+    expect(screen.queryByText("Spotify")).not.toBeInTheDocument();
+    fireEvent.change(categories, { target: { value: "entertainment" } });
+    fireEvent.click(screen.getByRole("button", { name: "在 ChatGPT 安装" }));
+    expect(open).toHaveBeenCalledWith(spotifyUrl);
+    expect(
+      screen.queryByRole("button", { name: "安装" }),
+    ).not.toBeInTheDocument();
+    expect(codexPluginMarket.install).not.toHaveBeenCalled();
+    fireEvent.click(screen.getByRole("button", { name: "查看完整官方分类" }));
+    expect(open).toHaveBeenCalledWith(
+      "https://chatgpt.com/plugins?category=entertainment",
+    );
+    open.mockRestore();
   });
   it("lets users browse past the first 80 and searches the entire catalog", async () => {
     openMarket();

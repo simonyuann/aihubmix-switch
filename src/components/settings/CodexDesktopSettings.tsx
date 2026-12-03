@@ -107,7 +107,7 @@ export function CodexDesktopSettings() {
           plugins
             ? enabledMessage +
                 (setup?.officialReady === false
-                  ? "请在插件管理中重试同步官方插件。"
+                  ? "请在插件管理中重试「同步官方插件」。"
                   : "")
             : "插件市场已关闭。",
         );

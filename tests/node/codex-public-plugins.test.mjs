@@ -61,17 +61,19 @@ function renderer(t, { compact = false, publicSelected = true, url = "app://-/in
   };
 }
 
-test("shows local plugins within Public and uses the native local details entry", async (t) => {
+test("preserves Public browsing and opens native details from a local search match", async (t) => {
   const view = renderer(t);
   assert.equal(view.install().status, "ok");
   await view.settle();
+  assert.equal(view.doc.querySelector(results), null);
+  assert.match(view.doc.querySelector("#native-list").textContent, /Native description/);
+  view.searchFor("draft");
+  await view.settle();
   const container = view.doc.querySelector(results);
   assert.equal(container.previousElementSibling.id, "directory-header");
-  assert.deepEqual(view.cards(), ["本机工具", "Existing Plugin", "Second Plugin"]);
+  assert.deepEqual(view.cards(), ["本机工具"]);
   assert.equal(container.querySelector("strong"), null);
   assert.doesNotMatch(container.textContent, /AIHubMix|社区/);
-  assert.match(container.querySelectorAll("button")[1].textContent, /Existing Plugin本机/);
-  assert.match(view.doc.querySelector("#native-list").textContent, /Native description/);
 
   container.querySelector("button").click();
   assert.equal(view.messages.length, 1);
@@ -81,6 +83,13 @@ test("shows local plugins within Public and uses the native local details entry"
   assert.equal(url.hostname, "plugins");
   assert.equal(url.pathname, "/hello");
   assert.equal(url.searchParams.get("marketplacePath"), marketplacePath);
+
+  view.searchFor("existing");
+  await view.settle();
+  assert.match(container.querySelector("button").textContent, /Existing Plugin本机/);
+  view.searchFor("");
+  await view.settle();
+  assert.equal(view.doc.querySelector(results), null);
 });
 
 test("filters a compact Public page and removes its cards in Personal", async (t) => {
@@ -89,9 +98,10 @@ test("filters a compact Public page and removes its cards in Personal", async (t
   await view.settle();
   assert.equal(view.doc.querySelector(results), null);
   view.selectPublic(true);
+  view.searchFor("draft");
   await view.settle();
   assert.equal(view.doc.querySelector(results).nextElementSibling.id, "native-list");
-  assert.deepEqual(view.cards(), ["本机工具", "Existing Plugin", "Second Plugin"]);
+  assert.deepEqual(view.cards(), ["本机工具"]);
 
   const header = view.bar.parentElement;
   view.searchFor("DRAFT documents");
@@ -109,9 +119,10 @@ test("filters a compact Public page and removes its cards in Personal", async (t
   assert.equal(view.doc.querySelector(results), null);
   view.selectPublic(true);
   view.install();
+  view.searchFor("plugin");
   await view.settle();
   assert.equal(view.doc.querySelectorAll(results).length, 1);
-  assert.deepEqual(view.cards(), ["本机工具", "Existing Plugin", "Second Plugin"]);
+  assert.deepEqual(view.cards(), ["Existing Plugin", "Second Plugin"]);
 });
 
 test("skips lookalike pages outside the Codex app", async (t) => {
@@ -133,8 +144,9 @@ test("recognizes the native directory tabs when the system uses another language
     tab.textContent = labels[index];
   });
   view.install();
+  view.searchFor("draft");
   await view.settle();
-  assert.deepEqual(view.cards(), ["本机工具", "Existing Plugin", "Second Plugin"]);
+  assert.deepEqual(view.cards(), ["本机工具"]);
   view.selectPublic(false);
   await view.settle();
   assert.equal(view.doc.querySelector(results), null);
@@ -147,12 +159,13 @@ test("can find plugins beyond the initially visible cards", async (t) => {
     displayName: `Plugin ${index + 1}`,
   }));
   view.install({ marketplacePath, plugins });
+  view.searchFor("plugin");
   await view.settle();
   assert.equal(view.cards().length, 12);
   view.searchFor("local-13");
   await view.settle();
   assert.deepEqual(view.cards(), ["Plugin 13"]);
-  view.searchFor("");
+  view.searchFor("plugin");
   await view.settle();
   view.doc.querySelector(`${results} button:last-child`).click();
   await view.settle();

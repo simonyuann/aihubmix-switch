@@ -118,7 +118,8 @@ function installPublicPluginCards(catalog) {
   function update() {
     scheduled = false;
     const area = pluginDirectory();
-    if (!area) {
+    // Keep the native directory sections and their layout intact while browsing.
+    if (!area?.query) {
       cards?.remove();
       rendered = undefined;
       shown = batchSize;

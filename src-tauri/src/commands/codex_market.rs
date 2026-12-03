@@ -79,6 +79,8 @@ pub struct PublicPlugin {
     installed: Option<bool>,
     official_url: Option<String>,
     in_api_catalog: Option<bool>,
+    categories: Vec<String>,
+    hosted: bool,
 }
 
 impl IndexPlugin {
@@ -97,6 +99,8 @@ impl IndexPlugin {
             requires_auth: self.requires_auth,
             official_url: None,
             in_api_catalog: None,
+            categories: Vec::new(),
+            hosted: false,
         }
     }
 }
@@ -285,7 +289,7 @@ pub(crate) async fn needs_private_runtime() -> Result<bool, String> {
         serde_json::from_slice(&std::fs::read(path).map_err(|_| "无法读取社区插件目录")?)
             .map_err(|_| "社区插件目录格式无效")?;
     let revision = std::fs::read_to_string(root.join("catalog-revision")).unwrap_or_default();
-    let added = official::add_connections(&root, &mut manifest)?;
+    let added = official::add_sources(&root, &mut manifest)?;
     if migrate_git_entries(&mut manifest, &revision) || added {
         write_marketplace_value(&root, &manifest)?;
     }
@@ -743,7 +747,7 @@ pub async fn enable_codex_plugin_market(
         migrate_git_entries(&mut manifest, &snapshot.index.revision);
         manifest
     };
-    official::add_connections(&root, &mut manifest)?;
+    official::add_sources(&root, &mut manifest)?;
     let official_ready = match official::prepare(&root, Some(&progress)).await {
         Ok(folder) => {
             official::merge(&mut manifest, &folder)?;
@@ -845,9 +849,11 @@ pub async fn install_codex_market_plugin(
     let manifest_path = root.join(".agents/plugins/marketplace.json");
     let previous = std::fs::read(&manifest_path).map_err(|_| "请先开启社区插件市场")?;
     let mut manifest: Value = serde_json::from_slice(&previous).map_err(|_| "插件目录无效")?;
-    official::add_connections(&root, &mut manifest)?;
-    if official::source_is_connection(&manifest, &plugin_id) {
-        // The original verified package or its hosted provider connection is ready.
+    official::add_sources(&root, &mut manifest)?;
+    if official::source_is_connection(&manifest, &plugin_id)
+        || official::source_is_pinned_git(&manifest, &plugin_id)
+    {
+        // The provider connection or the publisher's pinned Git source is ready.
     } else if official::source_is_original(&manifest, &plugin_id)
         || (official::provides(&plugin_id) && !index.plugins.iter().any(|p| p.name == plugin_id))
     {

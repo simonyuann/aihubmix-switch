@@ -57,6 +57,8 @@ export interface CodexMarketPlugin {
   installed: boolean | null;
   officialUrl?: string | null;
   inApiCatalog?: boolean | null;
+  categories?: string[];
+  hosted?: boolean;
   skills: number;
   tags: string[];
 }

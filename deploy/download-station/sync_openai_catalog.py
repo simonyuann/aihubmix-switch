@@ -7,7 +7,7 @@ from urllib.parse import urlsplit
 from pathlib import Path
 
 
-def catalog(repo):
+def catalog(repo, previous=()):
     def git(*args):
         return subprocess.check_output(["git", "-C", repo, *args])
 
@@ -16,15 +16,30 @@ def catalog(repo):
         return json.loads(git("show", revision + ":" + path))
 
     directory = ".agents/plugins/"
-    api_names = {p["name"] for p in read(directory + "api_marketplace.json")["plugins"]}
+    api_plugins = read(directory + "api_marketplace.json")["plugins"]
+    api_names = {p["name"] for p in api_plugins}
+    curated = read(directory + "marketplace.json")["plugins"]
+    curated_names = {p["name"] for p in curated}
+    pinned = {p["name"]: p for p in previous if p.get("gitSource")}
     result = []
-    for item in read(directory + "marketplace.json")["plugins"]:
+    for item in curated + [p for p in api_plugins if p["name"] in pinned and p["name"] not in curated_names]:
         name = item["name"]
         if not re.fullmatch(r"[a-z0-9][a-z0-9-]{0,127}", name):
             raise ValueError(name)
         entry = dict(name=name, api=name in api_names, category=item["category"],
                      policy=item["policy"])
         source = item["source"]
+        if name in pinned and source["source"] != "local":
+            reviewed = pinned[name]
+            git_source = reviewed["gitSource"]
+            if (source["source"] == "git-subdir"
+                    and all(git_source.get(key) == source.get(key) for key in ("source", "url", "path"))
+                    and re.fullmatch(r"[0-9a-f]{40}", git_source.get("sha", ""))):
+                for key in ("gitSource", "displayName", "version", "description", "license", "requiresAuth"):
+                    if key in reviewed:
+                        entry[key] = reviewed[key]
+            elif name not in curated_names:
+                continue
         if source["source"] == "local":
             path = source["path"].removeprefix("./")
             if path != "plugins/" + name:
@@ -64,4 +79,5 @@ if __name__ == "__main__":
     parser.add_argument("checkout", type=Path)
     args = parser.parse_args()
     output = Path(__file__).resolve().parents[2] / "src-tauri/resources/openai-plugin-catalog.json"
-    output.write_text(json.dumps(catalog(args.checkout), indent=2, ensure_ascii=False) + "\n")
+    previous = json.loads(output.read_text())["plugins"] if output.is_file() else []
+    output.write_text(json.dumps(catalog(args.checkout, previous), indent=2, ensure_ascii=False) + "\n")

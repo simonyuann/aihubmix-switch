@@ -10,6 +10,21 @@ static CATALOG: LazyLock<Catalog> = LazyLock::new(|| {
         .expect("checked-in official plugin catalog")
 });
 
+static HOSTED: LazyLock<Vec<HostedEntry>> = LazyLock::new(|| {
+    serde_json::from_str(include_str!("../../resources/openai-hosted-plugins.json"))
+        .expect("checked-in ChatGPT plugin links")
+});
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct HostedEntry {
+    id: String,
+    name: String,
+    display_name: String,
+    description: String,
+    categories: Vec<String>,
+}
+
 #[derive(Deserialize)]
 struct Catalog {
     revision: String,
@@ -39,6 +54,7 @@ struct Entry {
     api: bool,
     app_id: Option<String>,
     remote_servers: Option<Value>,
+    git_source: Option<Value>,
     policy: Value,
     category: String,
 }
@@ -80,6 +96,35 @@ pub(super) fn extend_list(items: &mut Vec<PublicPlugin>, installed: Option<&Hash
         };
         item.official_url = Some(entry.link());
         item.in_api_catalog = Some(entry.api);
+        item.categories.push(entry.category.clone());
+    }
+    for entry in HOSTED.iter() {
+        let url = format!("https://chatgpt.com/plugins/{}", entry.id);
+        if let Some(item) = items.iter_mut().find(|item| item.name == entry.name) {
+            if item.display_name.is_empty() || item.display_name == item.name {
+                item.display_name = entry.display_name.clone();
+            }
+            item.official_url = Some(url);
+            item.categories.extend(entry.categories.iter().cloned());
+            continue;
+        }
+        items.push(PublicPlugin {
+            id: entry.id.clone(),
+            name: entry.name.clone(),
+            display_name: entry.display_name.clone(),
+            description: entry.description.clone(),
+            version: String::new(),
+            author: String::new(),
+            license: String::new(),
+            tags: Vec::new(),
+            skills: 0,
+            requires_auth: true,
+            installed: None,
+            official_url: Some(url),
+            in_api_catalog: Some(false),
+            categories: entry.categories.clone(),
+            hosted: true,
+        });
     }
 }
 
@@ -87,23 +132,28 @@ pub(super) fn provides(name: &str) -> bool {
     CATALOG
         .plugins
         .iter()
-        .any(|entry| entry.name == name && !entry.path.is_empty())
+        .any(|entry| entry.name == name && (!entry.path.is_empty() || entry.git_source.is_some()))
 }
 
-// These connection-only packages use the same HTTPS MCP settings as the publisher.
-// They make the provider tools available even before the optional upstream skills download.
-pub(super) fn add_connections(root: &Path, manifest: &mut Value) -> Result<bool, String> {
+pub(super) fn add_sources(root: &Path, manifest: &mut Value) -> Result<bool, String> {
     let items = manifest["plugins"].as_array_mut().ok_or("插件目录无效")?;
     let folder = format!("provider-connections-{}", CATALOG.revision);
     let directory = root.join(&folder);
     let mut changed = false;
     for entry in &CATALOG.plugins {
-        let Some(servers) = &entry.remote_servers else {
-            continue;
-        };
         if items.iter().any(|p| p["name"] == entry.name) {
             continue;
         }
+        if let Some(source) = &entry.git_source {
+            items.push(json!({"name":entry.name,"source":source,
+                "policy":entry.policy,"category":entry.category}));
+            changed = true;
+            continue;
+        }
+        let Some(servers) = &entry.remote_servers else {
+            continue;
+        };
+        // Provider connections are available before the optional skills package.
         super::reject_link_or_non_dir(&directory)?;
         let pkg = directory.join(&entry.name);
         super::reject_link_or_non_dir(&pkg)?;
@@ -124,6 +174,22 @@ pub(super) fn add_connections(root: &Path, manifest: &mut Value) -> Result<bool,
         changed = true;
     }
     Ok(changed)
+}
+
+pub(super) fn source_is_pinned_git(manifest: &Value, name: &str) -> bool {
+    let Some(source) = CATALOG
+        .plugins
+        .iter()
+        .find(|entry| entry.name == name)
+        .and_then(|entry| entry.git_source.as_ref())
+    else {
+        return false;
+    };
+    manifest["plugins"].as_array().is_some_and(|items| {
+        items
+            .iter()
+            .any(|item| item["name"] == name && &item["source"] == source)
+    })
 }
 
 pub(super) fn source_is_connection(manifest: &Value, name: &str) -> bool {
@@ -198,8 +264,10 @@ mod tests {
         let root = tempfile::tempdir().unwrap();
         let mut manifest =
             json!({"plugins":[{"name":"figma","source":{"source":"local","path":"./original"}}]});
-        assert!(add_connections(root.path(), &mut manifest).unwrap());
-        assert!(!add_connections(root.path(), &mut manifest).unwrap());
+        assert!(add_sources(root.path(), &mut manifest).unwrap());
+        assert!(!add_sources(root.path(), &mut manifest).unwrap());
+        assert!(provides("aws-core"));
+        assert!(source_is_pinned_git(&manifest, "aws-core"));
         assert_eq!(manifest["plugins"][0]["source"]["path"], "./original");
         let item = manifest["plugins"]
             .as_array()

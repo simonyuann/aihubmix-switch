@@ -301,7 +301,7 @@ describe("Codex Desktop controls", () => {
     expect(localStorage.getItem("aihubmix:codex-desktop-preferences")).toContain('"plugins":false');
   });
 
-  it("adds Computer Use to the same list when the plugin market is enabled", async () => {
+  it("keeps the bundled Computer Use install in Codex when syncing official plugins", async () => {
     const os = vi.spyOn(navigator, "userAgent", "get").mockReturnValue("Windows NT 10.0");
     try {
       const executablePath = "D:/Apps/Codex/ChatGPT.exe";
@@ -332,18 +332,18 @@ describe("Codex Desktop controls", () => {
       fireEvent.click(screen.getByRole("button", { name: "管理插件" }));
       await screen.findByText("Hello Plugin");
       expect(screen.queryByText("Computer Use")).not.toBeInTheDocument();
-      fireEvent.click(screen.getByRole("button", { name: "准备 Codex 插件库" }));
-      const computerUse = await screen.findByText("Computer Use");
-      expect(computerUse.closest("ul")).toBe(screen.getByText("Hello Plugin").closest("ul"));
+      fireEvent.click(screen.getByRole("button", { name: "同步官方插件" }));
+      await screen.findByText(/插件目录已启用/);
+      expect(screen.queryByText("Computer Use")).not.toBeInTheDocument();
       expect(screen.queryByRole("button", { name: "在 Codex 中打开" })).not.toBeInTheDocument();
 
       const search = screen.getByRole("textbox", { name: "搜索插件" });
       fireEvent.change(search, { target: { value: "compute use" } });
-      expect(screen.getByRole("listitem")).toContainElement(screen.getByText("Computer Use"));
+      expect(screen.getByText("没有找到匹配的插件。")).toBeVisible();
       expect(screen.queryByText("Hello Plugin")).not.toBeInTheDocument();
       expect(backend.invoke).toHaveBeenCalledWith(
         "enable_codex_plugin_market",
-        expect.objectContaining({ executablePath, prepareLocal: true }),
+        expect.objectContaining({ executablePath, prepareLocal: false }),
       );
       expect(backend.invoke).not.toHaveBeenCalledWith("open_codex_computer_use", expect.anything());
       expect(backend.invoke).not.toHaveBeenCalledWith("install_codex_market_plugin", expect.anything());
@@ -418,7 +418,7 @@ describe("Codex Desktop controls", () => {
     fireEvent.click(screen.getByRole("button", { name: "管理插件" }));
     expect(await screen.findByText("Notes")).toBeInTheDocument();
     expect(screen.getByRole("button", { name: "启用后查看" })).toBeDisabled();
-    expect(screen.getByRole("button", { name: "启用插件目录" })).toBeEnabled();
+    expect(screen.getByRole("button", { name: "同步官方插件" })).toBeEnabled();
     expect(screen.queryByRole("button", { name: "安装" })).not.toBeInTheDocument();
   });
 });

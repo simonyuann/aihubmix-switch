@@ -1,0 +1,471 @@
+[
+  {
+    "id": "plugin_connector_6a99cb684648819088fe4d6a0e373614",
+    "name": "icloud-calendar",
+    "displayName": "iCloud Calendar",
+    "description": "读取和管理 iCloud 日历与日程。",
+    "categories": ["featured", "new-and-noteworthy", "productivity"]
+  },
+  {
+    "id": "plugin_connector_6a99cb6846448190875813bf1e8e5504",
+    "name": "icloud-mail",
+    "displayName": "iCloud Mail",
+    "description": "读取和管理 iCloud 邮件。",
+    "categories": ["featured", "new-and-noteworthy", "productivity"]
+  },
+  {
+    "id": "plugin_asdk_app_697acb8e53d88191bf7a79e62012ae14",
+    "name": "hubspot",
+    "displayName": "HubSpot",
+    "description": "查询和管理 HubSpot 客户数据。",
+    "categories": ["featured", "small-business", "sales"]
+  },
+  {
+    "id": "plugin_asdk_app_6982cfb482bc81918416ec35e7cc90e5",
+    "name": "shop",
+    "displayName": "Shop",
+    "description": "浏览和查找商品。",
+    "categories": ["new-and-noteworthy", "business-and-operations"]
+  },
+  {
+    "id": "plugin_asdk_app_6aee3584ac1481918d16dce03b28de59",
+    "name": "best-buy",
+    "displayName": "Best Buy",
+    "description": "查找商品和购物建议。",
+    "categories": ["new-and-noteworthy", "business-and-operations"]
+  },
+  {
+    "id": "plugin_asdk_app_6a8d784b60cc81919aeafbfaeda5fbcf",
+    "name": "elevenlabs",
+    "displayName": "ElevenLabs",
+    "description": "使用语音代理和音频功能。",
+    "categories": ["new-and-noteworthy", "productivity"]
+  },
+  {
+    "id": "plugin_asdk_app_69272cb413a081919685ec3c88d1744e",
+    "name": "booking-com",
+    "displayName": "Booking.com",
+    "description": "查找住宿、租车和旅游体验。",
+    "categories": ["new-and-noteworthy", "travel"]
+  },
+  {
+    "id": "plugin_asdk_app_69050bf6de9c8191b3968f2cc08d33d6",
+    "name": "tripadvisor",
+    "displayName": "Tripadvisor",
+    "description": "查找好评酒店。",
+    "categories": ["travel"]
+  },
+  {
+    "id": "plugin_asdk_app_69b16f24bc488191aace1d08c6ddfd4d",
+    "name": "trivago",
+    "displayName": "trivago",
+    "description": "搜索和比较酒店。",
+    "categories": ["travel"]
+  },
+  {
+    "id": "plugin_asdk_app_6aa1cd6835e48191b9ade73ac9fcd180",
+    "name": "sonos",
+    "displayName": "Sonos",
+    "description": "控制 Sonos 音响系统。",
+    "categories": ["new-and-noteworthy", "entertainment"]
+  },
+  {
+    "id": "plugin_asdk_app_69a8f78087e081919e52cacacf00ff36",
+    "name": "flaim-fantasy",
+    "displayName": "Flaim Fantasy",
+    "description": "查看梦幻体育联赛。",
+    "categories": ["entertainment"]
+  },
+  {
+    "id": "plugin_asdk_app_68de829bf7648191acd70a907364c67c",
+    "name": "spotify",
+    "displayName": "Spotify",
+    "description": "发现音乐和播客。",
+    "categories": ["entertainment"]
+  },
+  {
+    "id": "plugin_asdk_app_6938a94a61d881918ef32cb999ff937c",
+    "name": "apple-music",
+    "displayName": "Apple Music",
+    "description": "寻找音乐并创建播放列表。",
+    "categories": ["entertainment"]
+  },
+  {
+    "id": "plugin_asdk_app_6943a2c078b0819188de39e4fe168d9b",
+    "name": "daily-tarot",
+    "displayName": "Daily Tarot",
+    "description": "抽取塔罗牌并记录想法。",
+    "categories": ["entertainment"]
+  },
+  {
+    "id": "plugin_asdk_app_69d319ffb64c8191a1c1abcd30fae202",
+    "name": "fantasybot-sports",
+    "displayName": "FantasyBot Sports",
+    "description": "查看梦幻体育阵容和交易建议。",
+    "categories": ["entertainment"]
+  },
+  {
+    "id": "plugin_asdk_app_69439d715a7c8191aed9e2f6649e105f",
+    "name": "scispace",
+    "displayName": "SciSpace",
+    "description": "查找和阅读科研资料。",
+    "categories": ["education-and-research"]
+  },
+  {
+    "id": "plugin_asdk_app_6952b3a3f1e881918951582d59483c78",
+    "name": "scite",
+    "displayName": "Scite",
+    "description": "搜索科学文献与引文。",
+    "categories": ["education-and-research"]
+  },
+  {
+    "id": "plugin_asdk_app_6a09fca2104c8191b160df27196228dd",
+    "name": "legal-data-hunter",
+    "displayName": "Legal Data Hunter",
+    "description": "搜索法律和案例资料。",
+    "categories": ["education-and-research"]
+  },
+  {
+    "id": "plugin_asdk_app_69fe0bf66c8481919c513d799406436e",
+    "name": "wolfram",
+    "displayName": "Wolfram",
+    "description": "使用计算和知识查询工具。",
+    "categories": ["education-and-research"]
+  },
+  {
+    "id": "plugin_asdk_app_6943b73823548191a9f9216c6790c453",
+    "name": "todoist",
+    "displayName": "Todoist",
+    "description": "管理任务、项目与提醒。",
+    "categories": ["featured", "productivity"]
+  },
+  {
+    "id": "plugin_asdk_app_6a83901dde988191b3f3cefdcc19acfa",
+    "name": "atlassian",
+    "displayName": "Atlassian",
+    "description": "连接 Jira、Confluence 和 Loom。",
+    "categories": ["featured", "productivity"]
+  },
+  {
+    "id": "plugin_asdk_app_6a20b18a639081918c1b438f8381b27e",
+    "name": "trello",
+    "displayName": "Trello",
+    "description": "查看和管理 Trello 看板与卡片。",
+    "categories": ["featured", "productivity"]
+  },
+  {
+    "id": "plugin_asdk_app_69ddbaba3fb48191a825f22c21b0599d",
+    "name": "ticktick",
+    "displayName": "TickTick:To-Do List & Calendar",
+    "description": "管理待办、日程和提醒。",
+    "categories": ["featured", "productivity"]
+  },
+  {
+    "id": "plugin_asdk_app_695d84e2f06c8191861b9bac9b3fd53b",
+    "name": "otter-ai",
+    "displayName": "Otter.ai",
+    "description": "搜索 Otter.ai 中的会议内容。",
+    "categories": ["featured"]
+  },
+  {
+    "id": "plugin_asdk_app_69f3c30d68288191bbd428a394a78407",
+    "name": "plaud",
+    "displayName": "Plaud",
+    "description": "查询 Plaud 录音与相关记录。",
+    "categories": ["featured", "productivity"]
+  },
+  {
+    "id": "plugin_asdk_app_69d88b99c5c481918e8da9225737e1e9",
+    "name": "fathom-ai-notetaker",
+    "displayName": "Fathom AI Notetaker",
+    "description": "查询会议笔记和文字稿。",
+    "categories": ["featured", "productivity"]
+  },
+  {
+    "id": "plugin_asdk_app_6a314a73f8ac819195b0d55e36b9c609",
+    "name": "firecrawl",
+    "displayName": "Firecrawl",
+    "description": "搜索和提取网页数据。",
+    "categories": ["featured", "productivity"]
+  },
+  {
+    "id": "plugin_asdk_app_6947eaa4edd081919561e4ee3a2e5dcc",
+    "name": "wix",
+    "displayName": "Wix",
+    "description": "建立和管理 Wix 网站。",
+    "categories": ["small-business", "business-and-operations"]
+  },
+  {
+    "id": "plugin_asdk_app_69fcc3b7582c81918df4ffae40cb7204",
+    "name": "docusign",
+    "displayName": "Docusign",
+    "description": "查询和管理 Docusign 合同。",
+    "categories": ["small-business"]
+  },
+  {
+    "id": "plugin_asdk_app_6a9b5923744081919700d462374ad1b6",
+    "name": "paypal",
+    "displayName": "PayPal",
+    "description": "访问 PayPal 支付与商户工具。",
+    "categories": ["small-business"]
+  },
+  {
+    "id": "plugin_asdk_app_6941e1d349208191b984b93cb344be5b",
+    "name": "gusto",
+    "displayName": "Gusto",
+    "description": "使用 Gusto 的人员和薪资工具。",
+    "categories": ["small-business", "business-and-operations"]
+  },
+  {
+    "id": "plugin_asdk_app_6a0783a98c4c8191841404d786d4a4b9",
+    "name": "webflow",
+    "displayName": "Webflow",
+    "description": "管理 Webflow 网站。",
+    "categories": ["business-and-operations"]
+  },
+  {
+    "id": "plugin_asdk_app_6a2b62fd753c8191bcff02ac79b54c6b",
+    "name": "wordpress",
+    "displayName": "WordPress",
+    "description": "使用 WordPress 构建和发布内容。",
+    "categories": ["business-and-operations"]
+  },
+  {
+    "id": "plugin_asdk_app_695bfc98071c8191bac7bc479aa27de7",
+    "name": "box",
+    "displayName": "Box",
+    "description": "查询和处理 Box 中的文件。",
+    "categories": ["business-and-operations"]
+  },
+  {
+    "id": "plugin_asdk_app_694421e60cc88191a1e5bb4aa79950e4",
+    "name": "klaviyo",
+    "displayName": "Klaviyo",
+    "description": "使用邮件与短信营销功能。",
+    "categories": ["business-and-operations"]
+  },
+  {
+    "id": "plugin_asdk_app_69a21e4058dc8191a6220fa911310d7b",
+    "name": "superhuman-mail",
+    "displayName": "Superhuman Mail",
+    "description": "查询邮件和日历。",
+    "categories": ["communication"]
+  },
+  {
+    "id": "plugin_asdk_app_6a82cea9fcf48191878002603b9bfb96",
+    "name": "webex",
+    "displayName": "Webex",
+    "description": "连接 Webex 会议和消息。",
+    "categories": ["communication"]
+  },
+  {
+    "id": "plugin_asdk_app_6a05e3b201788191be12b590b43e6ce3",
+    "name": "runway",
+    "displayName": "Runway",
+    "description": "使用 Runway 的生成模型。",
+    "categories": ["creativity"]
+  },
+  {
+    "id": "plugin_asdk_app_69f0dc45f6048191876c14c1016fe778",
+    "name": "descript",
+    "displayName": "Descript",
+    "description": "通过对话编辑视频。",
+    "categories": ["creativity", "new-and-noteworthy"]
+  },
+  {
+    "id": "plugin_asdk_app_698a098735908191989f5788d7ee317e",
+    "name": "gamma",
+    "displayName": "Gamma",
+    "description": "创建演示文稿和文档。",
+    "categories": ["creativity"]
+  },
+  {
+    "id": "plugin_asdk_app_6a1f227d5a848191ae3317c66947b440",
+    "name": "magnific",
+    "displayName": "Magnific",
+    "description": "生成和编辑图片、视频和音频。",
+    "categories": ["creativity", "new-and-noteworthy"]
+  },
+  {
+    "id": "plugin_asdk_app_69fdb9081018819193707354f21b366e",
+    "name": "mobbin",
+    "displayName": "Mobbin",
+    "description": "查找真实界面设计参考。",
+    "categories": ["creativity"]
+  },
+  {
+    "id": "plugin_asdk_app_69ea4ed2cf7c8191b742ef3622479ddd",
+    "name": "exa",
+    "displayName": "Exa",
+    "description": "搜索网页和公开资料。",
+    "categories": ["featured", "developer-tools"]
+  },
+  {
+    "id": "plugin_asdk_app_6a624c56bfe081918f7544f7d58f6faf",
+    "name": "render",
+    "displayName": "Render",
+    "description": "在 Render 构建和部署应用。",
+    "categories": ["featured", "developer-tools"]
+  },
+  {
+    "id": "plugin_asdk_app_6a502589384081919c5decf93496c9d1",
+    "name": "railway",
+    "displayName": "Railway",
+    "description": "在 Railway 构建和部署应用。",
+    "categories": ["featured", "developer-tools"]
+  },
+  {
+    "id": "plugin_connector_1p_5925693c1aa88191a4959257e60d0734",
+    "name": "gitlab",
+    "displayName": "GitLab (Beta)",
+    "description": "处理 GitLab 合并请求及 CI/CD。",
+    "categories": ["developer-tools"]
+  },
+  {
+    "id": "plugin_asdk_app_69e0086d87088191a3edc052fa50c29f",
+    "name": "neon-postgres",
+    "displayName": "Neon",
+    "description": "管理 Neon 后端。",
+    "categories": ["developer-tools"]
+  },
+  {
+    "id": "plugin_asdk_app_6a3c407853888191beddc2151c2b6f8b",
+    "name": "resend",
+    "displayName": "Resend",
+    "description": "连接开发者邮件服务。",
+    "categories": ["developer-tools"]
+  },
+  {
+    "id": "plugin_asdk_app_6934801c799081918131791660f02890",
+    "name": "replit",
+    "displayName": "Replit",
+    "description": "在 Replit 创建应用。",
+    "categories": ["developer-tools"]
+  },
+  {
+    "id": "plugin_asdk_app_69f271663a288191ac98f46bed7cb032",
+    "name": "tavily",
+    "displayName": "Tavily",
+    "description": "搜索网页资料。",
+    "categories": ["developer-tools"]
+  },
+  {
+    "id": "plugin_asdk_app_69ef18c674308191a2f952431f91ea61",
+    "name": "context7",
+    "displayName": "Context7",
+    "description": "查找库和框架的文档。",
+    "categories": ["developer-tools"]
+  },
+  {
+    "id": "plugin_asdk_app_69c4d4163c8c819183a9bdcf6d2ac262",
+    "name": "trip-com",
+    "displayName": "Trip.com",
+    "description": "查找机票、酒店和旅行选项。",
+    "categories": ["travel"]
+  },
+  {
+    "id": "plugin_asdk_app_694546cd042881919bb746a8dc300f38",
+    "name": "skyscanner",
+    "displayName": "Skyscanner",
+    "description": "搜索航班和机票。",
+    "categories": ["travel"]
+  },
+  {
+    "id": "plugin_asdk_app_6a736035c5608191904a2398aaadeab7",
+    "name": "marriott-bonvoy",
+    "displayName": "Marriott Bonvoy",
+    "description": "搜索万豪旗下酒店。",
+    "categories": ["travel"]
+  },
+  {
+    "id": "plugin_asdk_app_6964a85e4b188191b1388655fd37aaec",
+    "name": "klook",
+    "displayName": "Klook",
+    "description": "查找旅游活动和景点。",
+    "categories": ["travel"]
+  },
+  {
+    "id": "plugin_asdk_app_69fcf53d4d8481919b65501a96bbed02",
+    "name": "elicit",
+    "displayName": "Elicit",
+    "description": "搜索科学文献。",
+    "categories": ["education-and-research"]
+  },
+  {
+    "id": "plugin_asdk_app_694336f3c5088191bcdfe35bb532ad83",
+    "name": "quizlet",
+    "displayName": "Quizlet",
+    "description": "创建学习卡片。",
+    "categories": ["education-and-research"]
+  },
+  {
+    "id": "plugin_asdk_app_6992711879b48191b818f44be2767fbe",
+    "name": "kahoot",
+    "displayName": "Kahoot!",
+    "description": "创建互动测验。",
+    "categories": ["education-and-research"]
+  },
+  {
+    "id": "plugin_asdk_app_69bd664f2a908191a3a0a47eca8559d1",
+    "name": "apollo-io",
+    "displayName": "Apollo.io",
+    "description": "查找销售线索和企业信息。",
+    "categories": ["sales"]
+  },
+  {
+    "id": "plugin_asdk_app_698a340b9230819188ba5a5eea79022d",
+    "name": "zoominfo",
+    "displayName": "ZoomInfo",
+    "description": "查询企业信息和销售线索。",
+    "categories": ["small-business", "sales"]
+  },
+  {
+    "id": "plugin_asdk_app_6a589d56de588191a5023a243c7bcfd4",
+    "name": "gong",
+    "displayName": "Gong",
+    "description": "查询 Gong 中的销售沟通记录。",
+    "categories": ["sales"]
+  },
+  {
+    "id": "plugin_asdk_app_6ad0b95f0a5481919d299d60b62ece32",
+    "name": "pipedrive",
+    "displayName": "Pipedrive",
+    "description": "查看和管理 Pipedrive CRM。",
+    "categories": ["sales"]
+  },
+  {
+    "id": "plugin_connector_690e2dabf430819196f8b3701ec838ec",
+    "name": "amplitude",
+    "displayName": "Amplitude",
+    "description": "分析产品使用数据。",
+    "categories": ["data-and-analytics"]
+  },
+  {
+    "id": "plugin_asdk_app_6a3e889766b481919d6b2861e94a8afa",
+    "name": "typeform",
+    "displayName": "Typeform",
+    "description": "创建表单并分析回复。",
+    "categories": ["data-and-analytics"]
+  },
+  {
+    "id": "plugin_connector_690a9430a270819196671dcb4c95898e",
+    "name": "hex",
+    "displayName": "Hex",
+    "description": "查询数据并执行分析。",
+    "categories": ["data-and-analytics"]
+  },
+  {
+    "id": "plugin_asdk_app_696a54f1c91c81919002b9153ce0e336",
+    "name": "motherduck",
+    "displayName": "MotherDuck",
+    "description": "连接 MotherDuck 数据分析。",
+    "categories": ["data-and-analytics"]
+  },
+  {
+    "id": "plugin_asdk_app_6a5937013728819186b9de76e1f68de1",
+    "name": "tableau",
+    "displayName": "Tableau",
+    "description": "查询和理解 Tableau 数据。",
+    "categories": ["data-and-analytics"]
+  }
+]
