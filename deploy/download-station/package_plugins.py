@@ -10,7 +10,7 @@ from contextlib import ExitStack
 from pathlib import Path, PurePosixPath
 
 from sync_plugin_market import verify_archive
-from native_plugin_registry import publish_registry
+from native_plugin_registry import REGISTRY_BASE, publish_registry
 
 
 def sha256(path):
@@ -30,10 +30,19 @@ def publish(source, destination):
     bundle = source / manifest["archive"]
     if bundle.stat().st_size != manifest["size"] or sha256(bundle) != manifest["sha256"]:
         raise ValueError("legacy archive differs from published index")
-    verify_archive(bundle, index)
+    publish_bundle(bundle, index, destination, manifest=manifest)
+
+
+def publish_bundle(bundle, index, destination, *, manifest=None, official=False):
+    revision = index["revision"]
+    if not re.fullmatch(r"[0-9a-f]{40}", revision):
+        raise ValueError("invalid snapshot revision")
+    official_revision = revision if official else None
+    verify_archive(bundle, index, official_revision=official_revision)
     plugins = {p["name"]: p for p in index["plugins"]}
     if any(not re.fullmatch(r"[a-z0-9][a-z0-9-]{0,127}", name) for name in plugins):
         raise ValueError("invalid plugin name")
+    prefix = "openai" if official else "packages"
     destination.mkdir(exist_ok=True, parents=True)
     with tempfile.TemporaryDirectory(dir=destination) as temp:
         stage = Path(temp) / revision
@@ -46,6 +55,8 @@ def publish(source, destination):
                 if len(parts) < 4 or parts[1] != "plugins":
                     continue
                 name = parts[2]
+                if official and name not in plugins:
+                    continue
                 if name != current:
                     if name in started or name not in plugins:
                         raise ValueError("unexpected archive ordering or plugin")
@@ -60,8 +71,8 @@ def publish(source, destination):
                 with tarfile.open(package, "w:gz"):
                     pass
             single = dict(index, plugins=[plugin])
-            verify_archive(package, single)
-            descriptor = dict(index=single, archive=f"packages/{revision}/{name}.tar.gz",
+            verify_archive(package, single, official_revision=official_revision)
+            descriptor = dict(index=single, archive=f"{prefix}/{revision}/{name}.tar.gz",
                               sha256=sha256(package), size=package.stat().st_size)
             (stage / (name + ".json")).write_text(json.dumps(descriptor, ensure_ascii=False, separators=(",", ":")))
         live = destination / revision
@@ -75,10 +86,12 @@ def publish(source, destination):
         else:
             stage.chmod(0o755)
             os.rename(stage, live)
-        publish_registry(destination, index)
-        pending = Path(temp) / "latest.json"
-        pending.write_text(json.dumps(manifest, ensure_ascii=False, separators=(",", ":")))
-        os.replace(pending, destination / "latest.json")
+        registry = REGISTRY_BASE.replace("/packages/npm-v1/", f"/{prefix}/npm-v1/")
+        publish_registry(destination, index, registry)
+        if manifest is not None:
+            pending = Path(temp) / "latest.json"
+            pending.write_text(json.dumps(manifest, ensure_ascii=False, separators=(",", ":")))
+            os.replace(pending, destination / "latest.json")
     print("Published", len(plugins), "verified plugin packages for", revision)
 
 

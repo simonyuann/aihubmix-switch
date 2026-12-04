@@ -5,12 +5,53 @@ from pathlib import Path
 import tarfile
 import tempfile
 import unittest
+from unittest.mock import patch
 
 from native_plugin_registry import publish_registry, integrity
-from sync_plugin_market import tree_hash, verify_archive
+from package_plugins import publish_bundle
+from sync_plugin_market import OFFICIAL_CATALOG_URL, sync_official, tree_hash, verify_archive
 
 
 class MirrorVerificationTest(unittest.TestCase):
+    def test_official_mirror_keeps_verified_revision_when_refresh_fails(self):
+        revision = "d" * 40
+        data = b"hello"
+        blob = hashlib.sha1(b"blob 5\0" + data).digest()
+        plugin = {"name": "demo", "path": "plugins/demo", "bytes": 5, "api": True,
+                  "tree": tree_hash([("file.txt", "100644", blob)]).hex()}
+        catalog = {"revision": revision, "plugins": [plugin, {"name": "hosted"}]}
+        bundle = io.BytesIO()
+        with tarfile.open(fileobj=bundle, mode="w:gz") as out:
+            for name in ("demo", "outside-catalog"):
+                item = tarfile.TarInfo(f"plugins-{revision}/plugins/{name}/file.txt")
+                item.size = len(data)
+                out.addfile(item, io.BytesIO(data))
+
+        def source(url, **_kwargs):
+            return io.BytesIO(json.dumps(catalog).encode() if url == OFFICIAL_CATALOG_URL else bundle.getvalue())
+
+        with tempfile.TemporaryDirectory() as tmp, patch("sync_plugin_market.get", side_effect=source) as get:
+            root = Path(tmp)
+            archive, index = sync_official(root)
+            retained = root / (revision + ".tar.gz")
+            self.assertEqual(retained.read_bytes(), bundle.getvalue())
+            self.assertEqual(get.call_count, 2)
+            sync_official(root)
+            self.assertEqual(get.call_count, 3)
+            catalog["revision"] = "e" * 40
+            with self.assertRaisesRegex(ValueError, "revision mismatch"):
+                sync_official(root)
+            self.assertEqual(list(root.iterdir()), [retained])
+            publish_bundle(archive, index, root, official=True)
+            meta = json.loads((root / revision / "demo.json").read_text())
+            self.assertEqual(meta["archive"], f"openai/{revision}/demo.tar.gz")
+            self.assertFalse((root / revision / "outside-catalog.tar.gz").exists())
+            registry = root / "npm-v1" / revision
+            native = json.loads((registry / "aihubmix-plugin-demo").read_text())
+            dist = native["versions"]["0.0.0-r" + revision]["dist"]
+            self.assertIn(f"/openai/npm-v1/{revision}/demo.tgz", dist["tarball"])
+            self.assertEqual(dist["integrity"], integrity(registry / "demo.tgz"))
+
     def test_native_packages_preserve_authored_files_and_retry_immutably(self):
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)

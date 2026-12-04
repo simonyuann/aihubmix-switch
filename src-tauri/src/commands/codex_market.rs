@@ -1,4 +1,4 @@
-//! API-key-compatible community plugin catalog using Codex's native marketplace CLI.
+//! API-key-compatible plugin catalog using Codex's native marketplace CLI.
 //!
 //! This is an independent implementation. The catalog is community maintained,
 //! not the OpenAI-hosted directory. Never use a user's ChatGPT credentials to
@@ -77,10 +77,7 @@ pub struct PublicPlugin {
     skills: u64,
     requires_auth: bool,
     installed: Option<bool>,
-    official_url: Option<String>,
-    in_api_catalog: Option<bool>,
     categories: Vec<String>,
-    hosted: bool,
 }
 
 impl IndexPlugin {
@@ -97,10 +94,7 @@ impl IndexPlugin {
             tags: self.tags,
             skills: self.skills,
             requires_auth: self.requires_auth,
-            official_url: None,
-            in_api_catalog: None,
             categories: Vec::new(),
-            hosted: false,
         }
     }
 }
@@ -108,8 +102,6 @@ impl IndexPlugin {
 #[derive(Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct PublicCatalog {
-    source: &'static str,
-    download_bytes: u64,
     revision: String,
     plugins: Vec<PublicPlugin>,
 }
@@ -124,7 +116,6 @@ pub struct MarketChange {
 #[derive(Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct MarketSetup {
-    official_ready: bool,
     revision: String,
     restart_required: bool,
 }
@@ -183,9 +174,9 @@ fn valid_git_id(s: &str) -> bool {
         && s.bytes()
             .all(|b| b.is_ascii_hexdigit() && !b.is_ascii_uppercase())
 }
-fn validate_index(index: &Index) -> Result<(), String> {
+fn validate_index(index: &Index, repository: &str) -> Result<(), String> {
     if index.schema_version != 1
-        || index.repository != REPOSITORY
+        || index.repository != repository
         || !valid_git_id(&index.revision)
         || index.plugins.len() > 10_000
     {
@@ -226,25 +217,26 @@ fn valid_plugin_path(path: &str) -> bool {
     })
 }
 
-fn native_package_source(name: &str, revision: &str) -> Value {
+fn native_package_source(name: &str, revision: &str, directory: &str) -> Value {
     json!({"source":"npm", "package":format!("aihubmix-plugin-{name}"),
-        "version":format!("0.0.0-r{revision}"), "registry":format!("{}packages/npm-v1/{revision}/", mirror::BASE)})
+        "version":format!("0.0.0-r{revision}"), "registry":format!("{}{directory}/npm-v1/{revision}/", mirror::BASE)})
 }
 
 fn marketplace_manifest(index: &Index) -> Value {
     let plugins: Vec<Value> = index
         .plugins
         .iter()
+        .filter(|p| !official::chatgpt_only(&p.name))
         .map(|p| {
             json!({
                 "name": p.name,
-                "source": native_package_source(&p.name, &index.revision),
+                "source": native_package_source(&p.name, &index.revision, "packages"),
                 "policy": {"installation":"AVAILABLE", "authentication":"ON_USE"},
                 "category":"Productivity"
             })
         })
         .collect();
-    json!({"name":MARKET, "interface":{"displayName":"AIHubMix 社区插件", "shortDescription":"社区公开插件缓存，部分插件需额外授权"}, "plugins":plugins})
+    json!({"name":MARKET, "interface":{"displayName":"AIHubMix 插件", "shortDescription":"按需安装插件，部分插件需额外授权"}, "plugins":plugins})
 }
 
 // Change only our old pinned Git entries. Locally prepared packages stay usable offline.
@@ -264,7 +256,7 @@ fn migrate_git_entries(manifest: &mut Value, revision: &str) -> bool {
                 && source["sha"] == revision
                 && source["path"] == format!("./plugins/{name}")
             {
-                item["source"] = native_package_source(name, revision);
+                item["source"] = native_package_source(name, revision, "packages");
                 changed = true;
             }
         }
@@ -289,8 +281,8 @@ pub(crate) async fn needs_private_runtime() -> Result<bool, String> {
         serde_json::from_slice(&std::fs::read(path).map_err(|_| "无法读取社区插件目录")?)
             .map_err(|_| "社区插件目录格式无效")?;
     let revision = std::fs::read_to_string(root.join("catalog-revision")).unwrap_or_default();
-    let added = official::add_sources(&root, &mut manifest)?;
-    if migrate_git_entries(&mut manifest, &revision) || added {
+    let updated = update_marketplace(&mut manifest, &revision)?;
+    if updated {
         write_marketplace_value(&root, &manifest)?;
     }
     Ok(manifest["plugins"]
@@ -298,6 +290,20 @@ pub(crate) async fn needs_private_runtime() -> Result<bool, String> {
         .is_some_and(|items| items.iter().any(|p| p["source"]["source"] == "npm")))
 }
 
+fn update_marketplace(manifest: &mut Value, revision: &str) -> Result<bool, String> {
+    if manifest["name"] != MARKET {
+        return Err("插件目录无效".into());
+    }
+    let renamed = manifest["interface"]["displayName"] != "AIHubMix 插件";
+    if renamed {
+        manifest["interface"] = json!({"displayName":"AIHubMix 插件", "shortDescription":"按需安装插件，部分插件需额外授权"});
+    }
+    let migrated = migrate_git_entries(manifest, revision);
+    let updated = official::add_sources(manifest)?;
+    Ok(renamed || migrated || updated)
+}
+
+#[cfg(test)]
 fn mirror_marketplace_manifest(index: &Index, folder: &str) -> Value {
     let mut manifest = marketplace_manifest(index);
     for item in manifest["plugins"]
@@ -413,7 +419,10 @@ fn public_plugins_script(root: &Path) -> Option<String> {
         .iter()
         .filter_map(|item| {
             let name = item["name"].as_str().filter(|name| valid_slug(name))?;
-            if item["policy"]["installation"] == "NOT_AVAILABLE" || !seen.insert(name) {
+            if item["policy"]["installation"] == "NOT_AVAILABLE"
+                || official::chatgpt_only(name)
+                || !seen.insert(name)
+            {
                 return None;
             }
             let card = metadata.get(name);
@@ -704,8 +713,6 @@ pub async fn list_codex_market_plugins(
         .collect();
     official::extend_list(&mut plugins, installed.as_ref());
     Ok(PublicCatalog {
-        download_bytes: snapshot.size,
-        source: "AIHubMix 社区",
         revision: index.revision,
         plugins,
     })
@@ -713,8 +720,6 @@ pub async fn list_codex_market_plugins(
 
 #[tauri::command]
 pub async fn enable_codex_plugin_market(
-    prepare_local: Option<bool>,
-    progress: tauri::ipc::Channel<mirror::Progress>,
     executable_path: Option<String>,
 ) -> Result<MarketSetup, String> {
     let executable_path = executable_path.as_deref();
@@ -730,33 +735,13 @@ pub async fn enable_codex_plugin_market(
         .ok()
         .as_deref()
         == Some(snapshot.index.revision.as_str());
-    let mut manifest = if prepare_local.unwrap_or(false) {
-        let (catalog, _) = mirror::prepare(&root, &snapshot, Some(&progress)).await?;
-        let folder = catalog
-            .file_name()
-            .and_then(|s| s.to_str())
-            .ok_or("插件缓存路径无效")?;
-        mirror_marketplace_manifest(&snapshot.index, folder)
-    } else {
-        let prior = previous
-            .as_ref()
-            .and_then(|bytes| serde_json::from_slice::<Value>(bytes).ok());
-        let mut manifest = prior
-            .filter(|v| same_revision && v["name"] == MARKET && v["plugins"].is_array())
-            .unwrap_or_else(|| marketplace_manifest(&snapshot.index));
-        migrate_git_entries(&mut manifest, &snapshot.index.revision);
-        manifest
-    };
-    official::add_sources(&root, &mut manifest)?;
-    let official_ready = match official::prepare(&root, Some(&progress)).await {
-        Ok(folder) => {
-            official::merge(&mut manifest, &folder)?;
-            true
-        }
-        Err(_) => false,
-    };
+    let mut manifest = previous
+        .as_ref()
+        .and_then(|bytes| serde_json::from_slice::<Value>(bytes).ok())
+        .filter(|v| same_revision && v["name"] == MARKET && v["plugins"].is_array())
+        .unwrap_or_else(|| marketplace_manifest(&snapshot.index));
+    update_marketplace(&mut manifest, &snapshot.index.revision)?;
     write_marketplace_value(&root, &manifest)?;
-    mirror::progress(Some(&progress), "registering", 0, 0);
     if let Err(error) = register(&root, executable_path).await {
         if let Some(bytes) = previous {
             crate::config::atomic_write_private(&manifest_path, &bytes)
@@ -778,7 +763,6 @@ pub async fn enable_codex_plugin_market(
         }
     }
     Ok(MarketSetup {
-        official_ready,
         revision: snapshot.index.revision,
         restart_required: true,
     })
@@ -805,7 +789,6 @@ pub async fn disable_codex_plugin_market(
         .await?;
     }
     Ok(MarketSetup {
-        official_ready: false,
         revision: String::new(),
         restart_required: true,
     })
@@ -815,6 +798,7 @@ pub async fn disable_codex_plugin_market(
 pub async fn install_codex_market_plugin(
     plugin_id: String,
     revision: String,
+    progress: tauri::ipc::Channel<mirror::Progress>,
     executable_path: Option<String>,
 ) -> Result<MarketChange, String> {
     let executable_path = executable_path.as_deref();
@@ -827,7 +811,10 @@ pub async fn install_codex_market_plugin(
     if index.revision != revision {
         return Err("插件目录已更新，请刷新后再安装".into());
     }
-    if !official::provides(&plugin_id) && !index.plugins.iter().any(|p| p.name == plugin_id) {
+    let community = index.plugins.iter().find(|p| p.name == plugin_id);
+    if official::chatgpt_only(&plugin_id)
+        || (community.is_none() && !official::provides(&plugin_id))
+    {
         return Err("插件不在公开目录中".into());
     }
     let root = managed_root();
@@ -849,28 +836,17 @@ pub async fn install_codex_market_plugin(
     let manifest_path = root.join(".agents/plugins/marketplace.json");
     let previous = std::fs::read(&manifest_path).map_err(|_| "请先开启社区插件市场")?;
     let mut manifest: Value = serde_json::from_slice(&previous).map_err(|_| "插件目录无效")?;
-    official::add_sources(&root, &mut manifest)?;
-    if official::source_is_connection(&manifest, &plugin_id)
-        || official::source_is_pinned_git(&manifest, &plugin_id)
-    {
-        // The provider connection or the publisher's pinned Git source is ready.
-    } else if official::source_is_original(&manifest, &plugin_id)
-        || (official::provides(&plugin_id) && !index.plugins.iter().any(|p| p.name == plugin_id))
-    {
-        let folder = official::prepare(&root, None).await?;
-        official::merge(&mut manifest, &folder)?;
-    } else {
-        let plugin = index
-            .plugins
-            .iter()
-            .find(|p| p.name == plugin_id)
-            .ok_or("插件不在公开目录中")?;
-        let snapshot = mirror::selected(&index, plugin).await?;
+    update_marketplace(&mut manifest, &revision)?;
+    if !official::source_is_pinned_git(&manifest, &plugin_id) {
+        let snapshot = match community {
+            Some(plugin) => mirror::selected(&index, plugin).await?,
+            None => official::selected(&plugin_id).await?,
+        };
         let packages = root.join("packages");
         reject_link_or_non_dir(&packages)?;
         let cache = packages.join(&plugin_id);
         reject_link_or_non_dir(&cache)?;
-        let (catalog, _) = mirror::prepare(&cache, &snapshot, None).await?;
+        let (catalog, _) = mirror::prepare(&cache, &snapshot, Some(&progress)).await?;
         let folder = catalog
             .file_name()
             .and_then(|s| s.to_str())
@@ -887,6 +863,7 @@ pub async fn install_codex_market_plugin(
         item["source"] = json!({"source":"local","path":path});
     }
     write_marketplace_value(&root, &manifest)?;
+    mirror::progress(Some(&progress), "registering", 0, 0);
     let selector = format!("{plugin_id}@{MARKET}");
     if let Err(error) = codex_cli(
         executable_path,
@@ -1080,7 +1057,7 @@ mod tests {
     #[test]
     fn catalog_uses_only_pinned_public_repo_and_safe_paths() {
         let index = fixture();
-        validate_index(&index).unwrap();
+        validate_index(&index, REPOSITORY).unwrap();
         let m = marketplace_manifest(&index);
         let source = &m["plugins"][0]["source"];
         assert_eq!(source["source"], "npm");
@@ -1098,19 +1075,19 @@ mod tests {
         assert!(!migrate_git_entries(&mut old, &index.revision));
         let mut bad = fixture();
         bad.plugins[0].path = "plugins/../../other".into();
-        assert!(validate_index(&bad).is_err());
+        assert!(validate_index(&bad, REPOSITORY).is_err());
         let mut bad = fixture();
         bad.plugins[0].name = "--exec".into();
-        assert!(validate_index(&bad).is_err());
+        assert!(validate_index(&bad, REPOSITORY).is_err());
         let mut bad = fixture();
         bad.plugins[0].tree = "not-a-tree".into();
-        assert!(validate_index(&bad).is_err());
+        assert!(validate_index(&bad, REPOSITORY).is_err());
         let mut bad = fixture();
         bad.repository = "evil/elsewhere".into();
-        assert!(validate_index(&bad).is_err());
+        assert!(validate_index(&bad, REPOSITORY).is_err());
         let mut bad = fixture();
         bad.plugins.push(bad.plugins[0].clone());
-        assert!(validate_index(&bad).is_err());
+        assert!(validate_index(&bad, REPOSITORY).is_err());
     }
     #[test]
     fn codex_home_comparison_checks_canonical_paths() {

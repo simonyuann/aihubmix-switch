@@ -55,17 +55,12 @@ export interface CodexMarketPlugin {
   license: string;
   requiresAuth: boolean;
   installed: boolean | null;
-  officialUrl?: string | null;
-  inApiCatalog?: boolean | null;
   categories?: string[];
-  hosted?: boolean;
   skills: number;
   tags: string[];
 }
 
 export interface CodexPluginCatalog {
-  downloadBytes: number;
-  source: string;
   revision: string;
   plugins: CodexMarketPlugin[];
 }
@@ -77,7 +72,6 @@ interface CodexPluginChange {
 
 interface CodexPluginMarketChange {
   revision?: string;
-  officialReady?: boolean;
   restartRequired: boolean;
 }
 
@@ -86,28 +80,28 @@ export const codexPluginMarket = {
     invoke<CodexPluginCatalog>("list_codex_market_plugins", {
       executablePath: getCodexDesktopPreferences().executablePath,
     }),
-  enable: (
-    onProgress?: (progress: CodexMarketProgress) => void,
-    prepareLocal = false,
-  ) => {
-    const progress = new Channel<CodexMarketProgress>();
-    progress.onmessage = onProgress ?? (() => {});
-    return invoke<CodexPluginMarketChange>("enable_codex_plugin_market", {
-      progress,
-      prepareLocal,
+  enable: () =>
+    invoke<CodexPluginMarketChange>("enable_codex_plugin_market", {
       executablePath: getCodexDesktopPreferences().executablePath,
-    });
-  },
+    }),
   disable: () =>
     invoke<CodexPluginMarketChange>("disable_codex_plugin_market", {
       executablePath: getCodexDesktopPreferences().executablePath,
     }),
-  install: (pluginId: string, revision: string) =>
-    invoke<CodexPluginChange>("install_codex_market_plugin", {
+  install: (
+    pluginId: string,
+    revision: string,
+    onProgress?: (progress: CodexMarketProgress) => void,
+  ) => {
+    const progress = new Channel<CodexMarketProgress>();
+    if (onProgress) progress.onmessage = onProgress;
+    return invoke<CodexPluginChange>("install_codex_market_plugin", {
       pluginId,
       revision,
+      progress,
       executablePath: getCodexDesktopPreferences().executablePath,
-    }),
+    });
+  },
   uninstall: (pluginId: string) =>
     invoke<CodexPluginChange>("uninstall_codex_market_plugin", {
       pluginId,

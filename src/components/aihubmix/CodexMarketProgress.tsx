@@ -12,18 +12,21 @@ export function CodexMarketProgress({
         Math.max(0, Math.floor((progress.downloaded / progress.total) * 100)),
       )
     : 0;
-  const mib = (bytes: number) => (bytes / 1024 / 1024).toFixed(1);
+  const size = (bytes: number) =>
+    bytes < 1024 * 1024
+      ? `${(bytes / 1024).toFixed(1)} KiB`
+      : `${(bytes / 1024 / 1024).toFixed(1)} MiB`;
   const label = !progress
-    ? "正在准备插件库…"
+    ? "正在准备插件…"
     : progress.phase === "checking"
-      ? "正在准备插件库…"
+      ? "正在校验本地缓存…"
       : progress.phase === "downloading"
         ? !progress.total
-          ? `正在下载插件库，已下载 ${mib(progress.downloaded)} MiB`
-          : `正在下载插件库：${mib(progress.downloaded)} / ${mib(progress.total)} MiB（${percent}%）`
+          ? `正在下载插件，已下载 ${size(progress.downloaded)}`
+          : `正在下载插件 ${size(progress.downloaded)} / ${size(progress.total)}（${percent}%）`
         : progress.phase === "verifying"
-          ? "正在安装插件库，请稍候…"
-          : "正在安装插件库，请稍候…";
+          ? "正在校验插件文件…"
+          : "正在安装插件…";
   return (
     <div
       role="status"
@@ -33,7 +36,7 @@ export function CodexMarketProgress({
       <p>{label}</p>
       {downloading && (
         <progress
-          aria-label="插件库下载进度"
+          aria-label="插件下载进度"
           value={progress.downloaded}
           max={progress.total}
           className="h-2 w-full accent-primary"

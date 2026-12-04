@@ -6,7 +6,6 @@ import {
   useState,
   type ReactElement,
 } from "react";
-import { settingsApi } from "@/lib/api/settings";
 import { Search, X } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import {
@@ -56,6 +55,10 @@ const officialCategories = [
   ["other", "其他"],
 ] as const;
 
+const officialCategorySlugs = new Set<string>(
+  officialCategories.map(([slug]) => slug),
+);
+
 function categorySlug(category: string) {
   return category
     .trim()
@@ -76,6 +79,15 @@ function pluginMatches(plugin: SearchablePlugin, query: string) {
     .join(" ")
     .toLocaleLowerCase();
   return text.includes(query);
+}
+
+function pluginMatchesCategory(plugin: CodexMarketPlugin, category: string) {
+  const slugs = (plugin.categories ?? []).map(categorySlug);
+  return (
+    slugs.includes(category) ||
+    (category === "other" &&
+      !slugs.some((slug) => officialCategorySlugs.has(slug)))
+  );
 }
 
 export function CodexPluginMarketDialog({
@@ -138,26 +150,11 @@ function PluginMarketContent() {
       (catalog?.plugins ?? []).filter(
         (plugin) =>
           plugin.name !== "computer-use" &&
-          (!category ||
-            plugin.categories?.some(
-              (item) => categorySlug(item) === category,
-            )) &&
+          (!category || pluginMatchesCategory(plugin, category)) &&
           pluginMatches(plugin, term),
       ),
     [catalog, category, term],
   );
-
-  function openOfficial(url: string) {
-    void settingsApi
-      .openExternal(url)
-      .catch(() => setError("无法打开 ChatGPT 插件目录。"));
-  }
-
-  function openOfficialCategory() {
-    const url = new URL("https://chatgpt.com/plugins");
-    if (category) url.searchParams.set("category", category);
-    openOfficial(url.href);
-  }
 
   async function enableMarket() {
     if (gate.current) return;
@@ -167,19 +164,12 @@ function PluginMarketContent() {
     setError("");
     setNotice("");
     try {
-      const setup = await codexPluginMarket.enable((progress) => {
-        if (mounted.current) setMarketProgress(progress);
-      }, false);
+      await codexPluginMarket.enable();
       if (!mounted.current) return;
       const saved = setCodexDesktopPreferences({ plugins: true });
       await reload();
       if (mounted.current) {
-        if (saved)
-          setNotice(
-            setup?.officialReady === false
-              ? "插件目录已启用。部分官方插件包尚未同步，可重试「同步官方插件」。"
-              : "插件目录已启用。可在这里按需安装，托管插件可前往 ChatGPT 安装。",
-          );
+        if (saved) setNotice("插件目录已启用。选择需要的插件安装。");
         else setError("插件目录已设置，但偏好保存失败；请重新检查设置。");
       }
     } catch (cause) {
@@ -198,16 +188,22 @@ function PluginMarketContent() {
   }
 
   async function change(plugin: CodexMarketPlugin) {
-    if (gate.current || !catalog || plugin.hosted || plugin.installed === null)
-      return;
+    if (gate.current || !catalog || plugin.installed === null) return;
     gate.current = true;
     setBusy(plugin.id);
+    setMarketProgress(null);
     setError("");
     setNotice("");
     try {
       if (plugin.installed) await codexPluginMarket.uninstall(plugin.id);
       else {
-        await codexPluginMarket.install(plugin.id, catalog.revision);
+        await codexPluginMarket.install(
+          plugin.id,
+          catalog.revision,
+          (progress) => {
+            if (mounted.current) setMarketProgress(progress);
+          },
+        );
         setCodexDesktopPreferences({ plugins: true });
       }
       if (!mounted.current) return;
@@ -236,7 +232,10 @@ function PluginMarketContent() {
         );
     } finally {
       gate.current = false;
-      if (mounted.current) setBusy(null);
+      if (mounted.current) {
+        setMarketProgress(null);
+        setBusy(null);
+      }
     }
   }
 
@@ -271,7 +270,7 @@ function PluginMarketContent() {
           安装后新建会话或重启 Codex；部分插件需要单独登录。
         </DialogDescription>
         <p className="text-caption text-fg-3">
-          社区插件可能读取本机文件或运行代码，安装前请确认来源。
+          插件可能读取本机文件或运行代码，安装前请确认来源。
         </p>
       </DialogHeader>
       <div className="min-h-0 space-y-3 overflow-y-auto px-6 pb-6">
@@ -294,7 +293,7 @@ function PluginMarketContent() {
         </label>
         <div className="flex flex-wrap items-center gap-2">
           <select
-            aria-label="官方分类"
+            aria-label="插件分类"
             className="h-8 min-w-32 rounded-control border border-border bg-surface px-2 text-caption text-fg-1"
             value={category}
             onChange={(event) => {
@@ -310,20 +309,13 @@ function PluginMarketContent() {
             ))}
           </select>
           <Button
-            variant="outline"
-            size="compact"
-            onClick={openOfficialCategory}
-          >
-            {category ? "查看完整官方分类" : "查看官方公开目录"}
-          </Button>
-          <Button
             className="ms-auto"
             variant="outline"
             size="compact"
             disabled={!!busy || loading}
             onClick={() => void enableMarket()}
           >
-            {busy === "enable" ? "同步中…" : "同步官方插件"}
+            {busy === "enable" ? "正在启用…" : "启用插件目录"}
           </Button>
         </div>
         {loading && (
@@ -331,7 +323,7 @@ function PluginMarketContent() {
             正在加载插件列表…
           </p>
         )}
-        {busy === "enable" && <CodexMarketProgress progress={marketProgress} />}
+        {marketProgress && <CodexMarketProgress progress={marketProgress} />}
         {error && (
           <div
             role="alert"
@@ -386,46 +378,25 @@ function PluginMarketContent() {
                     )}
                     <p className="mt-1 text-caption text-fg-3">
                       {plugin.author ? `${plugin.author} · ` : ""}
-                      {plugin.hosted
-                        ? "在 ChatGPT 安装并授权"
-                        : plugin.inApiCatalog === false
-                          ? "官方入口需登录 ChatGPT"
-                          : plugin.requiresAuth
-                            ? "可能需要授权"
-                            : "授权要求以插件说明为准"}
+                      {plugin.requiresAuth
+                        ? "可能需要授权"
+                        : "授权要求以插件说明为准"}
                     </p>
                   </div>
-                  {plugin.officialUrl && (
-                    <Button
-                      variant="outline"
-                      size="compact"
-                      disabled={!!busy}
-                      onClick={() => openOfficial(plugin.officialUrl!)}
-                    >
-                      {plugin.hosted
-                        ? "在 ChatGPT 安装"
-                        : plugin.inApiCatalog === false
-                          ? "前往 ChatGPT 连接"
-                          : "官方入口"}
-                    </Button>
-                  )}
-                  {!plugin.hosted &&
-                    (plugin.inApiCatalog !== false || plugin.installed) && (
-                      <Button
-                        variant="outline"
-                        size="compact"
-                        disabled={!!busy || plugin.installed === null}
-                        onClick={() => void change(plugin)}
-                      >
-                        {busy === plugin.id
-                          ? "处理中…"
-                          : plugin.installed === null
-                            ? "启用后查看"
-                            : plugin.installed
-                              ? "卸载"
-                              : "安装"}
-                      </Button>
-                    )}
+                  <Button
+                    variant="outline"
+                    size="compact"
+                    disabled={!!busy || plugin.installed === null}
+                    onClick={() => void change(plugin)}
+                  >
+                    {busy === plugin.id
+                      ? "处理中…"
+                      : plugin.installed === null
+                        ? "启用后查看"
+                        : plugin.installed
+                          ? "卸载"
+                          : "安装"}
+                  </Button>
                 </li>
               ))}
             </ul>

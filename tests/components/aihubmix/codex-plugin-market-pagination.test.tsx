@@ -11,9 +11,7 @@ vi.mock("@/lib/codexPluginMarket", () => ({
   codexMarketError: (_error: unknown, fallback: string) => fallback,
   codexPluginMarket: {
     list: vi.fn().mockResolvedValue({
-      source: "community",
       revision: "fixture",
-      downloadBytes: 393081888,
       plugins: Array.from({ length: 165 }, (_, index) => ({
         id: `plugin-${index}`,
         name: `plugin-${index}`,
@@ -36,7 +34,6 @@ import {
   getCodexDesktopPreferences,
   setCodexDesktopPreferences,
 } from "@/lib/codexDesktop";
-import { settingsApi } from "@/lib/api/settings";
 import { CodexPluginMarketDialog } from "@/components/aihubmix/CodexPluginMarketDialog";
 
 function openMarket() {
@@ -67,39 +64,6 @@ describe("Codex plugin catalog pagination", () => {
     await waitFor(() => expect(trigger).toHaveFocus());
   });
 
-  it("opens the official account entry without claiming a local installation", async () => {
-    const open = vi.spyOn(settingsApi, "openExternal").mockResolvedValue();
-    vi.mocked(codexPluginMarket.list).mockResolvedValueOnce({
-      source: "community",
-      revision: "fixture",
-      downloadBytes: 0,
-      plugins: [
-        {
-          id: "adobe",
-          name: "adobe",
-          displayName: "Adobe",
-          description: "",
-          version: "",
-          author: "",
-          license: "",
-          requiresAuth: true,
-          installed: null,
-          skills: 0,
-          tags: [],
-          inApiCatalog: false,
-          officialUrl: "https://chatgpt.com/plugins",
-        },
-      ],
-    });
-    openMarket();
-    fireEvent.click(
-      await screen.findByRole("button", { name: "前往 ChatGPT 连接" }),
-    );
-    expect(open).toHaveBeenCalledWith("https://chatgpt.com/plugins");
-    expect(codexPluginMarket.install).not.toHaveBeenCalled();
-    open.mockRestore();
-  });
-
   it("prepares the directory without downloading the complete library", async () => {
     openMarket();
     await screen.findByText(/找到 165 个插件/);
@@ -107,59 +71,52 @@ describe("Codex plugin catalog pagination", () => {
     expect(
       screen.queryByRole("button", { name: /下载完整插件库/ }),
     ).not.toBeInTheDocument();
-    fireEvent.click(screen.getByRole("button", { name: "同步官方插件" }));
-    expect(codexPluginMarket.enable).toHaveBeenCalledWith(
-      expect.any(Function),
-      false,
-    );
+    fireEvent.click(screen.getByRole("button", { name: "启用插件目录" }));
+    expect(codexPluginMarket.enable).toHaveBeenCalledWith();
+    expect(codexPluginMarket.install).not.toHaveBeenCalled();
     await screen.findByText(/插件目录已启用/);
   });
 
-  it("uses the official category and opens hosted installs on ChatGPT", async () => {
-    const open = vi.spyOn(settingsApi, "openExternal").mockResolvedValue();
-    const spotifyUrl =
-      "https://chatgpt.com/plugins/plugin_asdk_app_68de829bf7648191acd70a907364c67c";
+  it("filters the unified catalog and installs the selected package", async () => {
+    vi.mocked(codexPluginMarket.install).mockResolvedValueOnce({
+      pluginId: "dotnet",
+      restartRequired: true,
+    });
     vi.mocked(codexPluginMarket.list).mockResolvedValueOnce({
-      source: "community",
       revision: "fixture",
-      downloadBytes: 0,
       plugins: [
         {
-          id: "spotify",
-          name: "spotify",
-          displayName: "Spotify",
+          id: "dotnet",
+          name: "dotnet",
+          displayName: ".NET Development",
           description: "",
           author: "",
           version: "",
           license: "",
           tags: [],
           skills: 0,
-          requiresAuth: true,
-          installed: null,
-          inApiCatalog: false,
-          officialUrl: spotifyUrl,
-          hosted: true,
-          categories: ["entertainment"],
+          requiresAuth: false,
+          installed: false,
+          categories: ["Developer Tools"],
         },
       ],
     });
     openMarket();
-    await screen.findByText("Spotify");
-    const categories = screen.getByLabelText("官方分类");
+    await screen.findByText(".NET Development");
+    const categories = screen.getByLabelText("插件分类");
     fireEvent.change(categories, { target: { value: "travel" } });
-    expect(screen.queryByText("Spotify")).not.toBeInTheDocument();
-    fireEvent.change(categories, { target: { value: "entertainment" } });
-    fireEvent.click(screen.getByRole("button", { name: "在 ChatGPT 安装" }));
-    expect(open).toHaveBeenCalledWith(spotifyUrl);
+    expect(screen.queryByText(".NET Development")).not.toBeInTheDocument();
+    fireEvent.change(categories, { target: { value: "developer-tools" } });
     expect(
-      screen.queryByRole("button", { name: "安装" }),
+      screen.queryByRole("button", { name: /在 ChatGPT 安装/ }),
     ).not.toBeInTheDocument();
-    expect(codexPluginMarket.install).not.toHaveBeenCalled();
-    fireEvent.click(screen.getByRole("button", { name: "查看完整官方分类" }));
-    expect(open).toHaveBeenCalledWith(
-      "https://chatgpt.com/plugins?category=entertainment",
+    fireEvent.click(screen.getByRole("button", { name: "安装" }));
+    expect(codexPluginMarket.install).toHaveBeenCalledWith(
+      "dotnet",
+      "fixture",
+      expect.any(Function),
     );
-    open.mockRestore();
+    await screen.findByRole("button", { name: "卸载" });
   });
   it("lets users browse past the first 80 and searches the entire catalog", async () => {
     openMarket();
@@ -191,7 +148,7 @@ describe("Codex plugin catalog pagination", () => {
     );
     const trigger = openMarket();
     fireEvent.click(
-      await screen.findByRole("button", { name: "同步官方插件" }),
+      await screen.findByRole("button", { name: "启用插件目录" }),
     );
     const close = screen.getByRole("button", { name: "关闭插件管理" });
     expect(close).toBeDisabled();

@@ -52,6 +52,12 @@ AIhubMix 的受管应用 ID 为 `gh-2dfe2a292f49bc85`，入口为 `https://dl.cs
 
 ### OpenAI 公开插件目录
 
-AIHubMix 社区同时读取 OpenAI 的公开插件清单和 API Key 兼容清单。客户端从 OpenAI 的固定 Git 提交下载原包，逐个校验 Git 目录树；同名插件只显示一次。Figma、Canva 等远程服务的连接配置随客户端提供，服务商账号由用户自行授权。仅列入 ChatGPT 清单的条目在 AIHub 中提供官方入口。原生目录由「同步官方插件」刷新。
+AiHub 使用同一个目录展示可安装的社区插件、兼容 API Key 的 OpenAI 插件和已验证的 GitHub 插件。下载站为 OpenAI 插件生成 `openai/<revision>/<name>.tar.gz` 单包及 `openai/npm-v1/<revision>/` 原生安装入口。客户端校验单包的 SHA-256、文件大小和内置 Git 树。仅供 ChatGPT 托管安装的条目不加入。Figma、Canva 等远程服务需要服务商账号授权。
 
 `sync_openai_catalog.py <openai/plugins 本地检出目录>` 从该检出的 HEAD 生成版本快照。GitHub 工作流每周检查上游并提出更新 PR，合并并打包后进入下一版客户端。
+
+NAS 每日同步 `main` 当前固定的 OpenAI 提交，校验归档后生成单插件安装包。将 `sync_plugin_market.py`、`package_plugins.py` 和 `native_plugin_registry.py` 放在同一脚本目录。历史提交继续可供旧客户端使用。手动同步命令如下。
+
+```sh
+python3 sync_plugin_market.py --openai /srv/hdd/download-station/data/persistent/manual/aihub-plugin-market
+```

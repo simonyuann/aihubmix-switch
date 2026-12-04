@@ -87,11 +87,9 @@ describe("Codex Desktop controls", () => {
         destination,
       });
       expect(getCodexDesktopPreferences().executablePath).toBe(copied);
-      fireEvent.click(screen.getByRole("switch", { name: "社区插件市场" }));
+      fireEvent.click(screen.getByRole("switch", { name: "插件市场" }));
       await screen.findByText(/插件市场已开启/);
       expect(backend.invoke).toHaveBeenCalledWith("enable_codex_plugin_market", {
-        prepareLocal: false,
-        progress: expect.anything(),
         executablePath: copied,
       });
       fireEvent.click(screen.getByRole("button", { name: "启动 Codex" }));
@@ -168,7 +166,12 @@ describe("Codex Desktop controls", () => {
     let report: (value: unknown) => void = () => {};
     let finish: (value: unknown) => void = () => {};
     backend.invoke.mockImplementation((command: string, args?: { progress?: { onmessage: (value: unknown) => void } }) => {
-      if (command === "enable_codex_plugin_market") {
+      if (command === "list_codex_market_plugins") {
+        return Promise.resolve({ revision: "test", plugins: [{
+          id: "test", name: "test", displayName: "Test Plugin", description: "", tags: [], installed: false,
+        }] });
+      }
+      if (command === "install_codex_market_plugin") {
         report = (value) => args?.progress?.onmessage(value);
         return new Promise((resolve) => { finish = resolve; });
       }
@@ -176,34 +179,34 @@ describe("Codex Desktop controls", () => {
       throw new Error("Unexpected command");
     });
     render(<CodexDesktopSettings />);
-    fireEvent.click(screen.getByRole("switch", { name: "社区插件市场" }));
-    expect(await screen.findByText(/正在准备插件库/)).toBeInTheDocument();
-    act(() => report({ phase: "downloading", downloaded: 25 * 1024 * 1024, total: 100 * 1024 * 1024 }));
-    expect(screen.getByText(/25\.0 \/ 100\.0 MiB（25%）/)).toBeInTheDocument();
-    expect(screen.getByRole("progressbar", { name: "插件库下载进度" })).toHaveValue(25 * 1024 * 1024);
+    fireEvent.click(screen.getByRole("button", { name: "管理插件" }));
+    fireEvent.click(await screen.findByRole("button", { name: "安装" }));
+    act(() => report({ phase: "downloading", downloaded: 25 * 1024, total: 100 * 1024 }));
+    expect(screen.getByText(/25\.0 KiB \/ 100\.0 KiB（25%）/)).toBeInTheDocument();
+    expect(screen.getByRole("progressbar", { name: "插件下载进度" })).toHaveValue(25 * 1024);
     act(() => report({ phase: "verifying", downloaded: 100, total: 100 }));
-    expect(screen.getByText(/正在安装插件库/)).toBeInTheDocument();
+    expect(screen.getByText(/正在校验插件文件/)).toBeInTheDocument();
     expect(screen.queryByRole("progressbar")).not.toBeInTheDocument();
     await act(async () => finish({ revision: "test", restartRequired: true }));
-    expect(screen.queryByText(/正在安装插件库/)).not.toBeInTheDocument();
+    expect(screen.queryByText(/正在校验插件文件/)).not.toBeInTheDocument();
   });
 
-  it("clears a failed download and allows retry before enabling the market", async () => {
+  it("allows retry after a failed directory request", async () => {
     backend.invoke.mockImplementation((command: string) => command === "enable_codex_plugin_market"
-      ? Promise.reject("插件包下载中断")
+      ? Promise.reject("无法连接插件下载站")
       : Promise.resolve({ installed: true, running: false, platform: "macos" }));
     render(<CodexDesktopSettings />);
-    fireEvent.click(screen.getByRole("switch", { name: "社区插件市场" }));
-    expect(await screen.findByText("插件包下载中断")).toBeInTheDocument();
-    expect(screen.queryByText(/正在准备插件库/)).not.toBeInTheDocument();
-    expect(screen.getByRole("switch", { name: "社区插件市场" })).toHaveAttribute("data-state", "unchecked");
+    fireEvent.click(screen.getByRole("switch", { name: "插件市场" }));
+    expect(await screen.findByText("无法连接插件下载站")).toBeInTheDocument();
+    expect(screen.queryByText(/正在启用插件目录/)).not.toBeInTheDocument();
+    expect(screen.getByRole("switch", { name: "插件市场" })).toHaveAttribute("data-state", "unchecked");
     backend.invoke.mockResolvedValue({ revision: "retry", restartRequired: true });
-    fireEvent.click(screen.getByRole("switch", { name: "社区插件市场" }));
+    fireEvent.click(screen.getByRole("switch", { name: "插件市场" }));
     await waitFor(() =>
-      expect(screen.getByRole("switch", { name: "社区插件市场" })).toHaveAttribute("data-state", "checked"),
+      expect(screen.getByRole("switch", { name: "插件市场" })).toHaveAttribute("data-state", "checked"),
     );
-    expect(screen.queryByText("插件包下载中断")).not.toBeInTheDocument();
-    expect(screen.queryByText(/正在准备插件库/)).not.toBeInTheDocument();
+    expect(screen.queryByText("无法连接插件下载站")).not.toBeInTheDocument();
+    expect(screen.queryByText(/正在启用插件目录/)).not.toBeInTheDocument();
   });
   it("launches with the requested preferences and shows when Public placement is unconfirmed", async () => {
     setCodexDesktopPreferences({ language: "zh-CN", plugins: true, executablePath: "" });
@@ -257,11 +260,11 @@ describe("Codex Desktop controls", () => {
       throw new Error("Unexpected command");
     });
     render(<CodexDesktopSettings />);
-    const plugins = screen.getByRole("switch", { name: "社区插件市场" });
+    const plugins = screen.getByRole("switch", { name: "插件市场" });
     expect(plugins).not.toBeChecked();
     fireEvent.click(plugins);
     await waitFor(() => expect(plugins).toBeChecked());
-    expect(backend.invoke).toHaveBeenCalledWith("enable_codex_plugin_market", expect.objectContaining({ progress: expect.anything() }));
+    expect(backend.invoke).toHaveBeenCalledWith("enable_codex_plugin_market", { executablePath: "" });
     expect(localStorage.getItem("aihubmix:codex-desktop-preferences")).toContain('"plugins":true');
     expect(screen.getByRole("status")).toHaveTextContent("插件市场已开启");
     expect(screen.queryByText(/插件支持已生效/)).not.toBeInTheDocument();
@@ -270,7 +273,7 @@ describe("Codex Desktop controls", () => {
   it("leaves the plugin setting off when registration fails", async () => {
     backend.invoke.mockRejectedValue(new Error("private transport details"));
     render(<CodexDesktopSettings />);
-    const plugins = screen.getByRole("switch", { name: "社区插件市场" });
+    const plugins = screen.getByRole("switch", { name: "插件市场" });
     fireEvent.click(plugins);
     expect(await screen.findByRole("alert")).toHaveTextContent("操作未能确认");
     expect(plugins).not.toBeChecked();
@@ -280,7 +283,7 @@ describe("Codex Desktop controls", () => {
   it("shows a safe, helpful message for rate limits", async () => {
     backend.invoke.mockRejectedValue("CODEX_MARKET_RATE_LIMITED");
     render(<CodexDesktopSettings />);
-    fireEvent.click(screen.getByRole("switch", { name: "社区插件市场" }));
+    fireEvent.click(screen.getByRole("switch", { name: "插件市场" }));
     expect(await screen.findByRole("alert")).toHaveTextContent("插件目录访问暂时达到次数限制，请稍后再试。");
     expect(screen.queryByText(/CODEX_MARKET_RATE_LIMITED/)).not.toBeInTheDocument();
   });
@@ -292,7 +295,7 @@ describe("Codex Desktop controls", () => {
       throw new Error("Unexpected command");
     });
     render(<CodexDesktopSettings />);
-    const plugins = screen.getByRole("switch", { name: "社区插件市场" });
+    const plugins = screen.getByRole("switch", { name: "插件市场" });
     fireEvent.click(plugins);
     await waitFor(() => expect(plugins).not.toBeChecked());
     expect(screen.getByRole("status")).toHaveTextContent("插件市场已关闭");
@@ -301,7 +304,7 @@ describe("Codex Desktop controls", () => {
     expect(localStorage.getItem("aihubmix:codex-desktop-preferences")).toContain('"plugins":false');
   });
 
-  it("keeps the bundled Computer Use install in Codex when syncing official plugins", async () => {
+  it("keeps the bundled Computer Use install in Codex when enabling plugins", async () => {
     const os = vi.spyOn(navigator, "userAgent", "get").mockReturnValue("Windows NT 10.0");
     try {
       const executablePath = "D:/Apps/Codex/ChatGPT.exe";
@@ -332,7 +335,7 @@ describe("Codex Desktop controls", () => {
       fireEvent.click(screen.getByRole("button", { name: "管理插件" }));
       await screen.findByText("Hello Plugin");
       expect(screen.queryByText("Computer Use")).not.toBeInTheDocument();
-      fireEvent.click(screen.getByRole("button", { name: "同步官方插件" }));
+      fireEvent.click(screen.getByRole("button", { name: "启用插件目录" }));
       await screen.findByText(/插件目录已启用/);
       expect(screen.queryByText("Computer Use")).not.toBeInTheDocument();
       expect(screen.queryByRole("button", { name: "在 Codex 中打开" })).not.toBeInTheDocument();
@@ -343,7 +346,7 @@ describe("Codex Desktop controls", () => {
       expect(screen.queryByText("Hello Plugin")).not.toBeInTheDocument();
       expect(backend.invoke).toHaveBeenCalledWith(
         "enable_codex_plugin_market",
-        expect.objectContaining({ executablePath, prepareLocal: false }),
+        { executablePath },
       );
       expect(backend.invoke).not.toHaveBeenCalledWith("open_codex_computer_use", expect.anything());
       expect(backend.invoke).not.toHaveBeenCalledWith("install_codex_market_plugin", expect.anything());
@@ -400,7 +403,7 @@ describe("Codex Desktop controls", () => {
     expect(screen.queryByText("Notes")).not.toBeInTheDocument();
     expect(screen.getByText("Example · 可能需要授权")).toBeInTheDocument();
     fireEvent.click(screen.getByRole("button", { name: "安装" }));
-    await waitFor(() => expect(backend.invoke).toHaveBeenCalledWith("install_codex_market_plugin", { pluginId: "two", revision: "fixed-revision", executablePath: "" }));
+    await waitFor(() => expect(backend.invoke).toHaveBeenCalledWith("install_codex_market_plugin", { pluginId: "two", revision: "fixed-revision", executablePath: "", progress: expect.anything() }));
     expect(await screen.findByRole("button", { name: "卸载" })).toBeInTheDocument();
     expect(screen.getByText("已安装。请在桌面端连接自己的服务账号，再新建会话使用。")).toBeInTheDocument();
   });
@@ -418,7 +421,7 @@ describe("Codex Desktop controls", () => {
     fireEvent.click(screen.getByRole("button", { name: "管理插件" }));
     expect(await screen.findByText("Notes")).toBeInTheDocument();
     expect(screen.getByRole("button", { name: "启用后查看" })).toBeDisabled();
-    expect(screen.getByRole("button", { name: "同步官方插件" })).toBeEnabled();
+    expect(screen.getByRole("button", { name: "启用插件目录" })).toBeEnabled();
     expect(screen.queryByRole("button", { name: "安装" })).not.toBeInTheDocument();
   });
 });

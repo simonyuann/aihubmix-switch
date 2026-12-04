@@ -1,0 +1,70 @@
+[
+  {
+    "name": "dotnet",
+    "displayName": ".NET Development",
+    "description": "C# 和 .NET 项目的开发、调试与项目维护技能。",
+    "author": ".NET",
+    "version": "0.2.7",
+    "license": "MIT",
+    "api": true,
+    "category": "Developer Tools",
+    "policy": { "installation": "AVAILABLE", "authentication": "ON_USE" },
+    "gitSource": {
+      "source": "git-subdir",
+      "url": "https://github.com/dotnet/skills.git",
+      "path": "plugins/dotnet",
+      "sha": "1f140e794226d096eef7096b87bb28b4269da9a1"
+    }
+  },
+  {
+    "name": "dotnet-test",
+    "displayName": ".NET Testing",
+    "description": "编写和运行 .NET 测试，分析覆盖率，处理 MSTest 工作流。",
+    "author": ".NET",
+    "version": "1.0.2",
+    "license": "MIT",
+    "api": true,
+    "category": "Developer Tools",
+    "policy": { "installation": "AVAILABLE", "authentication": "ON_USE" },
+    "gitSource": {
+      "source": "git-subdir",
+      "url": "https://github.com/dotnet/skills.git",
+      "path": "plugins/dotnet-test",
+      "sha": "1f140e794226d096eef7096b87bb28b4269da9a1"
+    }
+  },
+  {
+    "name": "dotnet-aspnetcore",
+    "displayName": "ASP.NET Core",
+    "description": "ASP.NET Core 的中间件、API、端点和实时通信开发技能。",
+    "author": ".NET",
+    "version": "0.1.2",
+    "license": "MIT",
+    "api": true,
+    "category": "Developer Tools",
+    "policy": { "installation": "AVAILABLE", "authentication": "ON_USE" },
+    "gitSource": {
+      "source": "git-subdir",
+      "url": "https://github.com/dotnet/skills.git",
+      "path": "plugins/dotnet-aspnetcore",
+      "sha": "1f140e794226d096eef7096b87bb28b4269da9a1"
+    }
+  },
+  {
+    "name": "react-native-to-swiftui",
+    "displayName": "React Native to SwiftUI",
+    "description": "迁移 React Native 或 Expo 的单个功能到 SwiftUI，并检查功能一致性。",
+    "author": "OpenAI Community Plugins",
+    "version": "0.1.0",
+    "license": "Apache-2.0",
+    "api": true,
+    "category": "Developer Tools",
+    "policy": { "installation": "AVAILABLE", "authentication": "ON_USE" },
+    "gitSource": {
+      "source": "git-subdir",
+      "url": "https://github.com/openai/community-plugins.git",
+      "path": "plugins/react-native-to-swiftui",
+      "sha": "46087278d9a7da54ea8a7199c48fe349d4292eab"
+    }
+  }
+]

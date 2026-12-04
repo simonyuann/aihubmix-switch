@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Build an atomic, integrity-checked mirror of the community plugin catalog."""
+"""Build atomic, integrity-checked mirrors of the community and official plugin catalogs."""
 import argparse
 import fcntl
 import hashlib
@@ -16,6 +16,9 @@ INDEX_URL = f"https://raw.githubusercontent.com/{REPO}/main/plugin-index.json"
 INDEX_API = f"https://api.github.com/repos/{REPO}/contents/plugin-index.json"
 ARCHIVE_URL = f"https://codeload.github.com/{REPO}/tar.gz/"
 MAX_ARCHIVE = 1024 * 1024 * 1024
+OFFICIAL_CATALOG_URL = "https://raw.githubusercontent.com/simonyuann/aihubmix-switch/main/src-tauri/resources/openai-plugin-catalog.json"
+OFFICIAL_ARCHIVE_URL = "https://codeload.github.com/openai/plugins/tar.gz/"
+MAX_OFFICIAL_ARCHIVE = 128 * 1024 * 1024
 
 
 def get(url, timeout=120):
@@ -28,7 +31,7 @@ def tree_hash(entries):
     return hashlib.sha1(b"tree " + str(len(payload)).encode() + b"\0" + payload).digest()
 
 
-def verify_archive(path, index):
+def verify_archive(path, index, *, official_revision=None):
     plugins = {p["name"]: p for p in index["plugins"]}
     if len(plugins) != len(index["plugins"]):
         raise ValueError("duplicate plugin name")
@@ -41,6 +44,11 @@ def verify_archive(path, index):
             if len(parts) < 4 or parts[1] != "plugins":
                 continue
             name, rel = parts[2], parts[3:]
+            if official_revision is not None:
+                if parts[0] != "plugins-" + official_revision:
+                    raise ValueError("official archive revision mismatch")
+                if name not in plugins:
+                    continue
             if name not in plugins or any(x in ("", ".", "..") or "\\" in x for x in rel):
                 raise ValueError("unexpected plugin archive path")
             key = (name, "/".join(rel).casefold())
@@ -118,10 +126,53 @@ def sync(root):
         print("published", revision, "plugins", len(index["plugins"]), "bytes", total)
 
 
+def sync_official(root):
+    with get(OFFICIAL_CATALOG_URL, timeout=15) as source:
+        catalog = json.load(source)
+    revision = catalog["revision"]
+    plugins = [
+        {key: plugin[key] for key in ("name", "path", "tree", "bytes")}
+        for plugin in catalog["plugins"]
+        if plugin.get("path") and plugin.get("api")
+    ]
+    if not re.fullmatch(r"[0-9a-f]{40}", revision) or not plugins or any(
+        not re.fullmatch(r"[a-z0-9][a-z0-9-]{0,127}", plugin["name"])
+        or plugin["path"] != "plugins/" + plugin["name"]
+        for plugin in plugins
+    ):
+        raise ValueError("invalid official catalog")
+    index = {"schemaVersion": 1, "repository": "openai/plugins", "revision": revision, "plugins": plugins}
+    target = root / (revision + ".tar.gz")
+    if target.is_file() and not target.is_symlink():
+        try:
+            verify_archive(target, index, official_revision=revision)
+        except (OSError, ValueError, EOFError, tarfile.TarError):
+            pass
+        else:
+            print("official archive already current", revision)
+            return target, index
+    with tempfile.TemporaryDirectory(prefix=".official-sync-", dir=root) as tmp:
+        archive = Path(tmp) / target.name
+        total = 0
+        with get(OFFICIAL_ARCHIVE_URL + revision + "?source=aihubmix") as source, archive.open("wb") as out:
+            while chunk := source.read(1024 * 1024):
+                total += len(chunk)
+                if total > MAX_OFFICIAL_ARCHIVE:
+                    raise ValueError("official archive exceeds size limit")
+                out.write(chunk)
+        verify_archive(archive, index, official_revision=revision)
+        archive.chmod(0o644)
+        os.replace(archive, target)
+        print("published official archive", revision, "plugins", len(plugins), "bytes", total)
+    return target, index
+
+
 if __name__ == "__main__":
     parser = argparse.ArgumentParser()
     parser.add_argument("directory", type=Path)
-    directory = parser.parse_args().directory
+    parser.add_argument("--openai", action="store_true", help="sync the release-pinned OpenAI archive")
+    args = parser.parse_args()
+    directory = args.directory / "openai" if args.openai else args.directory
     directory.mkdir(parents=True, exist_ok=True)
     with (directory / ".sync.lock").open("a") as lock:
         try:
@@ -129,6 +180,11 @@ if __name__ == "__main__":
         except BlockingIOError:
             print("plugin mirror sync already running")
         else:
-            sync(directory)
-            from package_plugins import publish
-            publish(directory, directory / "packages")
+            if args.openai:
+                from package_plugins import publish_bundle
+                bundle, index = sync_official(directory)
+                publish_bundle(bundle, index, directory, official=True)
+            else:
+                sync(directory)
+                from package_plugins import publish
+                publish(directory, directory / "packages")

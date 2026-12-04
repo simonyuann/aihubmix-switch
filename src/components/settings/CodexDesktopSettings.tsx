@@ -5,12 +5,7 @@ import { isLinux, isWindows } from "@/lib/platform";
 import { Button } from "@/components/ui/button";
 import { Switch } from "@/components/ui/switch";
 import { CodexPluginMarketDialog } from "@/components/aihubmix/CodexPluginMarketDialog";
-import { CodexMarketProgress } from "@/components/aihubmix/CodexMarketProgress";
-import {
-  codexMarketError,
-  codexPluginMarket,
-  type CodexMarketProgress as MarketProgress,
-} from "@/lib/codexPluginMarket";
+import { codexMarketError, codexPluginMarket } from "@/lib/codexPluginMarket";
 import {
   Select,
   SelectContent,
@@ -37,9 +32,6 @@ export function CodexDesktopSettings() {
   const [pluginsBusy, setPluginsBusy] = useState(false);
   const [copying, setCopying] = useState(false);
   const [enablingPlugins, setEnablingPlugins] = useState(false);
-  const [marketProgress, setMarketProgress] = useState<MarketProgress | null>(
-    null,
-  );
   const [notice, setNotice] = useState("");
   const gate = useRef(false);
 
@@ -91,26 +83,17 @@ export function CodexDesktopSettings() {
     gate.current = true;
     setPluginsBusy(true);
     setEnablingPlugins(plugins);
-    setMarketProgress(null);
     setError("");
     setNotice("");
     try {
-      const setup = plugins
-        ? await codexPluginMarket.enable(setMarketProgress)
-        : await codexPluginMarket.disable();
+      if (plugins) await codexPluginMarket.enable();
+      else await codexPluginMarket.disable();
       if (!setCodexDesktopPreferences({ plugins })) {
         setError("偏好保存失败，请重试。");
       } else {
         const enabledMessage =
           "插件市场已开启。从 AIHub 启动桌面端后，可在「插件 → 公开」按需安装。";
-        setNotice(
-          plugins
-            ? enabledMessage +
-                (setup?.officialReady === false
-                  ? "请在插件管理中重试「同步官方插件」。"
-                  : "")
-            : "插件市场已关闭。",
-        );
+        setNotice(plugins ? enabledMessage : "插件市场已关闭。");
       }
     } catch (cause) {
       setError(
@@ -123,7 +106,6 @@ export function CodexDesktopSettings() {
       gate.current = false;
       setPluginsBusy(false);
       setEnablingPlugins(false);
-      setMarketProgress(null);
     }
   }
 
@@ -177,7 +159,7 @@ export function CodexDesktopSettings() {
           }
         />
         <SettingsRow
-          label="社区插件市场"
+          label="插件市场"
           control={
             <>
               <CodexPluginMarketDialog>
@@ -190,7 +172,7 @@ export function CodexDesktopSettings() {
                 </Button>
               </CodexPluginMarketDialog>
               <Switch
-                aria-label="社区插件市场"
+                aria-label="插件市场"
                 checked={preferences.plugins}
                 onCheckedChange={(plugins) => void togglePlugins(plugins)}
                 disabled={pluginsBusy || copying}
@@ -199,7 +181,11 @@ export function CodexDesktopSettings() {
           }
         />
       </SettingsCard>
-      {enablingPlugins && <CodexMarketProgress progress={marketProgress} />}
+      {enablingPlugins && (
+        <p role="status" className="text-caption text-fg-2">
+          正在启用插件目录…
+        </p>
+      )}
       {error && (
         <p role="alert" className="break-all text-caption text-destructive">
           {error}

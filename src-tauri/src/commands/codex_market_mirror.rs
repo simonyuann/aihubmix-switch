@@ -1,5 +1,5 @@
 //! The download station supplies an immutable, verified catalog snapshot.
-use super::{valid_git_id, valid_plugin_path, validate_index, Index};
+use super::{valid_git_id, valid_plugin_path, validate_index, Index, REPOSITORY};
 use serde::{Deserialize, Serialize};
 use sha1::Sha1;
 use sha2::{Digest, Sha256};
@@ -44,26 +44,26 @@ pub(super) struct Snapshot {
     pub(super) size: u64,
 }
 
-pub(super) fn upstream_snapshot(index: Index) -> Snapshot {
-    Snapshot {
-        index,
-        archive: String::new(),
-        sha256: String::new(),
-        size: 0,
-    }
-}
-
 pub(super) async fn metadata() -> Result<Snapshot, String> {
-    read_snapshot("packages/latest.json", None).await
+    read_snapshot("packages/latest.json", None, REPOSITORY).await
 }
 
 pub(super) async fn selected(
     index: &Index,
     plugin: &super::IndexPlugin,
 ) -> Result<Snapshot, String> {
-    let prefix = format!("packages/{}/{}", index.revision, plugin.name);
-    let snapshot =
-        read_snapshot(&format!("{prefix}.json"), Some(&format!("{prefix}.tar.gz"))).await?;
+    let directory = if index.repository == super::official::REPO {
+        "openai"
+    } else {
+        "packages"
+    };
+    let prefix = format!("{directory}/{}/{}", index.revision, plugin.name);
+    let snapshot = read_snapshot(
+        &format!("{prefix}.json"),
+        Some(&format!("{prefix}.tar.gz")),
+        &index.repository,
+    )
+    .await?;
     if snapshot.index.revision != index.revision
         || snapshot.index.plugins.len() != 1
         || snapshot.index.plugins[0].name != plugin.name
@@ -75,7 +75,11 @@ pub(super) async fn selected(
     Ok(snapshot)
 }
 
-async fn read_snapshot(path: &str, expected: Option<&str>) -> Result<Snapshot, String> {
+async fn read_snapshot(
+    path: &str,
+    expected: Option<&str>,
+    repository: &str,
+) -> Result<Snapshot, String> {
     let url = format!("{BASE}{path}");
     let mut response = crate::proxy::http_client::get_for_url(&url)
         .get(&url)
@@ -98,7 +102,7 @@ async fn read_snapshot(path: &str, expected: Option<&str>) -> Result<Snapshot, S
         bytes.extend_from_slice(&chunk);
     }
     let snapshot: Snapshot = serde_json::from_slice(&bytes).map_err(|_| "插件目录数据无效")?;
-    validate_index(&snapshot.index)?;
+    validate_index(&snapshot.index, repository)?;
     let total_size = snapshot
         .index
         .plugins
@@ -210,9 +214,6 @@ pub(super) fn unpack(snapshot: &Snapshot, bundle: &Path, dest: &Path) -> Result<
             continue;
         };
         let Some(plugin) = expected.get(name) else {
-            if upstream {
-                continue;
-            }
             return Err("插件包包含未知插件".into());
         };
         if !valid_plugin_path(relative) || !seen.insert(format!("{name}/{relative}").to_lowercase())
@@ -476,15 +477,7 @@ pub(super) async fn prepare(
         .tempdir_in(root)
         .map_err(|_| "无法创建插件临时目录")?;
     let bundle = stage.path().join("bundle.tar.gz");
-    let upstream = snapshot.index.repository == super::official::REPO;
-    let url = if upstream {
-        format!(
-            "https://codeload.github.com/openai/plugins/tar.gz/{}?source=aihubmix",
-            snapshot.index.revision
-        )
-    } else {
-        format!("{BASE}{}", snapshot.archive)
-    };
+    let url = format!("{BASE}{}", snapshot.archive);
     let mut response = crate::proxy::http_client::get_for_url(&url)
         .get(&url)
         .timeout(std::time::Duration::from_secs(1800))
@@ -493,11 +486,7 @@ pub(super) async fn prepare(
         .map_err(|_| "无法连接插件下载站")?
         .error_for_status()
         .map_err(|_| "插件包下载失败")?;
-    let total = if upstream {
-        response.content_length().unwrap_or(0)
-    } else {
-        snapshot.size
-    };
+    let total = snapshot.size;
     let mut out = fs::File::create(&bundle).map_err(|_| "无法保存插件包")?;
     let mut hash = Sha256::new();
     let mut count = 0u64;
@@ -505,13 +494,7 @@ pub(super) async fn prepare(
     progress(channel, "downloading", 0, total);
     while let Some(chunk) = response.chunk().await.map_err(|_| "插件包下载中断")? {
         count += chunk.len() as u64;
-        if count
-            > if upstream {
-                128 * 1024 * 1024
-            } else {
-                snapshot.size
-            }
-        {
+        if count > total {
             return Err("插件包大小不匹配".into());
         }
         hash.update(&chunk);
@@ -521,7 +504,7 @@ pub(super) async fn prepare(
             last_emit = std::time::Instant::now();
         }
     }
-    if !upstream && (count != snapshot.size || hex::encode(hash.finalize()) != snapshot.sha256) {
+    if count != total || hex::encode(hash.finalize()) != snapshot.sha256 {
         return Err("插件包校验失败".into());
     }
     drop(out);
@@ -654,7 +637,7 @@ mod tests {
         let dir = std::path::PathBuf::from(std::env::var("AIHUB_MIRROR_TEST_DIR").unwrap());
         let snapshot: Snapshot =
             serde_json::from_slice(&fs::read(dir.join("latest.json")).unwrap()).unwrap();
-        validate_index(&snapshot.index).unwrap();
+        validate_index(&snapshot.index, REPOSITORY).unwrap();
         let destination = tempfile::tempdir().unwrap();
         unpack(&snapshot, &dir.join(&snapshot.archive), destination.path()).unwrap();
         fs::write(
