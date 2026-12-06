@@ -75,6 +75,7 @@ describe("Codex Desktop controls", () => {
         }
         if (command === "pick_directory") return Promise.resolve(destination);
         if (command === "copy_codex_desktop_installation") return Promise.resolve(copied);
+        if (command === "select_codex_desktop_installation") return Promise.resolve();
         if (command === "enable_codex_plugin_market") return Promise.resolve({ restartRequired: true });
         if (command === "launch_codex_desktop") return Promise.resolve({ status: "started", locale: "not_requested", plugins: "configured" });
         throw new Error("Unexpected command");
@@ -87,6 +88,7 @@ describe("Codex Desktop controls", () => {
         destination,
       });
       expect(getCodexDesktopPreferences().executablePath).toBe(copied);
+      expect(backend.invoke).toHaveBeenCalledWith("select_codex_desktop_installation", { executablePath: copied });
       fireEvent.click(screen.getByRole("switch", { name: "插件市场" }));
       await screen.findByText(/插件市场已开启/);
       expect(backend.invoke).toHaveBeenCalledWith("enable_codex_plugin_market", {
@@ -136,6 +138,25 @@ describe("Codex Desktop controls", () => {
       render(<CodexDesktopSettings />);
       expect(await screen.findByText("未找到，请手动选择")).toBeInTheDocument();
       expect(screen.getByRole("button", { name: "选择 Codex 程序" })).toBeEnabled();
+    } finally {
+      ua.mockRestore();
+    }
+  });
+
+  it("keeps the previous program when its model catalog cannot be refreshed", async () => {
+    const ua = vi.spyOn(navigator, "userAgent", "get").mockReturnValue("Windows NT 10.0");
+    const original = "D:/Codex/app/ChatGPT.exe";
+    setCodexDesktopPreferences({ executablePath: original });
+    backend.invoke.mockImplementation((command: string) => {
+      if (command === "codex_desktop_status") return Promise.resolve({ installed: true, running: false, platform: "windows", executablePath: original });
+      if (command === "select_codex_desktop_installation") return Promise.reject("无法更新 Codex 模型目录");
+      throw new Error("Unexpected command");
+    });
+    try {
+      render(<CodexDesktopSettings />);
+      fireEvent.click(await screen.findByRole("button", { name: "恢复自动查找" }));
+      expect(await screen.findByRole("alert")).toHaveTextContent("无法更新 Codex 模型目录");
+      expect(getCodexDesktopPreferences().executablePath).toBe(original);
     } finally {
       ua.mockRestore();
     }

@@ -39,10 +39,17 @@ function startMessage(
         : "已确认 Codex 界面显示英文。";
     return languageMessage + pluginMessage;
   }
-  return (result.message || "界面语言未能确认，请在 Codex 中检查。") + pluginMessage;
+  return (
+    (result.message || "界面语言未能确认，请在 Codex 中检查。") + pluginMessage
+  );
 }
 
 const safeLaunchErrors = new Set([
+  "无法读取所选 Codex 的模型目录，请更新完整解压包后重试。",
+  "无法读取 Codex 模型目录",
+  "无法更新 Codex 模型目录",
+  "无法保存 Codex 程序位置",
+  "无法恢复 Codex 程序位置",
   "Codex 正在启动或复制，请稍候。",
   "插件目录正在更新，请稍后再启动 Codex。",
   "无法检查系统环境",

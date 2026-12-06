@@ -56,4 +56,12 @@ describe("Codex Desktop preferences", () => {
       preferences,
     );
   });
+
+  it("refreshes models through the selected installation before changing local preferences", async () => {
+    const executablePath = "D:\\Codex MSIX\\app\\ChatGPT.exe";
+    await codexDesktop.selectInstallation(executablePath);
+    expect(invoke).toHaveBeenCalledWith("select_codex_desktop_installation", {
+      executablePath,
+    });
+  });
 });

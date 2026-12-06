@@ -31,6 +31,7 @@ export function CodexDesktopSettings() {
   const [error, setError] = useState("");
   const [pluginsBusy, setPluginsBusy] = useState(false);
   const [copying, setCopying] = useState(false);
+  const [syncingModels, setSyncingModels] = useState(false);
   const [enablingPlugins, setEnablingPlugins] = useState(false);
   const [notice, setNotice] = useState("");
   const gate = useRef(false);
@@ -41,6 +42,27 @@ export function CodexDesktopSettings() {
     );
   }
 
+  async function selectProgram(executablePath: string) {
+    if (gate.current) return;
+    gate.current = true;
+    setSyncingModels(true);
+    setError("");
+    setNotice("");
+    try {
+      await codexDesktop.selectInstallation(executablePath);
+      if (setCodexDesktopPreferences({ executablePath })) {
+        setNotice("程序位置和模型目录已更新。请完全退出 Codex 后重新启动。");
+      } else setError("偏好保存失败，请重试。");
+    } catch (cause) {
+      setError(
+        typeof cause === "string" ? cause : "无法更新 Codex 模型目录，请重试。",
+      );
+    } finally {
+      gate.current = false;
+      setSyncingModels(false);
+    }
+  }
+
   async function copyInstallation() {
     if (gate.current) return;
     gate.current = true;
@@ -48,6 +70,7 @@ export function CodexDesktopSettings() {
     setError("");
     setNotice("");
     const sourcePath = preferences.executablePath;
+    let copiedPath: string | null = null;
     try {
       const destination = await settingsApi.pickDirectory();
       if (!destination) return;
@@ -55,22 +78,30 @@ export function CodexDesktopSettings() {
         sourcePath,
         destination,
       );
+      copiedPath = executablePath;
       if (getCodexDesktopPreferences().executablePath !== sourcePath) {
         setNotice(
           `副本已保存到 ${executablePath}。当前程序位置已变更，可手动选择副本。`,
         );
-      } else if (setCodexDesktopPreferences({ executablePath })) {
-        setNotice(
-          `已切换到 ${executablePath}。下次从 AIHub 启动时会使用此副本。`,
-        );
       } else {
-        setError(
-          `副本已保存到 ${executablePath}，程序路径保存失败，请在设置中选择该程序。`,
-        );
+        await codexDesktop.selectInstallation(executablePath);
+        if (setCodexDesktopPreferences({ executablePath })) {
+          setNotice(
+            `已切换到 ${executablePath}。下次从 AIHub 启动时会使用此副本。`,
+          );
+        } else {
+          setError(
+            `副本已保存到 ${executablePath}，程序路径保存失败，请在设置中选择该程序。`,
+          );
+        }
       }
     } catch (cause) {
+      const message =
+        typeof cause === "string" ? cause : "无法复制 Codex 程序，请重试。";
       setError(
-        typeof cause === "string" ? cause : "无法复制 Codex 程序，请重试。",
+        copiedPath
+          ? `副本已保存到 ${copiedPath}，模型目录未更新。${message}`
+          : message,
       );
     } finally {
       setCopying(false);
@@ -116,7 +147,7 @@ export function CodexDesktopSettings() {
           name="Codex"
           executablePath={preferences.executablePath}
           inspect={codexDesktop.status}
-          onChange={(executablePath) => save({ executablePath })}
+          onChange={selectProgram}
           canChoose={isWindows() || isLinux()}
         />
         {isWindows() && (
@@ -127,7 +158,7 @@ export function CodexDesktopSettings() {
               <Button
                 variant="outline"
                 size="compact"
-                disabled={copying || pluginsBusy}
+                disabled={copying || pluginsBusy || syncingModels}
                 onClick={() => void copyInstallation()}
               >
                 {copying ? "正在准备副本…" : "复制到可写目录"}
@@ -166,7 +197,7 @@ export function CodexDesktopSettings() {
                 <Button
                   variant="outline"
                   size="compact"
-                  disabled={pluginsBusy || copying}
+                  disabled={pluginsBusy || copying || syncingModels}
                 >
                   管理插件
                 </Button>
@@ -175,12 +206,17 @@ export function CodexDesktopSettings() {
                 aria-label="插件市场"
                 checked={preferences.plugins}
                 onCheckedChange={(plugins) => void togglePlugins(plugins)}
-                disabled={pluginsBusy || copying}
+                disabled={pluginsBusy || copying || syncingModels}
               />
             </>
           }
         />
       </SettingsCard>
+      {syncingModels && (
+        <p role="status" className="text-caption text-fg-2">
+          正在读取所选 Codex 的模型目录…
+        </p>
+      )}
       {enablingPlugins && (
         <p role="status" className="text-caption text-fg-2">
           正在启用插件目录…

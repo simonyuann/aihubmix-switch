@@ -96,6 +96,8 @@ export function setCodexDesktopPreferences(
 }
 
 export const codexDesktop = {
+  selectInstallation: (executablePath: string) =>
+    invoke<void>("select_codex_desktop_installation", { executablePath }),
   status: (executablePath = "") =>
     invoke<CodexDesktopStatus>("codex_desktop_status", { executablePath }),
   copyInstallation: (executablePath: string, destination: string) =>

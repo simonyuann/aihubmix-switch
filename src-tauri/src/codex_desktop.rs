@@ -272,6 +272,59 @@ fn request_macos_quit() -> Result<(), String> {
 }
 
 #[tauri::command]
+pub async fn select_codex_desktop_installation(
+    state: tauri::State<'_, crate::store::AppState>,
+    executable_path: Option<String>,
+) -> Result<(), String> {
+    let _gate = gate().lock().await;
+    refresh_desktop_model_catalog(&state, executable_path).await
+}
+
+async fn refresh_desktop_model_catalog(
+    state: &crate::store::AppState,
+    executable_path: Option<String>,
+) -> Result<(), String> {
+    use crate::app_config::AppType;
+    let _guard = crate::mode::controller::lock_settled(state, &AppType::Codex)
+        .await
+        .map_err(|error| error.to_string())?;
+    let cli = tokio::task::spawn_blocking(move || {
+        let cli = detected_codex_cli(executable_path.as_deref())?;
+        if let Some(cli) = &cli {
+            crate::codex_config::check_codex_desktop_model_catalog(cli).map_err(|_| {
+                "无法读取所选 Codex 的模型目录，请更新完整解压包后重试。".to_string()
+            })?;
+        }
+        Ok::<_, String>(cli.map(|path| path.to_string_lossy().into_owned()))
+    })
+    .await
+    .map_err(|_| "无法读取 Codex 模型目录".to_string())??;
+    let previous = crate::settings::get_settings().codex_desktop_cli_path;
+    if cli != previous {
+        crate::settings::mutate_settings(|settings| settings.codex_desktop_cli_path = cli)
+            .map_err(|_| "无法保存 Codex 程序位置".to_string())?;
+    }
+    crate::codex_config::clear_codex_bundled_models_cache();
+    let result = if crate::mode::current::is_proxy(&AppType::Codex) {
+        crate::mode::controller::resync_route_locked(state, &AppType::Codex).await
+    } else {
+        let state = state.clone();
+        tokio::task::spawn_blocking(move || {
+            crate::services::ProviderService::sync_current_provider_for_app(&state, AppType::Codex)
+        })
+        .await
+        .map_err(|_| "无法更新 Codex 模型目录".to_string())
+        .and_then(|result| result.map_err(|_| "无法更新 Codex 模型目录".to_string()))
+    };
+    if result.is_err() {
+        crate::settings::mutate_settings(|settings| settings.codex_desktop_cli_path = previous)
+            .map_err(|_| "无法恢复 Codex 程序位置".to_string())?;
+        crate::codex_config::clear_codex_bundled_models_cache();
+    }
+    result
+}
+
+#[tauri::command]
 pub async fn codex_desktop_status(
     executable_path: Option<String>,
 ) -> Result<DesktopStatus, String> {
@@ -1193,6 +1246,8 @@ pub async fn launch_codex_desktop(
     if !matches!(language.as_str(), "system" | "zh-CN" | "en-US") {
         return Err("不支持的语言设置".into());
     }
+    #[cfg(target_os = "windows")]
+    refresh_desktop_model_catalog(&state, executable_path.clone()).await?;
     #[cfg(target_os = "macos")]
     let result = launch_macos(state.db.clone(), &language, plugins).await?;
     #[cfg(any(target_os = "windows", target_os = "linux"))]

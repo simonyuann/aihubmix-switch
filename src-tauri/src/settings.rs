@@ -423,6 +423,9 @@ pub struct UsageDisplaySettings {
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct AppSettings {
+    /// Verified CLI shipped with the Desktop executable selected on this device.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub codex_desktop_cli_path: Option<String>,
     /// Explicit device-local opt-in to the complete CC provider workspace.
     #[serde(default)]
     pub enable_other_providers: bool,
@@ -672,6 +675,7 @@ fn default_session_auto_sync_enabled() -> bool {
 impl Default for AppSettings {
     fn default() -> Self {
         Self {
+            codex_desktop_cli_path: None,
             enable_other_providers: false,
             show_in_tray: true,
             minimize_to_tray_on_close: true,

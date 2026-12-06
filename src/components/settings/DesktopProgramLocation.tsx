@@ -19,7 +19,7 @@ export function DesktopProgramLocation({
   name: string;
   executablePath: string;
   inspect: (path: string) => Promise<ProgramStatus>;
-  onChange: (path: string) => void;
+  onChange: (path: string) => void | Promise<void>;
   canChoose?: boolean;
 }) {
   const [status, setStatus] = useState<ProgramStatus | null>(null);
@@ -69,7 +69,7 @@ export function DesktopProgramLocation({
         setError(`无法识别所选 ${name} 程序，请选择完整安装包中的官方应用。`);
         return;
       }
-      onChange(path);
+      await onChange(path);
       setRevision((value) => value + 1);
     } catch {
       setError(`无法检查 ${name} 程序，请重新选择或重试。`);
@@ -126,9 +126,14 @@ export function DesktopProgramLocation({
               variant="quiet"
               size="compact"
               disabled={selecting}
-              onClick={() => {
+              onClick={async () => {
                 setError("");
-                onChange("");
+                setSelecting(true);
+                try {
+                  await onChange("");
+                } finally {
+                  setSelecting(false);
+                }
               }}
             >
               恢复自动查找

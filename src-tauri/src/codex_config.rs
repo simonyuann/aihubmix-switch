@@ -8,8 +8,6 @@ use crate::config::{
 use crate::error::AppError;
 use crate::model_capabilities::{image_input_capability_from_modalities, ImageInputCapability};
 use base64::{engine::general_purpose::URL_SAFE_NO_PAD, Engine as _};
-#[cfg(not(test))]
-use once_cell::sync::OnceCell;
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 use std::fs;
@@ -1715,6 +1713,17 @@ fn codex_cli_candidates() -> Vec<PathBuf> {
     let mut candidates = Vec::new();
     let mut seen = HashSet::new();
 
+    if let Some(selected) = crate::settings::get_settings().codex_desktop_cli_path {
+        push_existing_codex_cli_candidate(&mut candidates, &mut seen, PathBuf::from(selected));
+    }
+
+    #[cfg(windows)]
+    if candidates.is_empty() {
+        if let Ok(Some(desktop)) = crate::codex_desktop::detected_codex_cli(None) {
+            push_existing_codex_cli_candidate(&mut candidates, &mut seen, desktop);
+        }
+    }
+
     for candidate in CODEX_CLI_FIXED_CANDIDATES {
         push_codex_cli_candidate(&mut candidates, &mut seen, PathBuf::from(candidate));
     }
@@ -1839,6 +1848,12 @@ pub(crate) fn load_codex_bundled_models() -> Result<Vec<Value>, CodexBundledMode
             .and_then(Value::as_array)
             .filter(|models| !models.is_empty())
             .cloned()
+    })
+}
+
+pub(crate) fn check_codex_desktop_model_catalog(cli: &Path) -> Result<(), CodexBundledModelsError> {
+    first_bundled_catalog(vec![cli.to_path_buf()], |catalog| {
+        normalize_codex_native_rows(catalog.get("models")?.as_array()?.clone()).map(|_| ())
     })
 }
 
@@ -2290,9 +2305,17 @@ pub(crate) fn apply_codex_auto_review_model(catalog: &mut Value, model: &str) ->
 }
 
 /// Codex 自带的 OpenAI 官方模型列表（`codex debug models --bundled`），给第三方的 GPT
-/// 行按模型名找官方条目用。只缓存成功读到的列表：Codex 升级后要重启 CC Switch 才换新。
+/// 行按模型名找官方条目用。选择另一份桌面程序时重新加载。
 #[cfg(not(test))]
-static CODEX_OPENAI_OFFICIAL_MODELS_CACHE: OnceCell<Vec<Value>> = OnceCell::new();
+static CODEX_OPENAI_OFFICIAL_MODELS_CACHE: std::sync::RwLock<Option<(Option<String>, Vec<Value>)>> =
+    std::sync::RwLock::new(None);
+
+pub(crate) fn clear_codex_bundled_models_cache() {
+    #[cfg(not(test))]
+    if let Ok(mut cache) = CODEX_OPENAI_OFFICIAL_MODELS_CACHE.write() {
+        *cache = None;
+    }
+}
 
 #[cfg(test)]
 thread_local! {
@@ -2310,15 +2333,21 @@ fn codex_static_official_models() -> Vec<Value> {
 /// 写的证明不了（见 `codex_official_models`）。
 #[cfg(not(test))]
 fn codex_openai_official_models() -> Vec<Value> {
-    CODEX_OPENAI_OFFICIAL_MODELS_CACHE
-        .get_or_try_init(|| {
-            load_codex_bundled_models()
-                .ok()
-                .and_then(normalize_codex_native_rows)
-                .ok_or(())
-        })
-        .cloned()
-        .unwrap_or_else(|_| codex_static_official_models())
+    let selected = crate::settings::get_settings().codex_desktop_cli_path;
+    let mut cache = CODEX_OPENAI_OFFICIAL_MODELS_CACHE
+        .write()
+        .unwrap_or_else(|error| error.into_inner());
+    if let Some((_, models)) = cache.as_ref().filter(|(source, _)| *source == selected) {
+        return models.clone();
+    }
+    let Some(models) = load_codex_bundled_models()
+        .ok()
+        .and_then(normalize_codex_native_rows)
+    else {
+        return codex_static_official_models();
+    };
+    *cache = Some((selected, models.clone()));
+    models
 }
 
 #[cfg(test)]
@@ -6248,6 +6277,50 @@ wire_api = "responses"
                 .any(|candidate| candidate == Path::new("codex")),
             "codex CLI candidates must include the PATH entry"
         );
+    }
+
+    #[cfg(unix)]
+    #[test]
+    #[serial]
+    fn unpacked_desktop_cli_supplies_its_own_model_window() {
+        use std::os::unix::fs::PermissionsExt;
+        let home = CodexLiveTestHome::new();
+        let cli = home._dir.path().join("Codex MSIX/app/resources/codex.exe");
+        fs::create_dir_all(cli.parent().unwrap()).unwrap();
+        let mut row = official_gpt_row("gpt-6.2-sol", "Desktop model instructions");
+        row["context_window"] = json!(500_000);
+        row["max_context_window"] = json!(872_000);
+        let catalog = json!({"models":[row]});
+        fs::write(
+            &cli,
+            format!("#!/bin/sh\ncat <<'AIHUB_MODELS'\n{catalog}\nAIHUB_MODELS\n"),
+        )
+        .unwrap();
+        fs::set_permissions(&cli, fs::Permissions::from_mode(0o755)).unwrap();
+        crate::settings::mutate_settings(|settings| {
+            settings.codex_desktop_cli_path = Some(cli.to_string_lossy().into_owned());
+        })
+        .unwrap();
+        assert_eq!(codex_cli_candidates().first(), Some(&cli));
+        check_codex_desktop_model_catalog(&cli).unwrap();
+        let rows = load_codex_bundled_models().unwrap();
+        let models = with_official_models(rows, || {
+            catalog_for(
+                json!([{"model":"gpt-6.2-sol"}]),
+                "",
+                CodexCatalogToolProfile::NativeResponses,
+            )
+        });
+        assert_eq!(models[0]["context_window"], 500_000);
+        assert_eq!(models[0]["max_context_window"], 872_000);
+        assert_eq!(
+            models[0]["model_messages"]["instructions_template"],
+            "Desktop model instructions"
+        );
+        let mut settings = crate::settings::get_settings();
+        settings.codex_desktop_cli_path = None;
+        crate::settings::update_settings(settings).unwrap();
+        assert!(!codex_cli_candidates().contains(&cli));
     }
 
     #[test]

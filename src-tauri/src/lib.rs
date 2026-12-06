@@ -1591,6 +1591,7 @@ pub fn run() {
             let handler: fn(tauri::ipc::Invoke<tauri::Wry>) -> bool = tauri::generate_handler![
             aihubmix::aihubmix_dispatch,
             codex_desktop::codex_desktop_status,
+            codex_desktop::select_codex_desktop_installation,
             claude_desktop_launch::claude_desktop_launch_status,
             claude_desktop_launch::launch_claude_desktop,
             claude_desktop_launch::cancel_claude_desktop_launch,

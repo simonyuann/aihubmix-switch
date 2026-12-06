@@ -46,6 +46,9 @@ fn merge_settings_for_save(
     }
     // The provider switch transaction owns these device-local selections.
     incoming
+        .codex_desktop_cli_path
+        .clone_from(&existing.codex_desktop_cli_path);
+    incoming
         .current_provider_claude
         .clone_from(&existing.current_provider_claude);
     incoming
@@ -494,6 +497,19 @@ mod tests {
         assert_eq!(saved.current_provider_codex.as_deref(), Some("new-group"));
         assert_eq!(saved.current_provider_gemini, None);
         assert_eq!(saved.language.as_deref(), Some("en"));
+    }
+
+    #[test]
+    fn saves_keep_the_verified_desktop_cli_over_a_stale_frontend_copy() {
+        let existing = AppSettings {
+            codex_desktop_cli_path: Some("D:/Codex/app/resources/codex.exe".into()),
+            ..AppSettings::default()
+        };
+        let merged = merge_settings_for_save(AppSettings::default(), &existing);
+        assert_eq!(
+            merged.codex_desktop_cli_path,
+            existing.codex_desktop_cli_path
+        );
     }
 
     #[test]

@@ -499,6 +499,8 @@ if ($p) {
 }
 $candidates = @((Join-Path $env:LOCALAPPDATA 'Programs\Codex\Codex.exe'), (Join-Path $env:ProgramFiles 'Codex\Codex.exe'))
 if (${env:ProgramFiles(x86)}) { $candidates += Join-Path ${env:ProgramFiles(x86)} 'Codex\Codex.exe' }
+$running = @(Get-Process -Name 'ChatGPT','Codex' -ErrorAction SilentlyContinue | ForEach-Object { try { $_.Path } catch {} } | Where-Object { $_ -and (Test-Path -LiteralPath (Join-Path (Split-Path -Parent $_) 'resources\codex.exe') -PathType Leaf) })
+$candidates = $running + $candidates
 $exe = $candidates | Where-Object { if (!(Test-Path -LiteralPath $_ -PathType Leaf)) { return $false }; $s=Get-AuthenticodeSignature -LiteralPath $_; $s.Status -eq 'Valid' -and $s.SignerCertificate.Subject -in @('CN=50BDFD77-8903-4850-9FFE-6E8522F64D5B','CN=OpenAI, L.L.C.','CN="OpenAI OpCo, LLC", O="OpenAI OpCo, LLC", L=San Francisco, S=California, C=US') } | Select-Object -First 1
 if ($exe) { @{exe=$exe;app_id=''} | ConvertTo-Json -Compress }
 "#;
