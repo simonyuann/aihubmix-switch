@@ -275,19 +275,19 @@ fn request_macos_quit() -> Result<(), String> {
 pub async fn select_codex_desktop_installation(
     state: tauri::State<'_, crate::store::AppState>,
     executable_path: Option<String>,
-) -> Result<(), String> {
+) -> Result<serde_json::Value, String> {
     let _gate = gate().lock().await;
-    refresh_desktop_model_catalog(&state, executable_path).await
+    refresh_desktop_model_catalog(&state, executable_path).await?;
+    Ok(match crate::codex_config::current_desktop_context() {
+        Some((model, window)) => serde_json::json!({"model":model,"contextWindow":window}),
+        None => serde_json::json!({}),
+    })
 }
 
 async fn refresh_desktop_model_catalog(
     state: &crate::store::AppState,
     executable_path: Option<String>,
 ) -> Result<(), String> {
-    use crate::app_config::AppType;
-    let _guard = crate::mode::controller::lock_settled(state, &AppType::Codex)
-        .await
-        .map_err(|error| error.to_string())?;
     let cli = tokio::task::spawn_blocking(move || {
         let cli = detected_codex_cli(executable_path.as_deref())?;
         if let Some(cli) = &cli {
@@ -299,6 +299,17 @@ async fn refresh_desktop_model_catalog(
     })
     .await
     .map_err(|_| "无法读取 Codex 模型目录".to_string())??;
+    refresh_desktop_model_catalog_from_cli(state, cli).await
+}
+
+pub(crate) async fn refresh_desktop_model_catalog_from_cli(
+    state: &crate::store::AppState,
+    cli: Option<String>,
+) -> Result<(), String> {
+    use crate::app_config::AppType;
+    let _guard = crate::mode::controller::lock_settled(state, &AppType::Codex)
+        .await
+        .map_err(|error| error.to_string())?;
     let previous = crate::settings::get_settings().codex_desktop_cli_path;
     if cli != previous {
         crate::settings::mutate_settings(|settings| settings.codex_desktop_cli_path = cli)
@@ -306,11 +317,20 @@ async fn refresh_desktop_model_catalog(
     }
     crate::codex_config::clear_codex_bundled_models_cache();
     let result = if crate::mode::current::is_proxy(&AppType::Codex) {
-        crate::mode::controller::resync_route_locked(state, &AppType::Codex).await
+        crate::mode::controller::refresh_codex_catalog_locked(state).await
     } else {
         let state = state.clone();
         tokio::task::spawn_blocking(move || {
-            crate::services::ProviderService::sync_current_provider_for_app(&state, AppType::Codex)
+            if let Some(provider) =
+                crate::mode::current::provider_in_use(&state.db, &AppType::Codex)?
+            {
+                crate::services::provider::write_live_for_state(
+                    &state,
+                    &AppType::Codex,
+                    &provider,
+                )?;
+            }
+            Ok::<_, crate::error::AppError>(())
         })
         .await
         .map_err(|_| "无法更新 Codex 模型目录".to_string())

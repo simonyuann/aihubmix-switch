@@ -1,0 +1,25 @@
+{
+  "source": {
+    "package": "OpenAI.Codex",
+    "packageVersion": "26.1201.5006.0",
+    "cliVersion": "0.174.0-alpha.17",
+    "command": "codex debug models --bundled",
+    "verifiedAt": "2026-12-07"
+  },
+  "models": [
+    {
+      "slug": "gpt-6.2-sol",
+      "context_window": 500000,
+      "max_context_window": 872000,
+      "effective_context_window_percent": 95,
+      "auto_compact_token_limit": null
+    },
+    {
+      "slug": "gpt-6.2-astra",
+      "context_window": 272000,
+      "max_context_window": 872000,
+      "effective_context_window_percent": 95,
+      "auto_compact_token_limit": null
+    }
+  ]
+}

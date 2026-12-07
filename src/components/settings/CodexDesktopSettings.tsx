@@ -49,9 +49,15 @@ export function CodexDesktopSettings() {
     setError("");
     setNotice("");
     try {
-      await codexDesktop.selectInstallation(executablePath);
+      const context = await codexDesktop.selectInstallation(executablePath);
       if (setCodexDesktopPreferences({ executablePath })) {
-        setNotice("程序位置和模型目录已更新。请完全退出 Codex 后重新启动。");
+        const window =
+          context?.model && context.contextWindow
+            ? `当前 ${context.model} 的窗口为 ${(context.contextWindow / 1000).toLocaleString()}K。`
+            : "";
+        setNotice(
+          `程序位置和模型目录已更新。${window}请完全退出 Codex 后重新启动。`,
+        );
       } else setError("偏好保存失败，请重试。");
     } catch (cause) {
       setError(

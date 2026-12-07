@@ -1709,6 +1709,16 @@ pub async fn resync_route_locked(state: &AppState, app: &AppType) -> Result<(), 
     switch_route_locked(state, app, &route).await.map(|_| ())
 }
 
+pub(crate) async fn refresh_codex_catalog_locked(state: &AppState) -> Result<(), String> {
+    let app = AppType::Codex;
+    let Some((mode, route)) = attached_route(state, &app)? else {
+        return Ok(());
+    };
+    let live_now = LiveNow::of(state, &app, &mode)?;
+    write_proxy(state, &app, op::CATALOG, &route, &live_now, mode, None).await?;
+    Ok(())
+}
+
 /// 代理模式下存好了 `provider` 的行：它是代理路由时按新行重写代理契约；在 Stack 名单里时，
 /// 它发布的模型、窗口在契约里，按当前路由重算。契约没变就不碰客户端文件，其余情况什么
 /// 都不做。调用方持有切换锁。
@@ -4266,6 +4276,45 @@ mod mode_tests {
             }),
             None,
         )
+    }
+
+    #[tokio::test]
+    #[serial]
+    async fn desktop_context_refresh_rewrites_direct_and_routed_catalogs_without_relocking() {
+        let _home = Home::new();
+        let mut row = codex_row("context", "https://relay.example/v1", "");
+        row.settings_config["modelCatalog"] =
+            json!({"models":[{"model":"gpt-context","contextWindow":500000}]});
+        let state = state_with(AppType::Codex, &[row], "context").await;
+        for routed in [false, true] {
+            if routed {
+                enter(&state, &AppType::Codex, false).await.unwrap();
+            }
+            let path = crate::codex_config::get_codex_model_catalog_path();
+            fs::create_dir_all(path.parent().unwrap()).unwrap();
+            fs::write(
+                &path,
+                br#"{"models":[{"slug":"gpt-context","context_window":128000}]}"#,
+            )
+            .unwrap();
+            tokio::time::timeout(
+                std::time::Duration::from_secs(3),
+                crate::codex_desktop::refresh_desktop_model_catalog_from_cli(&state, None),
+            )
+            .await
+            .expect("desktop refresh must finish while holding the switch lock")
+            .unwrap();
+            let catalog: Value = serde_json::from_slice(&fs::read(&path).unwrap()).unwrap();
+            assert_eq!(
+                catalog["models"][0]["context_window"], 500_000,
+                "routed={routed}"
+            );
+            assert_eq!(
+                crate::codex_config::current_desktop_context(),
+                Some(("gpt-context".into(), 500_000))
+            );
+        }
+        state.proxy_service.stop().await.unwrap();
     }
 
     fn codex_official() -> Provider {

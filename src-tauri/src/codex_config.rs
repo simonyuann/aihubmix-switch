@@ -1857,6 +1857,17 @@ pub(crate) fn check_codex_desktop_model_catalog(cli: &Path) -> Result<(), CodexB
     })
 }
 
+pub(crate) fn current_desktop_context() -> Option<(String, u64)> {
+    let config = read_codex_config_text().ok()?;
+    let model = codex_top_level_model(&config)?;
+    let catalog: Value = read_json_file(&get_codex_model_catalog_path()).ok()?;
+    let entry = find_codex_official_model(&model, catalog["models"].as_array()?)?;
+    let window = extract_codex_top_level_u64(&config, "model_context_window")
+        .or_else(|| entry["context_window"].as_u64())?;
+    let maximum = entry["max_context_window"].as_u64().unwrap_or(window);
+    Some((model, window.min(maximum)))
+}
+
 /// 依次跑各个候选的 `codex debug models --bundled`，返回第一份 `pick` 取得出东西的结果。
 /// 候选里有不存在的路径（固定位置、PATH 上的裸名），启动不了不算失败；一个都启动不了才是
 /// 找不到命令行。
@@ -2385,6 +2396,16 @@ fn find_codex_official_model<'a>(model: &str, candidates: &'a [Value]) -> Option
     })
 }
 
+fn newer_codex_model_window(model: &str) -> Option<&'static Value> {
+    static WINDOWS: std::sync::LazyLock<Value> = std::sync::LazyLock::new(|| {
+        serde_json::from_str(include_str!(
+            "../resources/codex-openai-context-windows.json"
+        ))
+        .expect("verified bundled model context windows")
+    });
+    find_codex_official_model(model, WINDOWS["models"].as_array()?)
+}
+
 /// 第三方供应商上命中官方的 GPT 行：保留官方的提示词、工具和档位，窗口接受显式覆盖，
 /// 未配置时保持官方默认。其余只改掉属于官方账号或官方后端的字段。
 fn codex_official_model_entry(
@@ -2504,7 +2525,23 @@ fn codex_catalog_from_specs_for_row(
         .iter()
         .enumerate()
         .map(|(index, spec)| {
-            let mut entry = match find_codex_official_model(&spec.model, &official) {
+            let found = find_codex_official_model(&spec.model, &official);
+            let known = matches!(
+                profile,
+                CodexCatalogToolProfile::NativeResponses | CodexCatalogToolProfile::ProxyChat
+            )
+            .then(|| newer_codex_model_window(&spec.model))
+            .flatten()
+            .filter(|known| {
+                // An old CLI may match only a broad prefix such as `gpt-6`.
+                // Keep its tools, but prefer verified metadata for the newer,
+                // more specific model. The selected CLI wins an equally exact match.
+                found.is_none_or(|found| {
+                    found["slug"].as_str().unwrap_or_default().len()
+                        < known["slug"].as_str().unwrap_or_default().len()
+                })
+            });
+            let mut entry = match found {
                 Some(found) => codex_official_model_entry(
                     found,
                     &spec.model,
@@ -2522,6 +2559,18 @@ fn codex_catalog_from_specs_for_row(
                     default_context_window,
                 ),
             };
+            if configured_context_window.is_none() && spec.context_window.is_none() {
+                if let Some(known) = known {
+                    for key in [
+                        "context_window",
+                        "max_context_window",
+                        "effective_context_window_percent",
+                        "auto_compact_token_limit",
+                    ] {
+                        entry[key] = known[key].clone();
+                    }
+                }
+            }
             // A changed window needs a matching compaction threshold in single-provider
             // catalogs too. Otherwise an official/template threshold can stay at 244800
             // even after the user requests 1M. Keep untouched official defaults intact.
@@ -5439,6 +5488,49 @@ wire_api = "responses"
         assert!(glm.get("model_messages").is_none());
         assert!(glm.get("apply_patch_tool_type").is_none());
         assert_eq!(glm["shell_type"], "shell_command");
+    }
+
+    #[test]
+    fn older_desktop_catalog_uses_verified_windows_for_new_models() {
+        for rows in [Vec::new(), official_gpt_rows()] {
+            let models = with_official_models(rows, || {
+                catalog_for(
+                    json!([
+                        {"model":"gpt-6.2-sol"},
+                        {"model":"gpt-6.2-astra"},
+                        {"model":"gpt-6.2-sol-custom","contextWindow":200000},
+                        {"model":"unknown-relay-model"}
+                    ]),
+                    "",
+                    CodexCatalogToolProfile::NativeResponses,
+                )
+            });
+            assert_eq!(models[0]["context_window"], 500_000);
+            assert_eq!(models[0]["max_context_window"], 872_000);
+            assert_eq!(models[0]["auto_compact_token_limit"], Value::Null);
+            assert_eq!(models[1]["context_window"], 272_000);
+            assert_eq!(models[2]["context_window"], 200_000);
+            assert_eq!(models[3]["context_window"], 128_000);
+        }
+        let current = with_official_models(
+            vec![official_gpt_row("gpt-6.2-sol", "Selected CLI prompt")],
+            || {
+                catalog_for(
+                    json!([{"model":"gpt-6.2-sol"}]),
+                    "",
+                    CodexCatalogToolProfile::NativeResponses,
+                )
+            },
+        );
+        assert_eq!(current[0]["context_window"], 272_000);
+        let overridden = with_official_models(official_gpt_rows(), || {
+            catalog_for(
+                json!([{"model":"gpt-6.2-sol"}]),
+                "model_context_window = 300000\n",
+                CodexCatalogToolProfile::NativeResponses,
+            )
+        });
+        assert_eq!(overridden[0]["context_window"], 300_000);
     }
 
     #[test]

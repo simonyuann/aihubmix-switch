@@ -162,6 +162,23 @@ describe("Codex Desktop controls", () => {
     }
   });
 
+  it("reports the window actually written after selecting an installation", async () => {
+    const ua = vi.spyOn(navigator, "userAgent", "get").mockReturnValue("Windows NT 10.0");
+    setCodexDesktopPreferences({ executablePath: "D:/Codex/app/ChatGPT.exe" });
+    backend.invoke.mockImplementation((command: string) => {
+      if (command === "codex_desktop_status") return Promise.resolve({ installed: true, running: false, platform: "windows" });
+      if (command === "select_codex_desktop_installation") return Promise.resolve({ model: "gpt-6.2-sol", contextWindow: 500000 });
+      throw new Error("Unexpected command");
+    });
+    try {
+      render(<CodexDesktopSettings />);
+      fireEvent.click(await screen.findByRole("button", { name: "恢复自动查找" }));
+      expect(await screen.findByText(/当前 gpt-6.2-sol 的窗口为 500K/)).toBeInTheDocument();
+    } finally {
+      ua.mockRestore();
+    }
+  });
+
   it("shows the Linux graphical session requirement on launch", async () => {
     const message = "请在 Linux 图形桌面中启动 Codex。";
     backend.invoke.mockImplementation((command: string) => command === "codex_desktop_status"
