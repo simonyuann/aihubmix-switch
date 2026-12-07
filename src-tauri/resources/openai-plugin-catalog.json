@@ -1270,16 +1270,16 @@
         "installation": "AVAILABLE",
         "authentication": "ON_INSTALL"
       },
-      "displayName": "AWS Core",
-      "version": "1.4.0",
-      "description": "AWS 的基础设施、核心服务和部署技能。连接 AWS 服务需要 uvx 和 AWS 凭据。",
-      "requiresAuth": true,
       "gitSource": {
         "source": "git-subdir",
         "url": "https://github.com/aws/agent-toolkit-for-aws.git",
         "path": "plugins/aws-core",
         "sha": "b4b2d109de8a9a6d13453de3afe0eebb8e9736ae"
-      }
+      },
+      "displayName": "AWS Core",
+      "version": "1.4.0",
+      "description": "AWS 的基础设施、核心服务和部署技能。连接 AWS 服务需要 uvx 和 AWS 凭据。",
+      "requiresAuth": true
     }
   ]
 }
