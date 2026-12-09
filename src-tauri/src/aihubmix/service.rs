@@ -63,13 +63,21 @@ pub(super) fn confirmed_auth_rejection(status: u16, value: &Value) -> bool {
 }
 pub fn unwrap_response(status: u16, value: Value) -> Result<Value> {
     if !(200..300).contains(&status) || value.get("code").is_some_and(|v| v.as_i64() != Some(0)) {
-        return Err(match status {
-            401 => "所选 API 凭据无效，请检查或重新选择 API Key",
-            403 if value.get("code").and_then(Value::as_str) == Some("INSUFFICIENT_BALANCE") => {
+        return Err(match (status, value["reason"].as_str()) {
+            (400, Some("INVALID_VERIFY_CODE")) => {
+                "邮箱验证码错误或已过期，请核对或重新获取验证码。"
+            }
+            (400, Some("EMAIL_VERIFY_REQUIRED")) => "请输入邮箱验证码。",
+            (429, Some("VERIFY_CODE_MAX_ATTEMPTS")) => "验证码错误次数过多，请重新获取验证码。",
+            (429, Some("VERIFY_CODE_TOO_FREQUENT")) => "验证码请求过于频繁，请稍后再获取。",
+            (401, _) => "所选 API 凭据无效，请检查或重新选择 API Key",
+            (403, _)
+                if value.get("code").and_then(Value::as_str) == Some("INSUFFICIENT_BALANCE") =>
+            {
                 "账户余额不足，请先充值后再试"
             }
-            403 => "当前账号没有权限",
-            429 => "请求过于频繁，请稍后重试",
+            (403, _) => "当前账号没有权限",
+            (429, _) => "请求过于频繁，请稍后重试",
             _ => "服务请求失败，请检查输入或稍后重试",
         }
         .into());
@@ -562,6 +570,9 @@ impl Backend {
             .send()
             .await
             .map_err(|error| network_stage(&error))?;
+        if path == "/v1/models" && response.status().is_success() {
+            crate::proxy::responses_upload::observe(response.url().as_str(), response.headers());
+        }
         let status = response.status().as_u16();
         let bytes = response
             .bytes()
@@ -1477,6 +1488,31 @@ mod tests {
             std::fs::read(source.path().join("vault-v2.bin")).unwrap(),
             b"bad"
         );
+    }
+    #[test]
+    fn verification_errors_show_the_action_for_each_server_reason() {
+        for (status, reason, expected) in [
+            (
+                400,
+                "INVALID_VERIFY_CODE",
+                "邮箱验证码错误或已过期，请核对或重新获取验证码。",
+            ),
+            (400, "EMAIL_VERIFY_REQUIRED", "请输入邮箱验证码。"),
+            (
+                429,
+                "VERIFY_CODE_MAX_ATTEMPTS",
+                "验证码错误次数过多，请重新获取验证码。",
+            ),
+            (
+                429,
+                "VERIFY_CODE_TOO_FREQUENT",
+                "验证码请求过于频繁，请稍后再获取。",
+            ),
+            (429, "RATE_LIMITED", "请求过于频繁，请稍后重试"),
+        ] {
+            let response = json!({"code":status,"reason":reason,"message":"internal detail"});
+            assert_eq!(unwrap_response(status, response).unwrap_err(), expected);
+        }
     }
     #[test]
     fn server_errors_never_reveal_upstream_credentials() {

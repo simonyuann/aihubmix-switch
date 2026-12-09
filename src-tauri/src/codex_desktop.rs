@@ -1267,7 +1267,10 @@ pub async fn launch_codex_desktop(
         return Err("不支持的语言设置".into());
     }
     #[cfg(target_os = "windows")]
-    refresh_desktop_model_catalog(&state, executable_path.clone()).await?;
+    {
+        refresh_desktop_model_catalog(&state, executable_path.clone()).await?;
+        crate::mode::controller::attach_codex_upload_route(&state).await?;
+    }
     #[cfg(target_os = "macos")]
     let result = launch_macos(state.db.clone(), &language, plugins).await?;
     #[cfg(any(target_os = "windows", target_os = "linux"))]

@@ -4,7 +4,8 @@
     "packageVersion": "26.1201.5006.0",
     "cliVersion": "0.174.0-alpha.17",
     "command": "codex debug models --bundled",
-    "verifiedAt": "2026-12-07"
+    "verifiedAt": "2026-12-07",
+    "additionalRowsSource": "ChatGPT Desktop bundled codex-cli 0.174.0-alpha.17, 2026-12-09"
   },
   "models": [
     {
@@ -16,6 +17,41 @@
     },
     {
       "slug": "gpt-6.2-astra",
+      "context_window": 272000,
+      "max_context_window": 872000,
+      "effective_context_window_percent": 95,
+      "auto_compact_token_limit": null
+    },
+    {
+      "slug": "gpt-6.1-terra",
+      "context_window": 500000,
+      "max_context_window": 872000,
+      "effective_context_window_percent": 95,
+      "auto_compact_token_limit": null
+    },
+    {
+      "slug": "gpt-6.1-sol",
+      "context_window": 500000,
+      "max_context_window": 872000,
+      "effective_context_window_percent": 95,
+      "auto_compact_token_limit": null
+    },
+    {
+      "slug": "gpt-6-astra",
+      "context_window": 272000,
+      "max_context_window": 872000,
+      "effective_context_window_percent": 95,
+      "auto_compact_token_limit": null
+    },
+    {
+      "slug": "gpt-6-sol",
+      "context_window": 272000,
+      "max_context_window": 872000,
+      "effective_context_window_percent": 95,
+      "auto_compact_token_limit": null
+    },
+    {
+      "slug": "gpt-6-luna",
       "context_window": 272000,
       "max_context_window": 872000,
       "effective_context_window_percent": 95,

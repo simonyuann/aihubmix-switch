@@ -47,6 +47,68 @@ use tokio::sync::RwLock;
 
 const PROXY_AUTH_PLACEHOLDER: &str = "PROXY_MANAGED";
 
+const PLATFORM_CODEX_COMPRESSION_MIN_BYTES: usize = 2 * 1024 * 1024;
+// Sub2API caps decoded bodies at 64 MiB and the Zstandard window at 8 MiB.
+const PLATFORM_CODEX_COMPRESSION_MAX_BYTES: usize = 64 * 1024 * 1024;
+const PLATFORM_CODEX_COMPRESSION_WINDOW_LOG: u32 = 23;
+
+fn can_compress_platform_codex_request(
+    app_type: &AppType,
+    method: &http::Method,
+    url: &str,
+    headers: &http::HeaderMap,
+    body_len: usize,
+) -> bool {
+    matches!(app_type, AppType::Codex)
+        && method == http::Method::POST
+        && (PLATFORM_CODEX_COMPRESSION_MIN_BYTES..=PLATFORM_CODEX_COMPRESSION_MAX_BYTES)
+            .contains(&body_len)
+        && get_content_encoding(headers).is_none()
+        && crate::product_policy::own_url(url)
+        && url::Url::parse(url)
+            .is_ok_and(|url| matches!(url.path(), "/v1/responses" | "/v1/responses/compact"))
+}
+
+async fn compress_platform_codex_request(
+    app_type: &AppType,
+    method: &http::Method,
+    url: &str,
+    headers: &mut http::HeaderMap,
+    body: Vec<u8>,
+) -> Vec<u8> {
+    if !can_compress_platform_codex_request(app_type, method, url, headers, body.len()) {
+        return body;
+    }
+
+    let body = Arc::new(body);
+    let input = Arc::clone(&body);
+    let compressed = tokio::task::spawn_blocking(move || {
+        let mut encoder = zstd::bulk::Compressor::new(3)?;
+        encoder.set_parameter(zstd::zstd_safe::CParameter::WindowLog(
+            PLATFORM_CODEX_COMPRESSION_WINDOW_LOG,
+        ))?;
+        encoder.compress(input.as_slice())
+    })
+    .await;
+    if let Ok(Ok(compressed)) = compressed {
+        if compressed.len() < body.len() {
+            headers.remove(http::header::CONTENT_LENGTH);
+            headers.remove(http::header::TRANSFER_ENCODING);
+            headers.insert(
+                http::header::CONTENT_ENCODING,
+                http::HeaderValue::from_static("zstd"),
+            );
+            log::debug!(
+                "[Codex] 上行请求压缩: original_bytes={}, sent_bytes={}",
+                body.len(),
+                compressed.len()
+            );
+            return compressed;
+        }
+    }
+    Arc::unwrap_or_clone(body)
+}
+
 /// Whether the upstream belongs to the OpenCode gateway (`opencode.ai`).
 ///
 /// That gateway (<https://opencode.ai/docs/go/>) expects clients to identify
@@ -2739,6 +2801,53 @@ impl RequestForwarder {
             short_value_hash(Some(&filtered_body))
         );
 
+        let mut body_bytes = body_bytes;
+        let mut staged = false;
+        if matches!(app_type, AppType::Codex)
+            && method == http::Method::POST
+            && super::responses_upload::eligible(&url, body_bytes.len())
+            && get_content_encoding(&ordered_headers).is_none()
+        {
+            if let (Some(auth), Ok(target), Some(client)) = (
+                ordered_headers.get(http::header::AUTHORIZATION),
+                url::Url::parse(&url),
+                super::responses_upload::client_for(&url),
+            ) {
+                let shared = Arc::new(body_bytes);
+                let ticket = tokio::time::timeout(
+                    std::time::Duration::from_secs(240),
+                    super::responses_upload::stage(&client, &target, auth, shared.clone()),
+                )
+                .await
+                .ok()
+                .flatten();
+                body_bytes = if let Some(ticket) = ticket {
+                    ordered_headers.remove(http::header::CONTENT_LENGTH);
+                    ordered_headers.remove(http::header::TRANSFER_ENCODING);
+                    ordered_headers.insert(
+                        http::header::CONTENT_TYPE,
+                        http::HeaderValue::from_static(super::responses_upload::TICKET_TYPE),
+                    );
+                    staged = true;
+                    ticket.into_bytes()
+                } else {
+                    Arc::unwrap_or_clone(shared)
+                };
+            }
+        }
+        let body_bytes = if staged {
+            body_bytes
+        } else {
+            compress_platform_codex_request(
+                app_type,
+                method,
+                &url,
+                &mut ordered_headers,
+                body_bytes,
+            )
+            .await
+        };
+
         // 确定超时
         let timeout = if self.non_streaming_timeout.is_zero() {
             std::time::Duration::from_secs(600) // 默认 600 秒
@@ -2812,6 +2921,12 @@ impl RequestForwarder {
                     map_reqwest_send_error(e)
                 }
             })?;
+            if matches!(app_type, AppType::Codex)
+                && reqwest_resp.status().is_success()
+                && reqwest_resp.url().as_str() == url
+            {
+                super::responses_upload::observe(&url, reqwest_resp.headers());
+            }
             ProxyResponse::Reqwest(reqwest_resp)
         } else {
             // HTTP 代理或直连：走 hyper raw write（保持 header 大小写）
@@ -4665,6 +4780,121 @@ mod tests {
     use serde_json::json;
     use std::collections::HashMap;
     use std::time::Duration;
+
+    #[test]
+    fn platform_codex_compression_is_scoped_to_large_responses_posts() {
+        let headers = HeaderMap::new();
+        let post = http::Method::POST;
+        let url = "https://csmy.fun/v1/responses";
+        let eligible = |app, method, url, len| {
+            can_compress_platform_codex_request(app, method, url, &headers, len)
+        };
+
+        for url in [url, "https://csmy.fun:23457/v1/responses/compact"] {
+            assert!(eligible(
+                &AppType::Codex,
+                &post,
+                url,
+                PLATFORM_CODEX_COMPRESSION_MIN_BYTES
+            ));
+            assert!(eligible(
+                &AppType::Codex,
+                &post,
+                url,
+                PLATFORM_CODEX_COMPRESSION_MAX_BYTES
+            ));
+        }
+        for len in [
+            PLATFORM_CODEX_COMPRESSION_MIN_BYTES - 1,
+            PLATFORM_CODEX_COMPRESSION_MAX_BYTES + 1,
+        ] {
+            assert!(!eligible(&AppType::Codex, &post, url, len));
+        }
+        for url in [
+            "http://csmy.fun/v1/responses",
+            "https://csmy.fun.example/v1/responses",
+            "https://csmy.fun/v1/chat/completions",
+            "https://api.openai.com/v1/responses",
+        ] {
+            assert!(!eligible(
+                &AppType::Codex,
+                &post,
+                url,
+                PLATFORM_CODEX_COMPRESSION_MIN_BYTES
+            ));
+        }
+        assert!(!eligible(
+            &AppType::Claude,
+            &post,
+            url,
+            PLATFORM_CODEX_COMPRESSION_MIN_BYTES
+        ));
+        assert!(!eligible(
+            &AppType::Codex,
+            &http::Method::GET,
+            url,
+            PLATFORM_CODEX_COMPRESSION_MIN_BYTES
+        ));
+    }
+
+    #[tokio::test]
+    async fn platform_codex_compression_preserves_twenty_mib_json_and_updates_headers() {
+        use std::io::Read;
+
+        let body = serde_json::to_vec(&json!({
+            "model": "gpt-6.2-sol",
+            "input": [{"role": "user", "content": "a".repeat(20 * 1024 * 1024)}]
+        }))
+        .unwrap();
+        let mut headers = HeaderMap::new();
+        headers.insert(http::header::CONTENT_LENGTH, body.len().into());
+        headers.insert(
+            http::header::TRANSFER_ENCODING,
+            HeaderValue::from_static("chunked"),
+        );
+
+        let compressed = compress_platform_codex_request(
+            &AppType::Codex,
+            &http::Method::POST,
+            "https://csmy.fun/v1/responses",
+            &mut headers,
+            body.clone(),
+        )
+        .await;
+
+        assert!(compressed.len() < body.len());
+        assert_eq!(headers[http::header::CONTENT_ENCODING], "zstd");
+        assert!(!headers.contains_key(http::header::CONTENT_LENGTH));
+        assert!(!headers.contains_key(http::header::TRANSFER_ENCODING));
+        let mut decoder = zstd::stream::read::Decoder::new(compressed.as_slice()).unwrap();
+        decoder.window_log_max(23).unwrap();
+        let mut decoded = Vec::new();
+        decoder.read_to_end(&mut decoded).unwrap();
+        assert_eq!(decoded, body);
+    }
+
+    #[tokio::test]
+    async fn platform_codex_compression_leaves_existing_encoding_alone() {
+        let body = vec![b'a'; PLATFORM_CODEX_COMPRESSION_MIN_BYTES];
+        let mut headers = HeaderMap::new();
+        headers.insert(
+            http::header::CONTENT_ENCODING,
+            HeaderValue::from_static("gzip"),
+        );
+
+        assert_eq!(
+            compress_platform_codex_request(
+                &AppType::Codex,
+                &http::Method::POST,
+                "https://csmy.fun/v1/responses",
+                &mut headers,
+                body.clone(),
+            )
+            .await,
+            body
+        );
+        assert_eq!(headers[http::header::CONTENT_ENCODING], "gzip");
+    }
 
     #[test]
     fn opencode_upstream_host_matching() {

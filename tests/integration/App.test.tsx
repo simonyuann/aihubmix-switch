@@ -361,12 +361,18 @@ describe("dedicated client account boundary", () => {
     fireEvent.change(screen.getByLabelText("确认密码"), {
       target: { value: "secret-pass" },
     });
+    mocks.dispatch.mockRejectedValueOnce("邮箱验证码错误或已过期，请核对或重新获取验证码。");
+    fireEvent.click(screen.getByRole("button", { name: "注册并登录" }));
+    expect(await screen.findByRole("alert")).toHaveTextContent("邮箱验证码错误或已过期");
+    fireEvent.change(screen.getByLabelText("邮箱验证码"), {
+      target: { value: "654321" },
+    });
     fireEvent.click(screen.getByRole("button", { name: "注册并登录" }));
     await screen.findByRole("navigation");
     expect(mocks.dispatch).toHaveBeenCalledWith("register", {
       email: "a@example.test",
       password: "secret-pass",
-      emailCode: "123456",
+      emailCode: "654321",
       invitationCode: "",
     });
   });

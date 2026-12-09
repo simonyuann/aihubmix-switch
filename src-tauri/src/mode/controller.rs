@@ -779,6 +779,40 @@ pub async fn enter(state: &AppState, app: &AppType, stack_mode: bool) -> Result<
     enter_with_route(state, app, stack_mode, None).await
 }
 
+/// Activate the selected platform card on a normal desktop launch, including
+/// an upgrade from a version that left the card in direct mode.
+#[cfg(target_os = "windows")]
+pub(crate) async fn attach_codex_upload_route(state: &AppState) -> Result<(), String> {
+    let app = &AppType::Codex;
+    let guard = lock_settled(state, app).await.map_err(err)?;
+    let mode = current::mode_state(app);
+    if mode.is_proxy() {
+        // A saved route or stack remains the user's choice. Reattach it if
+        // AIHub hasn't yet completed its startup reconciliation.
+        if mode.attached && state.proxy_service.is_running().await {
+            return Ok(());
+        }
+    } else {
+        let Some(card) =
+            direct_provider(state, app)?.filter(crate::aihubmix::native_imagegen::supported)
+        else {
+            return Ok(());
+        };
+        let result = enter_locked(state, app, op::ENTER, Some(false), Some(card)).await;
+        drop(guard);
+        if result.is_err() {
+            stop_server_if_unused(state).await;
+        }
+        return result;
+    }
+    let result = enter_locked(state, app, op::ENTER, None, None).await;
+    drop(guard);
+    if result.is_err() {
+        stop_server_if_unused(state).await;
+    }
+    result
+}
+
 /// 同 [`enter`]，`route` 是确认框里选的路由目标（Stack 模式下是默认那家）；`None` 沿用上次
 /// 的路由，没有就用直连那家。已经在代理模式时（路由 ↔ Stack）在同一把切换锁里按新模式和
 /// 新目标重写，不经过直连。

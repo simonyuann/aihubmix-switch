@@ -725,7 +725,10 @@ pub(super) async fn dispatch(
                 app,
                 AppType::Claude | AppType::Codex | AppType::ClaudeDesktop
             )
-            && (app == AppType::Codex && super::image_models::selected(&provider).is_some()
+            && (app == AppType::Codex
+                && (super::image_models::selected(&provider).is_some()
+                    || cfg!(target_os = "windows")
+                        && super::native_imagegen::supported(&provider))
                 || app == AppType::ClaudeDesktop
                 || app == AppType::Claude
                 || provider

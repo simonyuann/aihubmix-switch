@@ -5499,7 +5499,8 @@ wire_api = "responses"
                         {"model":"gpt-6.2-sol"},
                         {"model":"gpt-6.2-astra"},
                         {"model":"gpt-6.2-sol-custom","contextWindow":200000},
-                        {"model":"unknown-relay-model"}
+                        {"model":"unknown-relay-model"},
+                        {"model":"gpt-6.1-terra"}
                     ]),
                     "",
                     CodexCatalogToolProfile::NativeResponses,
@@ -5511,6 +5512,7 @@ wire_api = "responses"
             assert_eq!(models[1]["context_window"], 272_000);
             assert_eq!(models[2]["context_window"], 200_000);
             assert_eq!(models[3]["context_window"], 128_000);
+            assert_eq!(models[4]["context_window"], 500_000);
         }
         let current = with_official_models(
             vec![official_gpt_row("gpt-6.2-sol", "Selected CLI prompt")],

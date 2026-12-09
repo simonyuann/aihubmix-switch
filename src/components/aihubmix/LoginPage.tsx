@@ -199,7 +199,12 @@ export function LoginPage() {
       }
     } catch (e) {
       if (active.current) {
-        const message = friendlyError(e, "操作失败，请检查网络后重试。");
+        const message = friendlyError(
+          e,
+          mode === "register"
+            ? "注册失败，请稍后重试。"
+            : "操作失败，请检查网络后重试。",
+        );
         if (message === "请重新输入密码") setSavedEmail("");
         setError(message);
       }

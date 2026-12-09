@@ -699,10 +699,19 @@ pub(crate) fn plan(
                         }
                     }
                 }
+                // This card uses the platform API key in both modes. Reattaching its
+                // upload route must not restore a ChatGPT login the user chose to stash.
+                let auth = if crate::aihubmix::native_imagegen::marked(&proxy_table)
+                    && !crate::settings::preserve_codex_official_auth_on_switch()
+                {
+                    AuthGoal::ThirdParty
+                } else {
+                    AuthGoal::KeepNative
+                };
                 (
                     RouteWrite::Custom(proxy_table),
                     Some(RouteAuth::Bearer),
-                    AuthGoal::KeepNative,
+                    auth,
                 )
             }
         }
