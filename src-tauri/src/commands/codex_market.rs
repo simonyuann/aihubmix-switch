@@ -960,10 +960,8 @@ mod tests {
 
         let payload = desktop_payload(&root);
         assert_eq!(
-            payload["marketplacePath"],
+            Path::new(payload["marketplacePath"].as_str().unwrap()),
             root.join(".agents/plugins/marketplace.json")
-                .to_str()
-                .unwrap()
         );
         assert_eq!(
             payload["plugins"],
