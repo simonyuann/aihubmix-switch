@@ -591,11 +591,19 @@ $p = @(Get-CimInstance Win32_Process -Filter "Name='ChatGPT.exe' OR Name='Codex.
 })
 if ($p.Count -gt 0) { 'busy' } else { 'idle' }
 "#;
-    let result = powershell(script, &[("AIHUB_CODEX_EXE", exe.to_string())])?;
+    let result = powershell_with_timeout(
+        script,
+        &[("AIHUB_CODEX_EXE", exe.to_string())],
+        std::time::Duration::from_secs(15),
+    )?;
     if !result.status.success() {
         return Err("无法确认 Codex 是否正在运行".into());
     }
-    Ok(String::from_utf8_lossy(&result.stdout).trim() != "idle")
+    match String::from_utf8_lossy(&result.stdout).trim() {
+        "busy" => Ok(true),
+        "idle" => Ok(false),
+        _ => Err("无法确认 Codex 是否正在运行".into()),
+    }
 }
 
 #[cfg(target_os = "windows")]
@@ -626,7 +634,11 @@ foreach ($item in $processes) {
   }
 }
 "#;
-    let result = powershell(script, &[("AIHUB_CODEX_EXE", exe.to_string())])?;
+    let result = powershell_with_timeout(
+        script,
+        &[("AIHUB_CODEX_EXE", exe.to_string())],
+        std::time::Duration::from_secs(20),
+    )?;
     if result.status.success() {
         Ok(())
     } else {
@@ -884,8 +896,8 @@ pub(crate) async fn launch(
         )
     })
     .await
-    .map_err(|_| "无法检查 Codex Desktop".to_string())?;
-    if !matches!(stopped, Ok(true)) {
+    .map_err(|_| "无法检查 Codex Desktop".to_string())??;
+    if !stopped {
         return Ok(outcome(
             "already_running",
             "not_requested",

@@ -660,7 +660,36 @@ pub(super) async fn dispatch(
         let (status, value) = backend
             .raw(Method::GET, "/v1/models", None, Some(&key))
             .await?;
-        let models = service::parse_models(&service::unwrap_response(status, value)?);
+        let mut models = service::parse_models(&service::unwrap_response(status, value)?);
+        if app == AppType::Codex && super::draft::protocol(&kind) != "openai" {
+            if let Ok((200, manifest)) = backend
+                .raw(Method::GET, service::CODEX_MODELS_PATH, None, Some(&key))
+                .await
+            {
+                service::fill_group_windows(&mut models, &manifest);
+            }
+            // An unavailable manifest must not erase the same card's known windows.
+            if let Some(previous) = existing.as_ref().filter(|p| {
+                crate::codex_config::extract_codex_auth_api_key(&p.settings_config["auth"])
+                    .as_deref()
+                    == Some(key.as_str())
+            }) {
+                let previous_rows = previous.settings_config["modelCatalog"]["models"].as_array();
+                let windows: std::collections::HashMap<_, _> = previous_rows
+                    .into_iter()
+                    .flatten()
+                    .filter_map(|row| {
+                        Some((row["model"].as_str()?, row["contextWindow"].as_u64()?))
+                    })
+                    .collect();
+                for model in &mut models {
+                    if model.context_window.is_none() {
+                        model.context_window =
+                            windows.get(model.id.as_str()).copied().filter(|n| *n > 0);
+                    }
+                }
+            }
+        }
         if models.is_empty() {
             return Err("此 API 没有可用模型，请检查 Key 与模型服务".into());
         }

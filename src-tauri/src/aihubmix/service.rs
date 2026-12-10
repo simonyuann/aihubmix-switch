@@ -159,6 +159,29 @@ pub fn parse_models(value: &Value) -> Vec<Model> {
     models.into_values().collect()
 }
 
+// Keep the group model list authoritative for IDs, including image models.
+// The Codex manifest supplies the window for this key's mapped upstream.
+pub(super) const CODEX_MODELS_PATH: &str = "/v1/models?client_version=0.147.0";
+
+pub(super) fn fill_group_windows(models: &mut [Model], manifest: &Value) {
+    let windows: BTreeMap<_, _> = manifest["models"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter_map(|row| {
+            Some((
+                row["slug"].as_str()?,
+                row["context_window"].as_u64().filter(|n| *n > 0)?,
+            ))
+        })
+        .collect();
+    for model in models {
+        if model.context_window.is_none() {
+            model.context_window = windows.get(model.id.as_str()).copied();
+        }
+    }
+}
+
 fn key_info(value: &Value) -> KeyInfo {
     KeyInfo {
         id: value["id"].as_i64().unwrap_or_default(),
@@ -1286,6 +1309,39 @@ fn discard_cross_origin_session(store: &mut Store) -> Result<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn group_windows_use_exact_ids_and_keep_the_complete_model_list() {
+        let mut rows = parse_models(
+            &json!({"data":[{"id":"deepseek-flash"},{"id":"glm-5.4"},{"id":"gpt-image-2"},{"id":"custom","context_window":65536}]}),
+        );
+        fill_group_windows(
+            &mut rows,
+            &json!({"models":[
+                {"slug":"deepseek-flash","context_window":1048576},
+                {"slug":"glm-5.4","context_window":1000000},
+                {"slug":"custom","context_window":128000},
+                {"slug":"unlisted","context_window":1000000}
+            ]}),
+        );
+        let provider =
+            super::super::draft::catalog("codex", "deepseek", "fixture", &rows, "fixture").unwrap();
+        let menu = provider.settings_config["modelCatalog"]["models"]
+            .as_array()
+            .unwrap();
+        assert_eq!(rows.len(), 4);
+        assert_eq!(menu.len(), 3);
+        for (id, expected) in [
+            ("deepseek-flash", 1048576),
+            ("glm-5.4", 1000000),
+            ("custom", 65536),
+        ] {
+            assert_eq!(
+                menu.iter().find(|row| row["model"] == id).unwrap()["contextWindow"],
+                expected
+            );
+        }
+    }
 
     #[test]
     fn last_key_page_never_silently_truncates_an_account() {

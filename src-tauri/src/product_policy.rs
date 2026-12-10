@@ -51,6 +51,9 @@ pub fn set_account(id: i64) {
 pub fn authenticated() -> bool {
     LOCAL_SESSION.load(Ordering::SeqCst)
 }
+pub(crate) fn signed_in_as(user: i64) -> bool {
+    user > 0 && authenticated() && ACCOUNT_ID.load(Ordering::SeqCst) == user
+}
 pub fn require_session() -> Result<(), String> {
     if !active() || authenticated() {
         Ok(())

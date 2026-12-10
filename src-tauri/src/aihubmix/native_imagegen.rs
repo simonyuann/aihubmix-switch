@@ -687,9 +687,8 @@ impl LivePatch for LogoutPatch {
     }
 }
 
-pub(crate) fn cleanup_current_on_logout(state: &AppState, user: i64) -> Result<(), AppError> {
+fn cleanup_current_on_logout(state: &AppState, user: i64) -> Result<(), AppError> {
     let app = AppType::Codex;
-    let _guard = crate::mode::controller::lock_settled_blocking(state, &app)?;
     if crate::mode::current::is_proxy(&app) {
         return Ok(());
     }
@@ -779,7 +778,33 @@ pub(crate) fn cleanup_current_on_logout(state: &AppState, user: i64) -> Result<(
 /// Do not let a subsequent account inherit a known old platform token when a
 /// custom profile, edited file, or legacy auth prevented automatic detachment.
 pub(crate) fn cleanup_and_verify_account(state: &AppState, user: i64) -> Result<(), AppError> {
+    let app = AppType::Codex;
+    let _guard = crate::mode::controller::lock_settled_blocking(state, &app)?;
     cleanup_current_on_logout(state, user)?;
+    verify_detached_credentials(state, user)?;
+    if let Some(provider) = crate::mode::current::direct_provider(&state.db, &app)? {
+        if !crate::mode::current::is_proxy(&app)
+            && crate::product_policy::own_provider_for_account(&app, &provider, user)
+        {
+            clear_detached_pointer(state)?;
+        }
+    }
+    Ok(())
+}
+
+fn clear_detached_pointer(state: &AppState) -> Result<(), AppError> {
+    crate::mode::operation::AppWrite::begin(&state.db, "codex")?.run(
+        "codex-clear-detached-account",
+        &[],
+        crate::mode::state::PendingTarget {
+            clear_pointer: true,
+            ..Default::default()
+        },
+    )?;
+    Ok(())
+}
+
+fn verify_detached_credentials(state: &AppState, user: i64) -> Result<(), AppError> {
     let providers = state.db.get_all_providers("codex")?;
     let keys: Vec<String> = providers
         .values()
@@ -938,6 +963,16 @@ pub(crate) fn migrate_current(state: &AppState, user: i64) -> Result<(), AppErro
     let Some(provider) = crate::mode::current::provider_in_use(&state.db, &app)? else {
         return Ok(());
     };
+    // Older versions removed the credentials but left the previous direct
+    // selection. Clear only its pointer after verifying the files again.
+    if !crate::mode::current::is_proxy(&app) && crate::product_policy::signed_in_as(user) {
+        if let Some(owner) = account_id(&provider.id).filter(|id| *id != user) {
+            if crate::product_policy::own_provider_for_account(&app, &provider, owner) {
+                verify_detached_credentials(state, owner)?;
+                return clear_detached_pointer(state);
+            }
+        }
+    }
     if !crate::product_policy::own_provider_for_account(&app, &provider, user)
         || !supported(&provider)
     {

@@ -763,8 +763,8 @@ async fn desktop_page_has_locale(
     Ok(script_status(&cdp.evaluate(verify, true).await?))
 }
 
-#[cfg(any(target_os = "linux", test))]
-async fn retry_linux_locale_probe<F, Fut>(budget: Duration, mut probe: F) -> bool
+#[cfg(any(target_os = "linux", target_os = "windows", test))]
+async fn retry_desktop_locale_probe<F, Fut>(budget: Duration, mut probe: F) -> bool
 where
     F: FnMut() -> Fut,
     Fut: std::future::Future<Output = bool>,
@@ -790,16 +790,16 @@ async fn verify_desktop_locale(
         "__LOCALE_JSON__",
         &serde_json::Value::String(language.into()).to_string(),
     );
-    #[cfg(target_os = "linux")]
+    #[cfg(any(target_os = "linux", target_os = "windows"))]
     {
         let probe = || async {
             desktop_page_has_locale(client, port, pid, language, &verify)
                 .await
                 .unwrap_or(false)
         };
-        retry_linux_locale_probe(Duration::from_secs(40), probe).await
+        retry_desktop_locale_probe(Duration::from_secs(40), probe).await
     }
-    #[cfg(not(target_os = "linux"))]
+    #[cfg(not(any(target_os = "linux", target_os = "windows")))]
     {
         desktop_page_has_locale(client, port, pid, language, &verify)
             .await
@@ -1299,19 +1299,19 @@ pub async fn launch_codex_desktop(
 mod tests {
     use super::*;
     #[tokio::test(start_paused = true)]
-    async fn linux_locale_rechecks_a_reloaded_page_and_bounds_unconfirmed_results() {
+    async fn desktop_locale_rechecks_a_reloaded_page_and_bounds_unconfirmed_results() {
         use std::cell::Cell;
         let attempts = Cell::new(0);
-        let applied = retry_linux_locale_probe(Duration::from_secs(2), || async {
+        let applied = retry_desktop_locale_probe(Duration::from_secs(2), || async {
             attempts.set(attempts.get() + 1);
             attempts.get() == 3
         })
         .await;
         assert!(applied);
         assert_eq!(attempts.get(), 3);
-        assert!(!retry_linux_locale_probe(Duration::from_secs(1), || async { false }).await);
+        assert!(!retry_desktop_locale_probe(Duration::from_secs(1), || async { false }).await);
         assert!(
-            !retry_linux_locale_probe(Duration::from_secs(1), std::future::pending::<bool>).await
+            !retry_desktop_locale_probe(Duration::from_secs(1), std::future::pending::<bool>).await
         );
     }
 

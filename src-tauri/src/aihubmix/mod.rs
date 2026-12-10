@@ -663,6 +663,38 @@ mod wallet_tests {
         assert!(!std::fs::read_to_string(&live)
             .unwrap()
             .contains("fixture-key"));
+        assert!(
+            crate::mode::current::direct_provider(&state.db, &crate::AppType::Codex)
+                .unwrap()
+                .is_none()
+        );
+        // Upgrade a device whose previous client cleared credentials but kept its selection.
+        state.db.set_current_provider("codex", &card.id).unwrap();
+        crate::product_policy::set_account(818);
+        crate::product_policy::set_session(1);
+        let detached = std::fs::read_to_string(&live).unwrap();
+        std::fs::write(&live, config).unwrap();
+        assert!(native_imagegen::migrate_current(&state, 818).is_err());
+        assert!(
+            crate::mode::current::direct_provider(&state.db, &crate::AppType::Codex)
+                .unwrap()
+                .is_some()
+        );
+        std::fs::write(&live, &detached).unwrap();
+        native_imagegen::migrate_current(&state, 818).unwrap();
+        assert!(
+            crate::mode::current::direct_provider(&state.db, &crate::AppType::Codex)
+                .unwrap()
+                .is_none()
+        );
+        assert_eq!(std::fs::read_to_string(&live).unwrap(), detached);
+        assert!(state
+            .db
+            .get_provider_by_id(&card.id, "codex")
+            .unwrap()
+            .is_some());
+        crate::product_policy::set_session(0);
+        crate::product_policy::set_account(1);
         assert_eq!(std::fs::read_to_string(&env).unwrap(), retained);
         assert!(
             crate::mode::current::direct_provider(&state.db, &crate::AppType::Gemini)
