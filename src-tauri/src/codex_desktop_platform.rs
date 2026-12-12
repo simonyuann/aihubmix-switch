@@ -821,7 +821,7 @@ pub(crate) fn open_computer_use(executable_path: Option<&str>) -> Result<(), Str
 
 #[cfg(target_os = "windows")]
 pub(crate) async fn launch(
-    db: std::sync::Arc<crate::database::Database>,
+    state: &crate::store::AppState,
     language: &str,
     plugins: bool,
     executable_path: Option<&str>,
@@ -857,13 +857,25 @@ pub(crate) async fn launch(
     } else {
         None
     };
-    crate::codex_desktop::launcher::Installation {
+    let installation = crate::codex_desktop::launcher::Installation {
         path: install.exe.into(),
         profile,
         plugin_path: plugin_path.map(Into::into),
         app_id: install.app_id,
         scoped_alias: install.scoped_alias,
+    };
+    if let Some(result) = installation.check(restart).await? {
+        return Ok(result);
     }
-    .launch(db, language, plugins, restart)
-    .await
+    let cli = installation
+        .path
+        .with_file_name("resources")
+        .join("codex.exe");
+    crate::codex_desktop::prepare_launch_catalog(state, cli).await?;
+    crate::mode::controller::attach_codex_upload_route(state)
+        .await
+        .map_err(|_| "无法准备 Codex 上传代理，请检查代理设置后重试。")?;
+    installation
+        .launch(state.db.clone(), language, plugins, restart)
+        .await
 }

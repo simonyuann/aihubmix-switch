@@ -20,7 +20,7 @@ namespace CodexZhLauncher
 
         private static object Run(string[] args)
         {
-            if (args.Length < 2 || (args[0] != "--launch" && args[0] != "--restart") ||
+            if (args.Length < 2 || (args[0] != "--launch" && args[0] != "--restart" && args[0] != "--check") ||
                 !File.Exists(args[1])) return new { status = "invalid" };
             var install = new CodexInstall {
                 ExecutablePath = Path.GetFullPath(args[1]),
@@ -31,6 +31,8 @@ namespace CodexZhLauncher
                 return new { status = "invalid" };
             var scan = CodexProcessManager.Scan(install);
             if (scan.UnverifiedCandidateIds.Count != 0) return new { status = "unverified" };
+            if (args[0] == "--check")
+                return new { status = scan.Verified.Count == 0 ? "ready" : "confirm" };
             if (scan.Verified.Count != 0)
             {
                 if (args[0] != "--restart") return new { status = "confirm" };
@@ -44,21 +46,29 @@ namespace CodexZhLauncher
 
             uint requested = AppActivation.Launch(install, String.Join(" ", args.Skip(2)));
             if (requested == 0) return new { status = "failed" };
+            return WaitForWindow(() => CodexProcessManager.Scan(install), Thread.Sleep);
+        }
+
+        internal static object WaitForWindow(Func<CodexProcessScan> scan, Action<int> wait)
+        {
             // Store activation may return a transient alias process. Only trust
             // the selected desktop's window owner, across two successive scans.
             CodexProcessInfo previous = null;
+            bool sawProcess = false;
             for (int attempt = 0; attempt < 100; attempt++)
             {
-                var current = CodexProcessManager.Scan(install);
-                if (attempt > 12 && current.TotalPotentialCount == 0) return new { status = "exited" };
+                var current = scan();
+                sawProcess |= current.Verified.Count > 0;
                 var window = current.Verified.FirstOrDefault(item => item.HasMainWindow);
                 if (window != null && previous != null && previous.Id == window.Id &&
                     previous.StartTimeUtcTicks == window.StartTimeUtcTicks)
                     return new { status = "started", pid = window.Id };
                 previous = window;
-                Thread.Sleep(window == null ? 150 : 350);
+                wait(window == null ? 150 : 350);
             }
-            return new { status = "no_window" };
+            if (!sawProcess) return new { status = "no_process" };
+            return new { status = scan().TotalPotentialCount == 0
+                ? "exited" : "no_window" };
         }
     }
 }

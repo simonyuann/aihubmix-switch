@@ -58,7 +58,12 @@ export function UpdateProvider({ children }: { children: React.ReactNode }) {
         ({ payload }) => setProgress(payload),
       );
       try {
-        return await settingsApi.installUpdateAndRestart();
+        const installed = await settingsApi.installUpdateAndRestart();
+        if (!installed) {
+          setHasUpdate(false);
+          setUpdateInfo(null);
+        }
+        return installed;
       } finally {
         stop();
       }

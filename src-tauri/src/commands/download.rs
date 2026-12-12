@@ -47,9 +47,25 @@ pub(super) async fn segmented(
             last = Instant::now();
         }
         if supports_ranges && should_split(start.elapsed(), count, size) {
+            let validator = response
+                .headers()
+                .get(header::ETAG)
+                .filter(|v| {
+                    let bytes = v.as_bytes();
+                    bytes.len() >= 2 && bytes.starts_with(b"\"") && bytes.ends_with(b"\"")
+                })
+                .cloned();
             drop(response);
             log::debug!("Switching to four ranges after {count} of {size} bytes");
-            return ranges(&client, url, size as usize, data, progress).await;
+            return ranges(
+                &client,
+                url,
+                size as usize,
+                data,
+                validator.as_ref(),
+                progress,
+            )
+            .await;
         }
     }
     (data.len() == size as usize).then_some(data)
@@ -67,6 +83,7 @@ async fn ranges(
     url: &str,
     size: usize,
     mut data: Vec<u8>,
+    validator: Option<&header::HeaderValue>,
     progress: impl Fn(u64, u64) + Sync,
 ) -> Option<Vec<u8>> {
     let prefix = data.len();
@@ -86,35 +103,56 @@ async fn ranges(
         .chunks_mut(width)
         .enumerate()
         .map(|(i, part)| async move {
-            let start = prefix + i * width;
-            let end = start + part.len() - 1;
-            let mut response = client
-                .get(url)
-                .header(header::ACCEPT_ENCODING, "identity")
-                .header(header::RANGE, format!("bytes={start}-{end}"))
-                .send()
-                .await
-                .map_err(|_| ())?;
-            let expected = format!("bytes {start}-{end}/{size}");
-            if response.status() != StatusCode::PARTIAL_CONTENT
-                || response
-                    .headers()
-                    .get(header::CONTENT_RANGE)
-                    .is_none_or(|v| v != expected.as_str())
-                || response.content_length() != Some(part.len() as u64)
-            {
-                return Err(());
-            }
+            let base = prefix + i * width;
+            let end = base + part.len() - 1;
             let mut offset = 0;
-            while let Some(chunk) = response.chunk().await.map_err(|_| ())? {
-                let next = offset + chunk.len();
-                part.get_mut(offset..next)
-                    .ok_or(())?
-                    .copy_from_slice(&chunk);
-                offset = next;
-                report(chunk.len());
+            let attempts = if validator.is_some() { 3 } else { 1 };
+            for attempt in 0..attempts {
+                if attempt > 0 {
+                    tokio::time::sleep(Duration::from_millis(250 * attempt)).await;
+                }
+                let start = base + offset;
+                let mut request = client
+                    .get(url)
+                    .header(header::ACCEPT_ENCODING, "identity")
+                    .header(header::RANGE, format!("bytes={start}-{end}"));
+                if let Some(tag) = validator {
+                    request = request.header(header::IF_RANGE, tag);
+                }
+                let Ok(mut response) = request.send().await else {
+                    continue;
+                };
+                if response.status().is_server_error()
+                    || response.status() == StatusCode::REQUEST_TIMEOUT
+                {
+                    continue;
+                }
+                let expected = format!("bytes {start}-{end}/{size}");
+                if response.status() != StatusCode::PARTIAL_CONTENT
+                    || response
+                        .headers()
+                        .get(header::CONTENT_RANGE)
+                        .is_none_or(|v| v != expected.as_str())
+                    || response.content_length() != Some((part.len() - offset) as u64)
+                    || validator
+                        .zip(response.headers().get(header::ETAG))
+                        .is_some_and(|(a, b)| a != b)
+                {
+                    return Err(());
+                }
+                while let Ok(Some(chunk)) = response.chunk().await {
+                    let next = offset + chunk.len();
+                    part.get_mut(offset..next)
+                        .ok_or(())?
+                        .copy_from_slice(&chunk);
+                    offset = next;
+                    report(chunk.len());
+                }
+                if offset == part.len() {
+                    return Ok(());
+                }
             }
-            (offset == part.len()).then_some(()).ok_or(())
+            Err(())
         });
     try_join_all(parts).await.ok()?;
     Some(data)
@@ -170,6 +208,7 @@ mod tests {
             &format!("{base}/ok"),
             11,
             vec![b'!'],
+            None,
             |n, total| {
                 progress.lock().unwrap().push((n, total));
             },
@@ -183,11 +222,83 @@ mod tests {
                 &format!("{base}/{path}"),
                 10,
                 Vec::new(),
+                None,
                 |_, _| {}
             )
             .await
             .is_none());
         }
+        server.abort();
+    }
+
+    #[tokio::test]
+    async fn resumes_only_interrupted_bytes_and_rejects_changed_etag() {
+        use axum::{body::Body, response::Response};
+        use std::sync::Arc;
+        let requests = Arc::new(Mutex::new(Vec::new()));
+        let log = requests.clone();
+        let app = Router::new().route(
+            "/",
+            get(move |headers: HeaderMap| {
+                let log = log.clone();
+                async move {
+                    let range = headers[header::RANGE].to_str().unwrap();
+                    log.lock().unwrap().push(range.to_owned());
+                    let (content, body) = match range {
+                        "bytes=0-1" => ("bytes 0-1/8", Body::from("ab")),
+                        "bytes=2-3" => ("bytes 2-3/8", Body::from("cd")),
+                        "bytes=4-5" => ("bytes 4-5/8", Body::from("ef")),
+                        "bytes=6-7" => (
+                            "bytes 6-7/8",
+                            Body::from_stream(async_stream::stream! {
+                                yield Ok::<_, std::io::Error>("g");
+                                tokio::time::sleep(Duration::from_millis(50)).await;
+                                yield Err(std::io::Error::other("interrupted"));
+                            }),
+                        ),
+                        "bytes=7-7" => ("bytes 7-7/8", Body::from("h")),
+                        _ => panic!("unexpected range"),
+                    };
+                    assert!(headers.contains_key(header::IF_RANGE));
+                    Response::builder()
+                        .status(StatusCode::PARTIAL_CONTENT)
+                        .header(header::ETAG, "\"one\"")
+                        .header(header::CONTENT_RANGE, content)
+                        .header(
+                            header::CONTENT_LENGTH,
+                            if range == "bytes=7-7" { 1 } else { 2 },
+                        )
+                        .body(body)
+                        .unwrap()
+                }
+            }),
+        );
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let url = format!("http://{}", listener.local_addr().unwrap());
+        let server = tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
+        let client = Client::builder().no_proxy().build().unwrap();
+        let tag = header::HeaderValue::from_static("\"one\"");
+        let result = ranges(&client, &url, 8, vec![], Some(&tag), |n, size| {
+            assert!(n <= size)
+        })
+        .await;
+        assert_eq!(result.unwrap(), b"abcdefgh");
+        let mut seen = requests.lock().unwrap().clone();
+        seen.sort();
+        assert_eq!(
+            seen,
+            [
+                "bytes=0-1",
+                "bytes=2-3",
+                "bytes=4-5",
+                "bytes=6-7",
+                "bytes=7-7"
+            ]
+        );
+        let changed = header::HeaderValue::from_static("\"other\"");
+        assert!(ranges(&client, &url, 8, vec![], Some(&changed), |_, _| {})
+            .await
+            .is_none());
         server.abort();
     }
 

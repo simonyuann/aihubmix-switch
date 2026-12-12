@@ -233,11 +233,15 @@ pub async fn aihubmix_dispatch(
     }
     let mut gemini_detached = false;
     if command == "logout" {
-        if let Some(user) = guard
-            .as_ref()
-            .and_then(|b| b.store.settings.account.user_id)
-        {
-            gemini_detached = prepare_account_exit(app_state.inner(), user).await?;
+        let backend = guard.as_mut().ok_or("平台服务未初始化")?;
+        if let Some(user) = backend.store.settings.account.user_id {
+            // Preserve the owner for recovery on the next login, but never restore
+            // a partially detached session during background verification.
+            begin_logout(&mut backend.store)?;
+            crate::tray::set_wallet_balance(&app, None);
+            gemini_detached = prepare_account_exit(app_state.inner(), user)
+                .await
+                .map_err(|message| format!("LOGOUT_PENDING: {message}"))?;
         }
     }
     let mut result = guard
@@ -266,8 +270,37 @@ pub async fn aihubmix_dispatch(
         crate::tray::set_wallet_balance(&app, None);
         drop(guard);
         crate::mode::controller::stop_server_if_unused(app_state.inner()).await;
+        return result
+            .map_err(|_| "LOGOUT_PENDING: 本机退出未完成，请检查凭据存储后重新登录。".into());
     }
     result
+}
+
+fn begin_logout(store: &mut store::Store) -> Result<(), String> {
+    let previous = store.settings.account.logged_in;
+    store.settings.account.logged_in = false;
+    if let Err(error) = store.save() {
+        store.settings.account.logged_in = previous;
+        return Err(error);
+    }
+    Ok(())
+}
+
+#[test]
+fn interrupted_logout_keeps_recovery_owner_without_restoring_access() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut store = store::Store::for_test(dir.path().to_owned());
+    store.settings.account.user_id = Some(42);
+    store.settings.account.logged_in = true;
+    store.set_secrets(&[("refresh", "fixture")]).unwrap();
+    begin_logout(&mut store).unwrap();
+    let saved = store::Store::reopen_for_test(dir.path().to_owned());
+    assert_eq!(saved.settings.account.user_id, Some(42));
+    assert!(!saved.settings.account.logged_in);
+    store.settings.account.logged_in = true;
+    store.dir = dir.path().join("state-v2.json");
+    assert!(begin_logout(&mut store).is_err());
+    assert!(store.settings.account.logged_in);
 }
 
 async fn prepare_account_exit(state: &crate::store::AppState, user: i64) -> Result<bool, String> {

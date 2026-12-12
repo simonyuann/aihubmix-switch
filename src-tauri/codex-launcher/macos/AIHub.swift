@@ -18,7 +18,7 @@ enum AIHub {
     }
 
     static func run(_ args: [String]) async -> Result {
-        guard args.count >= 2, ["--launch", "--restart"].contains(args[0]),
+        guard args.count >= 2, ["--launch", "--restart", "--check"].contains(args[0]),
               let install = try? CodexDiscovery().buildInstall(
                   bundleURL: URL(fileURLWithPath: args[1]), kind: "AIHub"),
               install.bundleIdentifier == "com.openai.codex" else { return Result("invalid") }
@@ -29,6 +29,7 @@ enum AIHub {
         }) else { return Result("unverified") }
         let scan = service.scan(install: install)
         guard scan.unverifiedCandidatePIDs.isEmpty else { return Result("unverified") }
+        if args[0] == "--check" { return Result(scan.verified.isEmpty ? "ready" : "confirm") }
         if !scan.verified.isEmpty {
             guard args[0] == "--restart" else { return Result("confirm") }
             let report = await ShutdownCoordinator(processService: service).shutdown(install: install)

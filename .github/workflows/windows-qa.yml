@@ -10,6 +10,15 @@ jobs:
     runs-on: windows-latest
     steps:
       - uses: actions/checkout@v4
+      - name: Test desktop launch timing
+        shell: pwsh
+        run: |
+          $compiler = "$env:SystemRoot\Microsoft.NET\Framework64\v4.0.30319\csc.exe"
+          $test = "$env:RUNNER_TEMP\LauncherTests.exe"
+          $sources = (Get-ChildItem src-tauri/codex-launcher/windows/*.cs).FullName
+          & $compiler /nologo /platform:x64 /codepage:65001 /r:System.Web.Extensions.dll /main:LauncherTests "/out:$test" @sources tests/windows/LauncherTests.cs
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          & $test
       - uses: pnpm/action-setup@v4
         with:
           version: 10.12.3

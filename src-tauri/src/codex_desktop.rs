@@ -226,6 +226,58 @@ pub async fn select_codex_desktop_installation(
     })
 }
 
+fn check_desktop_cli(cli: &std::path::Path) -> Result<(), String> {
+    crate::codex_config::check_codex_desktop_model_catalog(cli).map_err(|error| match error {
+        crate::codex_config::CodexBundledModelsError::Timeout => error.to_string(),
+        _ => "无法读取所选 Codex 的模型目录，请更新完整解压包后重试。".to_string(),
+    })
+}
+
+#[cfg(any(windows, test))]
+fn can_reuse_launch_catalog(
+    cli: &std::path::Path,
+    selected: Option<&str>,
+    catalog: &std::path::Path,
+) -> bool {
+    if selected.map(std::path::Path::new) != Some(cli) {
+        return false;
+    }
+    let modified = |path: &std::path::Path| {
+        let meta = path.metadata().ok().filter(|meta| meta.is_file())?;
+        meta.modified().ok()
+    };
+    matches!((modified(cli), modified(catalog)), (Some(binary), Some(index)) if binary <= index)
+}
+
+#[cfg(windows)]
+pub(crate) async fn prepare_launch_catalog(
+    state: &crate::store::AppState,
+    cli: PathBuf,
+) -> Result<(), String> {
+    let app = crate::app_config::AppType::Codex;
+    if !crate::mode::current::is_proxy(&app)
+        && crate::mode::current::provider_in_use(&state.db, &app)
+            .map_err(|_| "无法确认 Codex 当前配置")?
+            .is_none_or(|provider| crate::product_policy::official_provider(&app, &provider))
+    {
+        return Ok(());
+    }
+    let selected = crate::settings::get_settings().codex_desktop_cli_path;
+    if can_reuse_launch_catalog(
+        &cli,
+        selected.as_deref(),
+        &crate::codex_config::get_codex_model_catalog_path(),
+    ) && crate::codex_config::current_desktop_context().is_some_and(|(_, window)| window > 0)
+    {
+        return Ok(());
+    }
+    let path = cli.to_string_lossy().into_owned();
+    tokio::task::spawn_blocking(move || check_desktop_cli(&cli))
+        .await
+        .map_err(|_| "无法读取 Codex 模型目录")??;
+    refresh_desktop_model_catalog_from_cli(state, Some(path)).await
+}
+
 async fn refresh_desktop_model_catalog(
     state: &crate::store::AppState,
     executable_path: Option<String>,
@@ -233,12 +285,7 @@ async fn refresh_desktop_model_catalog(
     let cli = tokio::task::spawn_blocking(move || {
         let cli = detected_codex_cli(executable_path.as_deref())?;
         if let Some(cli) = &cli {
-            crate::codex_config::check_codex_desktop_model_catalog(cli).map_err(
-                |error| match error {
-                    crate::codex_config::CodexBundledModelsError::Timeout => error.to_string(),
-                    _ => "无法读取所选 Codex 的模型目录，请更新完整解压包后重试。".to_string(),
-                },
-            )?;
+            check_desktop_cli(cli)?;
         }
         Ok::<_, String>(cli.map(|path| path.to_string_lossy().into_owned()))
     })
@@ -1020,13 +1067,15 @@ async fn launch_macos(
     } else {
         None
     };
-    launcher::Installation {
+    let installation = launcher::Installation {
         path: bundle,
         profile: crate::codex_config::get_codex_config_dir(),
         plugin_path,
+    };
+    if let Some(result) = installation.check(restart).await? {
+        return Ok(result);
     }
-    .launch(db, language, plugins, restart)
-    .await
+    installation.launch(db, language, plugins, restart).await
 }
 
 pub(crate) const COMPUTER_USE_PLUGIN_LINK: &str = "codex://plugins/computer-use@openai-bundled";
@@ -1118,13 +1167,6 @@ pub async fn launch_codex_desktop(
     if !matches!(language.as_str(), "system" | "zh-CN" | "en-US") {
         return Err("不支持的语言设置".into());
     }
-    #[cfg(target_os = "windows")]
-    {
-        refresh_desktop_model_catalog(&state, executable_path.clone()).await?;
-        crate::mode::controller::attach_codex_upload_route(&state)
-            .await
-            .map_err(|_| "无法准备 Codex 上传代理，请检查代理设置后重试。")?;
-    }
     #[cfg(target_os = "macos")]
     let result = launch_macos(
         state.db.clone(),
@@ -1135,7 +1177,10 @@ pub async fn launch_codex_desktop(
     .await?;
     #[cfg(any(target_os = "windows", target_os = "linux"))]
     let result = crate::codex_desktop_platform::launch(
+        #[cfg(target_os = "linux")]
         state.db.clone(),
+        #[cfg(target_os = "windows")]
+        state.inner(),
         &language,
         plugins,
         executable_path.as_deref(),
@@ -1160,6 +1205,21 @@ pub async fn launch_codex_desktop(
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn launch_catalog_requires_same_install_and_fresh_index() {
+        let dir = tempfile::tempdir().unwrap();
+        let cli = dir.path().join("codex.exe");
+        let catalog = dir.path().join("models.json");
+        let file = std::fs::File::create(&cli).unwrap();
+        assert!(!can_reuse_launch_catalog(&cli, cli.to_str(), &catalog));
+        std::fs::write(&catalog, "{}").unwrap();
+        assert!(can_reuse_launch_catalog(&cli, cli.to_str(), &catalog));
+        assert!(!can_reuse_launch_catalog(&cli, Some("other.exe"), &catalog));
+        file.set_modified(std::time::SystemTime::now() + Duration::from_secs(10))
+            .unwrap();
+        assert!(!can_reuse_launch_catalog(&cli, cli.to_str(), &catalog));
+    }
+
     #[cfg(unix)]
     #[test]
     fn stalled_catalog_probe_times_out() {

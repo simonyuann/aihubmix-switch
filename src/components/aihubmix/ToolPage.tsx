@@ -101,8 +101,16 @@ export function ToolPage({
       !key.local &&
       key.id > 0 &&
       key.status === "active" &&
+      (key.expiresAt == null || Date.parse(key.expiresAt) > Date.now()) &&
+      !(
+        key.quota != null &&
+        key.quota > 0 &&
+        (key.quotaUsed ?? 0) >= key.quota
+      ) &&
       key.groupId === editing?.groupId,
   );
+  const validSelection =
+    !keyQuery.error && keys.some((key) => String(key.id) === keyId);
   const groups = data?.groups ?? [];
   const officialCodex =
     app === "codex"
@@ -331,7 +339,10 @@ export function ToolPage({
           </p>
         )}
         {simple && (
-          <section className="aihub-tool-panel" aria-labelledby="current-tool-name">
+          <section
+            className="aihub-tool-panel"
+            aria-labelledby="current-tool-name"
+          >
             <div className="min-w-0">
               <p className="text-caption font-medium text-fg-3">当前工具</p>
               <div className="mt-1.5 flex flex-wrap items-center gap-x-3 gap-y-1">
@@ -475,7 +486,8 @@ export function ToolPage({
                             keyId: card.selectedKeyId,
                             model: imageModel,
                             disabled: busy,
-                            onChange: (model) => void changeImageModel(card, model),
+                            onChange: (model) =>
+                              void changeImageModel(card, model),
                           }
                         : undefined
                     }
@@ -842,7 +854,8 @@ export function ToolPage({
               className="space-y-4 px-6 pb-6"
               onSubmit={(e) => {
                 e.preventDefault();
-                void operate(editing, false, keyId);
+                if (validSelection && !busy)
+                  void operate(editing, false, keyId);
               }}
             >
               <label className="block space-y-2 text-body">
@@ -851,7 +864,7 @@ export function ToolPage({
                   autoFocus
                   aria-label="API Key"
                   className="h-10 w-full rounded-control border border-border bg-surface px-3"
-                  value={keyId}
+                  value={validSelection ? keyId : ""}
                   onChange={(e) => setKeyId(e.target.value)}
                   disabled={busy || keyQuery.isPending}
                 >
@@ -905,19 +918,12 @@ export function ToolPage({
                 >
                   取消
                 </Button>
-                <Button
-                  variant="outline"
-                  disabled={
-                    busy || !keys.some((key) => String(key.id) === keyId)
-                  }
-                >
+                <Button variant="outline" disabled={busy || !validSelection}>
                   保存
                 </Button>
                 <Button
                   type="button"
-                  disabled={
-                    busy || !keys.some((key) => String(key.id) === keyId)
-                  }
+                  disabled={busy || !validSelection}
                   onClick={() => void operate(editing, true, keyId)}
                 >
                   {busy

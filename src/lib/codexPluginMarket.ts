@@ -55,6 +55,7 @@ export interface CodexMarketPlugin {
   license: string;
   requiresAuth: boolean;
   installed: boolean | null;
+  localOnly?: boolean;
   categories?: string[];
   skills: number;
   tags: string[];

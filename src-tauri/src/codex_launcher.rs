@@ -24,6 +24,7 @@ pub(crate) struct Installation {
 #[derive(Debug, serde::Deserialize)]
 #[serde(tag = "status", rename_all = "snake_case")]
 enum Report {
+    Ready,
     Started { pid: std::num::NonZeroU32 },
     Confirm,
     Busy,
@@ -41,7 +42,7 @@ const EXITED: &str = "Codex 启动后提前退出，请检查桌面程序。";
 impl Installation {
     async fn run(
         &self,
-        restart: bool,
+        action: &str,
         language: &str,
         renderer: Option<u16>,
         inspector: Option<u16>,
@@ -55,7 +56,7 @@ impl Installation {
             });
         let mut cmd = tokio::process::Command::new(binary);
         cmd.kill_on_drop(true)
-            .arg(if restart { "--restart" } else { "--launch" })
+            .arg(action)
             .arg(&self.path)
             .env_remove("AIHUB_STORE_ALIAS")
             .env_remove("AIHUB_APP_ID")
@@ -97,6 +98,22 @@ impl Installation {
         serde_json::from_reader(report.take(4096)).map_err(|_| COMPONENT_ERROR.into())
     }
 
+    pub(crate) async fn check(&self, restart: bool) -> Result<Option<LaunchOutcome>, String> {
+        match self.run("--check", "system", None, None).await? {
+            Report::Ready => Ok(None),
+            Report::Confirm if restart => Ok(None),
+            Report::Confirm => Ok(Some(outcome(
+                "confirm_restart",
+                "not_requested",
+                "not_requested",
+                "Codex 正在运行。",
+            ))),
+            Report::Invalid => Err("所选 Codex 路径不可用，请在设置中重新选择程序".into()),
+            Report::Unverified => Err("无法确认正在运行的 Codex 来源，请手动退出后重试。".into()),
+            _ => Err(COMPONENT_ERROR.into()),
+        }
+    }
+
     pub(crate) async fn launch(
         self,
         db: Arc<crate::database::Database>,
@@ -104,11 +121,13 @@ impl Installation {
         plugins: bool,
         restart: bool,
     ) -> Result<LaunchOutcome, String> {
-        prepare_language_preference(db, language).await;
         let public_plugins =
             crate::commands::codex_market::desktop_public_plugins_script(plugins).await;
         let (renderer, inspector) = desktop_debug_ports(language, public_plugins.is_some())?;
-        let pid = match self.run(restart, language, renderer, inspector).await? {
+        prepare_language_preference(db, language).await;
+        let action = if restart { "--restart" } else { "--launch" };
+        let pid = match self.run(action, language, renderer, inspector).await? {
+            Report::Ready => return Err(COMPONENT_ERROR.into()),
             Report::Started { pid } => pid.get(),
             Report::Confirm => {
                 return Ok(outcome(

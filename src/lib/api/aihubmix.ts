@@ -8,6 +8,7 @@ export interface KeyInfo {
   status: string;
   quotaUsed: number | null;
   quota: number | null;
+  expiresAt?: string | null;
   createdAt: string;
   local: boolean;
 }

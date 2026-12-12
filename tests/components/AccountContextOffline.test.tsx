@@ -54,6 +54,14 @@ beforeEach(() => {
   );
 });
 describe("account session connectivity", () => {
+  it("hides a detached account when native cleanup needs a retry", async () => {
+    mount();
+    await screen.findByText("user@example.test");
+    mocks.dispatch.mockRejectedValueOnce("LOGOUT_PENDING: 清理未完成");
+    fireEvent.click(screen.getByText("退出"));
+    await screen.findByText("清理未完成");
+    expect(screen.getByTestId("account")).toHaveTextContent("logged-out");
+  });
   it("keeps a verified account during transient errors and retries on reconnection", async () => {
     mount();
     await screen.findByText("user@example.test");

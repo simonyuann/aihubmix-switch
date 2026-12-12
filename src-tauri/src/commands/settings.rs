@@ -346,7 +346,11 @@ pub async fn install_update_and_restart(app: AppHandle) -> Result<bool, String> 
     // REBOOT=ReallySuppress（即 `/norestart`）。旧版本的 updater 不带这个参数，
     // 由 MSI 模板自身的 REBOOT 属性兜底。
     #[cfg(target_os = "windows")]
-    let builder = builder.installer_arg("REBOOT=ReallySuppress");
+    // The default Tauri hook disposes the tray even if ShellExecute subsequently
+    // fails. Keep the runtime and single-instance lock alive until process exit.
+    let builder = builder
+        .installer_arg("REBOOT=ReallySuppress")
+        .on_before_exit(|| {});
     let updater = builder
         .build()
         .map_err(|e| format!("初始化更新器失败: {e}"))?;
@@ -418,13 +422,22 @@ pub async fn install_update_and_restart(app: AppHandle) -> Result<bool, String> 
         crate::save_window_state_before_exit(&app);
         crate::cleanup_before_exit(&app).await;
         crate::remove_tray_icon_before_exit(&app);
-        crate::destroy_single_instance_lock(&app);
         tokio::time::sleep(tokio::time::Duration::from_millis(100)).await;
-        update.install(bytes).map_err(|e| {
-            format!(
-                "Windows 更新安装失败: {e}。已执行退出前清理，代理或 Live 接管可能已暂停；请重启应用或重新开启代理后再试。"
-            )
-        })?;
+        if let Err(error) = update.install(bytes) {
+            use tauri::Manager;
+            if let Some(tray) = app.tray_by_id(crate::tray::TRAY_ID) {
+                if let Err(err) = tray.set_visible(true) {
+                    log::error!("恢复托盘失败: {err}");
+                    crate::restart_process(&app);
+                }
+            }
+            if let Some(state) = app.try_state::<crate::store::AppState>() {
+                crate::mode::controller::startup(state.inner()).await;
+            }
+            return Err(format!(
+                "Windows 更新安装失败: {error}，请检查安装权限后重试。"
+            ));
+        }
         Ok(true)
     }
 

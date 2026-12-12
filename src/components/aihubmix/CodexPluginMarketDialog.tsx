@@ -114,6 +114,7 @@ function PluginMarketContent() {
   const [busy, setBusy] = useState<string | null>(null);
   const [error, setError] = useState("");
   const [notice, setNotice] = useState("");
+  const [activationPending, setActivationPending] = useState(false);
   const [marketProgress, setMarketProgress] = useState<MarketProgress | null>(
     null,
   );
@@ -167,10 +168,10 @@ function PluginMarketContent() {
       await codexPluginMarket.enable();
       if (!mounted.current) return;
       const saved = setCodexDesktopPreferences({ plugins: true });
+      setActivationPending(!saved);
       await reload();
       if (mounted.current) {
         if (saved) setNotice("插件目录已启用。选择需要的插件安装。");
-        else setError("插件目录已设置，但偏好保存失败；请重新检查设置。");
       }
     } catch (cause) {
       if (mounted.current)
@@ -195,6 +196,7 @@ function PluginMarketContent() {
     setError("");
     setNotice("");
     try {
+      let saved = true;
       if (plugin.installed) await codexPluginMarket.uninstall(plugin.id);
       else {
         await codexPluginMarket.install(
@@ -204,26 +206,31 @@ function PluginMarketContent() {
             if (mounted.current) setMarketProgress(progress);
           },
         );
-        setCodexDesktopPreferences({ plugins: true });
+        saved = setCodexDesktopPreferences({ plugins: true });
+        if (mounted.current) setActivationPending(!saved);
       }
       if (!mounted.current) return;
       setCatalog(
         (old) =>
           old && {
             ...old,
-            plugins: old.plugins.map((item) =>
-              item.id === plugin.id
-                ? { ...item, installed: !plugin.installed }
-                : item,
-            ),
+            plugins: plugin.localOnly
+              ? old.plugins.filter((item) => item.id !== plugin.id)
+              : old.plugins.map((item) =>
+                  item.id === plugin.id
+                    ? { ...item, installed: !plugin.installed }
+                    : item,
+                ),
           },
       );
       setNotice(
-        !plugin.installed && plugin.requiresAuth
-          ? "已安装。请在桌面端连接自己的服务账号，再新建会话使用。"
-          : plugin.installed
-            ? "已卸载。请新建会话或重启 Codex 以更新插件。"
-            : "已安装。请新建会话或重启 Codex 以加载插件。",
+        !saved
+          ? "插件已安装。"
+          : !plugin.installed && plugin.requiresAuth
+            ? "已安装。请在桌面端连接自己的服务账号，再新建会话使用。"
+            : plugin.installed
+              ? "已卸载。请新建会话或重启 Codex 以更新插件。"
+              : "已安装。请新建会话或重启 Codex 以加载插件。",
       );
     } catch (cause) {
       if (mounted.current)
@@ -312,7 +319,7 @@ function PluginMarketContent() {
             className="ms-auto"
             variant="outline"
             size="compact"
-            disabled={!!busy || loading}
+            disabled={!!busy || loading || catalog?.revision === ""}
             onClick={() => void enableMarket()}
           >
             {busy === "enable" ? "正在启用…" : "启用插件目录"}
@@ -324,17 +331,38 @@ function PluginMarketContent() {
           </p>
         )}
         {marketProgress && <CodexMarketProgress progress={marketProgress} />}
-        {error && (
+        {activationPending && (
           <div
             role="alert"
             className="flex flex-wrap items-center gap-2 text-caption text-destructive"
           >
-            {error}
+            启用偏好保存失败，插件可能不会随 Codex 启动。
+            <Button
+              variant="outline"
+              size="compact"
+              disabled={!!busy || loading}
+              onClick={() => {
+                if (setCodexDesktopPreferences({ plugins: true })) {
+                  setActivationPending(false);
+                  setNotice("偏好已保存。请重启 Codex 以加载插件。");
+                }
+              }}
+            >
+              重试保存
+            </Button>
+          </div>
+        )}
+        {(error || catalog?.revision === "") && (
+          <div
+            role="alert"
+            className="flex flex-wrap items-center gap-2 text-caption text-destructive"
+          >
+            {error || "插件目录暂不可用，仅显示本机已安装的插件。"}
             <Button
               variant="outline"
               size="compact"
               onClick={() => void reload()}
-              disabled={!!busy}
+              disabled={!!busy || loading}
             >
               刷新列表
             </Button>

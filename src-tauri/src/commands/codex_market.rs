@@ -63,7 +63,7 @@ struct IndexPlugin {
     bytes: u64,
 }
 
-#[derive(Serialize)]
+#[derive(Default, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct PublicPlugin {
     id: String,
@@ -77,6 +77,7 @@ pub struct PublicPlugin {
     skills: u64,
     requires_auth: bool,
     installed: Option<bool>,
+    local_only: bool,
     categories: Vec<String>,
 }
 
@@ -85,6 +86,7 @@ impl IndexPlugin {
         PublicPlugin {
             id: self.name.clone(),
             installed: installed.map(|set| set.contains(&self.name)),
+            local_only: false,
             name: self.name,
             display_name: self.display_name,
             description: self.description,
@@ -688,10 +690,13 @@ pub async fn list_codex_market_plugins(
     executable_path: Option<String>,
 ) -> Result<PublicCatalog, String> {
     let executable_path = executable_path.as_deref();
-    let snapshot = mirror::metadata().await?;
-    let index = snapshot.index;
+    let (snapshot, installed) = tokio::join!(mirror::metadata(), owned_plugins(executable_path));
+    public_catalog(snapshot.map(|s| s.index), installed.as_ref())
+}
+
+async fn owned_plugins(executable_path: Option<&str>) -> Option<HashSet<String>> {
     let root = managed_root();
-    let installed = if ensure_desktop_codex_home(executable_path).await.is_ok() {
+    if ensure_desktop_codex_home(executable_path).await.is_ok() {
         match codex_cli(
             executable_path,
             words(&["plugin", "marketplace", "list", "--json"]),
@@ -705,17 +710,42 @@ pub async fn list_codex_market_plugins(
         }
     } else {
         None
+    }
+}
+
+fn public_catalog(
+    index: Result<Index, String>,
+    installed: Option<&HashSet<String>>,
+) -> Result<PublicCatalog, String> {
+    let mut plugins = Vec::new();
+    if let Ok(index) = &index {
+        plugins.extend(index.plugins.iter().cloned().map(|p| p.public(installed)));
+        official::extend_list(&mut plugins, installed);
+    }
+    if let Some(names) = installed {
+        let mut missing: Vec<_> = names
+            .iter()
+            .filter(|name| {
+                valid_slug(name)
+                    && !official::chatgpt_only(name)
+                    && !plugins.iter().any(|p| &p.id == *name)
+            })
+            .collect();
+        missing.sort_unstable();
+        plugins.extend(missing.into_iter().map(|name| PublicPlugin {
+            id: name.clone(),
+            name: name.clone(),
+            installed: Some(true),
+            local_only: true,
+            ..Default::default()
+        }));
+    }
+    let revision = match index {
+        Ok(index) => index.revision,
+        Err(error) if plugins.is_empty() => return Err(error),
+        Err(_) => String::new(),
     };
-    let mut plugins = index
-        .plugins
-        .into_iter()
-        .map(|p| p.public(installed.as_ref()))
-        .collect();
-    official::extend_list(&mut plugins, installed.as_ref());
-    Ok(PublicCatalog {
-        revision: index.revision,
-        plugins,
-    })
+    Ok(PublicCatalog { revision, plugins })
 }
 
 #[tauri::command]
@@ -922,6 +952,22 @@ pub async fn uninstall_codex_market_plugin(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn offline_list_only_contains_owned_plugins_and_keeps_original_error_if_empty() {
+        let names = HashSet::from(["old-plugin".to_string(), "bad/name".to_string()]);
+        let catalog = public_catalog(Err("offline".into()), Some(&names)).unwrap();
+        assert!(catalog.revision.is_empty());
+        assert_eq!(catalog.plugins.len(), 1);
+        let plugin = &catalog.plugins[0];
+        assert_eq!(plugin.name, "old-plugin");
+        assert_eq!(plugin.installed, Some(true));
+        assert!(plugin.local_only);
+        assert_eq!(
+            public_catalog(Err("offline".into()), None).err().as_deref(),
+            Some("offline")
+        );
+    }
 
     fn desktop_payload(root: &Path) -> Value {
         let script = public_plugins_script(root).unwrap();

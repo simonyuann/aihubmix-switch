@@ -59,6 +59,49 @@ fn persist_key_binding(store: &mut super::store::Store, id: &str, key_id: i64) -
     }
     Ok(())
 }
+async fn save_bound_provider(
+    state: &AppState,
+    app: &AppType,
+    store: &mut super::store::Store,
+    provider: Provider,
+    key_id: i64,
+) -> Result<()> {
+    let id = provider.id.clone();
+    let previous = {
+        let state = state.clone();
+        let app = app.clone();
+        tauri::async_runtime::spawn_blocking(move || {
+            let previous = state.db.get_provider_by_id(&provider.id, app.as_str())?;
+            if previous.is_some() {
+                ProviderService::update(&state, app, None, provider)?;
+            } else {
+                ProviderService::add_without_switching(&state, app, provider)?;
+            }
+            Ok::<_, crate::error::AppError>(previous)
+        })
+        .await
+        .map_err(|_| "保存 API 任务失败")?
+        .map_err(|e| e.to_string())?
+    };
+    if let Err(error) = persist_key_binding(store, &id, key_id) {
+        // Use the same service for compensation so live files and the proxy follow the row.
+        let state = state.clone();
+        let app = app.clone();
+        let rollback = tauri::async_runtime::spawn_blocking(move || match previous {
+            Some(old) => ProviderService::update(&state, app, None, old).map(|_| ()),
+            None => ProviderService::delete(&state, app, &id),
+        })
+        .await;
+        if !matches!(rollback, Ok(Ok(()))) {
+            return Err(
+                "API Key 绑定失败，无法确认原配置已恢复。请暂停使用该分组并重新保存 Key。".into(),
+            );
+        }
+        return Err(error);
+    }
+    Ok(())
+}
+
 fn eligible_key(key: &Value, group_id: i64, key_id: i64) -> bool {
     key_id > 0
         && key["id"].as_i64() == Some(key_id)
@@ -620,7 +663,6 @@ pub(super) async fn dispatch(
     let official = existing
         .as_ref()
         .is_some_and(|p| crate::product_policy::official_provider(&app, p));
-    let mut row_to_save = None;
     let mut selected_key_id = None;
     let mut warnings = Vec::new();
     if !official {
@@ -736,8 +778,7 @@ pub(super) async fn dispatch(
             .into(),
         );
         crate::product_policy::require_provider(&app, &p).map_err(|e| e.to_string())?;
-        existing = Some(p.clone());
-        row_to_save = Some(p);
+        existing = Some(p);
         selected_key_id = Some(key_id);
     } else if command == "save-tool-key" {
         return Err("官方配置无需填写平台 Key，请直接启动".into());
@@ -746,29 +787,9 @@ pub(super) async fn dispatch(
     crate::product_policy::require_provider(&app, &provider).map_err(|e| e.to_string())?;
     // Hold the account lock through CC activation so logout/account changes cannot race native writes.
     let mut _account_guard = guard;
-    if let Some(p) = row_to_save {
-        let state = state.clone();
-        let app = app.clone();
-        tauri::async_runtime::spawn_blocking(move || {
-            // A card's Key can be prepared without changing the active agent.
-            // CC's add_without_switching owns validation and persistence.
-            if state
-                .db
-                .get_provider_by_id(&p.id, app.as_str())
-                .map_err(|e| e.to_string())?
-                .is_some()
-            {
-                ProviderService::update(&state, app, None, p).map_err(|e| e.to_string())
-            } else {
-                ProviderService::add_without_switching(&state, app, p).map_err(|e| e.to_string())
-            }
-        })
-        .await
-        .map_err(|_| "保存 API 任务失败")??;
-    }
     if let Some(key_id) = selected_key_id {
         let backend = _account_guard.as_mut().ok_or("平台服务未初始化")?;
-        persist_key_binding(&mut backend.store, &id, key_id)?;
+        save_bound_provider(state, &app, &mut backend.store, provider.clone(), key_id).await?;
     }
     if command == "start-tool-card" {
         if needs_local_route(&app, official) {
@@ -1072,6 +1093,36 @@ mod tests {
         assert_eq!(store.settings.service_key_ids.get("card"), Some(&7));
         assert!(persist_key_binding(&mut store, "new-card", 9).is_err());
         assert!(!store.settings.service_key_ids.contains_key("new-card"));
+    }
+
+    #[tokio::test]
+    #[serial_test::serial]
+    async fn failed_binding_restores_stored_codex_provider() {
+        let dir = tempfile::tempdir().unwrap();
+        let state = AppState::new(std::sync::Arc::new(
+            crate::database::Database::memory().unwrap(),
+        ));
+        let mut store = super::super::store::Store::for_test(dir.path().into());
+        let id = service_id("codex", 42, 7);
+        let row = |key: &str| {
+            Provider::with_id(
+                id.clone(),
+                "sample".into(),
+                json!({"auth":{"OPENAI_API_KEY":key},"config":"model = \"test\""}),
+                None,
+            )
+        };
+        let old = row("fixture-old");
+        state.db.save_provider("codex", &old).unwrap();
+        store.settings.service_key_ids.insert(id.clone(), 7);
+        std::fs::create_dir(dir.path().join("state-v2.json")).unwrap();
+        let err = save_bound_provider(&state, &AppType::Codex, &mut store, row("fixture-new"), 8)
+            .await
+            .unwrap_err();
+        assert!(err.contains("无法写入"), "{err}");
+        assert_eq!(store.settings.service_key_ids.get(&id), Some(&7));
+        let saved = state.db.get_provider_by_id(&id, "codex").unwrap().unwrap();
+        assert_eq!(saved.settings_config["auth"], old.settings_config["auth"]);
     }
 
     #[test]

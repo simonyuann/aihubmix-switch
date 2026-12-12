@@ -196,9 +196,13 @@ export function AccountProvider({ children }: { children: ReactNode }) {
       const result = await dispatch<LogoutResult>("logout");
       logoutNotice = result?.logoutNotice ?? result?.revocationWarning ?? "";
     } catch (error) {
-      loggingOut.current = false;
-      setChecking(false);
-      throw error;
+      const message = String(error);
+      if (!message.startsWith("LOGOUT_PENDING:")) {
+        loggingOut.current = false;
+        setChecking(false);
+        throw error;
+      }
+      logoutNotice = message.slice("LOGOUT_PENDING:".length).trim();
     }
     revision.current++;
     walletRevision.current++;
