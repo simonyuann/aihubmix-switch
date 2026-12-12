@@ -346,13 +346,18 @@ describe("Codex Desktop controls", () => {
     expect(screen.getByRole("status")).toHaveTextContent("「公开」中的本机插件展示尚未确认。");
   });
 
-  it("explains when an automatic quit is unsuccessful", async () => {
+  it.each([
+    ["macos", "未能自动退出 Codex，请保存工作并手动退出后重试。"],
+    ["windows", "未能自动退出 Codex，请保存工作并手动退出后重试。"],
+    ["linux", "请保存工作并完全退出 Codex（包括托盘），再重新启动。"],
+  ])("explains an unsuccessful quit on %s", async (platform, message) => {
     backend.invoke.mockImplementation((command: string) => command === "codex_desktop_status"
-      ? Promise.resolve({ installed: true, running: true, platform: "macos" })
+      ? Promise.resolve({ installed: true, running: true, platform })
       : Promise.resolve({ status: "already_running", locale: "not_requested", plugins: "not_confirmed" }));
-    render(<CodexDesktopControls />);
+    // Resolve the mocked platform before the click can fall back to the host's user agent.
+    await act(async () => { render(<CodexDesktopControls />); });
     fireEvent.click(screen.getByRole("button", { name: "启动 Codex" }));
-    expect(await screen.findByText(/未能自动退出 Codex，请保存工作并手动退出后重试/)).toBeInTheDocument();
+    expect(await screen.findByText(message)).toBeInTheDocument();
     expect(screen.queryByText(/已生效/)).not.toBeInTheDocument();
   });
 
