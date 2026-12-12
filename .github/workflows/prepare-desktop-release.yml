@@ -94,12 +94,12 @@ jobs:
         run: |
           node --input-type=module <<'NODE'
           import { readFileSync, readdirSync } from 'node:fs';
-          import { formatsForVersion, manifestName } from './scripts/generate-update-manifest.mjs';
+          import { releaseSuffixes, manifestName } from './scripts/generate-update-manifest.mjs';
           const { version } = JSON.parse(readFileSync('package.json'));
           const expected = [
             'SHA256SUMS.txt', manifestName(version),
             ...['macos-arm64.dmg', 'macos-x64.dmg'].map(s => `AIHubMix-Switch_${version}_${s}`),
-            ...Object.values(formatsForVersion(version)).flatMap(s =>
+            ...releaseSuffixes(version).flatMap(s =>
               ['', '.sig'].map(extra => `AIHubMix-Switch_${version}_${s}${extra}`)),
           ].sort();
           if (JSON.stringify(readdirSync('artifacts').sort()) !== JSON.stringify(expected)) {

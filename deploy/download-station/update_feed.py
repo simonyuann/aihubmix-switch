@@ -24,9 +24,11 @@ def manifest_name(tag):
 
 
 def formats_for_version(tag):
-    # CC rebuild releases currently ship macOS and Windows only.
+    feed = manifest_name(tag)
+    if tuple(map(int, tag.removeprefix('v').split('.'))) >= (1, 2, 4):
+        return {**FORMATS, 'windows-x86_64-portable': FORMATS['windows-x86_64-nsis']}
     return {target: value for target, value in FORMATS.items()
-            if manifest_name(tag) == 'latest.json' or not target.startswith('linux-')}
+            if feed == 'latest.json' or not target.startswith('linux-')}
 
 
 def legacy_release(releases):
@@ -67,7 +69,7 @@ def prepare_feed(directory, tag):
     version = tag.removeprefix('v')
     formats = formats_for_version(tag)
     targets = set(manifest.get('platforms', {}))
-    if manifest_name(tag) == 'latest-v2.json' and targets == set(FORMATS):
+    if len(formats) < len(FORMATS) and targets == set(FORMATS):
         formats = FORMATS
     if manifest.get('version') != version or targets != set(formats):
         raise ValueError('updater manifest version or formats do not match release')

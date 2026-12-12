@@ -33,6 +33,7 @@ mainWindow.js
 # AIHubMix product build and verification outputs
 artifacts/
 src-tauri/target/
+src-tauri/binaries/codex-launcher-*
 src-tauri/gen/
 __pycache__/
 *.pyc

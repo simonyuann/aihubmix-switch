@@ -136,7 +136,9 @@ impl Env {
                     log::warn!("读取 Codex 自带的模型列表失败: {error}");
                     match error {
                         CodexBundledModelsError::NoCli => BundledSkip::NoCli,
-                        CodexBundledModelsError::Failed(_) => BundledSkip::CliFailed,
+                        CodexBundledModelsError::Failed(_) | CodexBundledModelsError::Timeout => {
+                            BundledSkip::CliFailed
+                        }
                     }
                 })
             }),

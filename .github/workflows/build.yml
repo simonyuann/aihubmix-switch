@@ -105,9 +105,6 @@ jobs:
         run: pnpm tauri build --target ${{ matrix.target }} --no-bundle -- --locked
         env:
           CI: 'true'
-      - name: Preserve the unbundled portable executable
-        if: runner.os == 'Windows'
-        run: node scripts/collect-portable.mjs ${{ matrix.target }}
       - name: Bundle signed desktop updates
         run: pnpm tauri bundle --target ${{ matrix.target }} --bundles ${{ matrix.bundles }} --ci
         env:

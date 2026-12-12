@@ -1,4 +1,5 @@
 fn main() {
+    build_launcher();
     if std::env::var("CARGO_CFG_TARGET_OS").as_deref() == Ok("windows") {
         embed_claude_resources().expect("Unable to embed Claude localization resources");
     }
@@ -28,6 +29,78 @@ fn main() {
         println!("cargo:rustc-link-arg-bins=/MANIFEST:NO");
         println!("cargo:rerun-if-changed={}", manifest_path.display());
     }
+}
+
+fn build_launcher() {
+    use std::{env, path::PathBuf, process::Command};
+    let os = env::var("CARGO_CFG_TARGET_OS").unwrap();
+    if !matches!(os.as_str(), "windows" | "macos") {
+        return;
+    }
+    let target = env::var("TARGET").unwrap();
+    let root = PathBuf::from("codex-launcher").join(&os);
+    println!("cargo:rerun-if-changed={}", root.display());
+    std::fs::create_dir_all("binaries").unwrap();
+    let output = format!("binaries/codex-launcher-{target}");
+    let mut compiler = if os == "windows" {
+        let csc = PathBuf::from(env::var_os("SystemRoot").unwrap())
+            .join(r"Microsoft.NET\Framework64\v4.0.30319\csc.exe");
+        let mut command = Command::new(csc);
+        command
+            .args([
+                "/nologo",
+                "/target:winexe",
+                "/platform:x64",
+                "/codepage:65001",
+                "/r:System.Web.Extensions.dll",
+            ])
+            .arg(format!("/out:{output}.exe"));
+        command
+    } else {
+        let arch = match env::var("CARGO_CFG_TARGET_ARCH").unwrap().as_str() {
+            "aarch64" => "arm64",
+            "x86_64" => "x86_64",
+            _ => panic!("Unsupported macOS architecture"),
+        };
+        let triple = format!("{arch}-apple-macosx12.0");
+        let object = PathBuf::from(env::var_os("OUT_DIR").unwrap()).join("libproc.o");
+        assert!(Command::new("xcrun")
+            .args(["clang", "-target", &triple, "-c"])
+            .arg(root.join("CLibProcBridge.c"))
+            .arg("-o")
+            .arg(&object)
+            .status()
+            .expect("Failed to run clang")
+            .success());
+        let mut command = Command::new("xcrun");
+        command
+            .args([
+                "swiftc",
+                "-target",
+                &triple,
+                "-O",
+                "-o",
+                &output,
+                "-import-objc-header",
+            ])
+            .arg(root.join("CLibProcBridge.h"))
+            .arg(object);
+        command
+    };
+    let ext = if os == "windows" { "cs" } else { "swift" };
+    for entry in std::fs::read_dir(root).unwrap() {
+        let path = entry.unwrap().path();
+        if path.extension().is_some_and(|s| s == ext) {
+            compiler.arg(path);
+        }
+    }
+    assert!(
+        compiler
+            .status()
+            .expect("Cannot run Codex launcher compiler")
+            .success(),
+        "Codex launcher compilation failed"
+    );
 }
 
 fn embed_claude_resources() -> std::io::Result<()> {

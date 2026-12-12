@@ -1,10 +1,9 @@
 //! Desktop launch on non-macOS platforms. Never reads or changes user credentials.
-#[cfg(target_os = "windows")]
-use crate::codex_desktop::prepare_restart;
+#[cfg(target_os = "linux")]
 use crate::codex_desktop::{
-    apply_desktop_enhancements, desktop_debug_ports, desktop_plugin_status, outcome, DesktopStatus,
-    LaunchOutcome,
+    apply_desktop_enhancements, desktop_debug_ports, desktop_plugin_status,
 };
+use crate::codex_desktop::{outcome, DesktopStatus, LaunchOutcome};
 use std::path::PathBuf;
 
 #[cfg(target_os = "linux")]
@@ -581,11 +580,16 @@ pub(crate) fn supports_custom_home(path: Option<&str>) -> bool {
 
 #[cfg(target_os = "windows")]
 fn windows_running(exe: &str) -> Result<bool, String> {
-    // Use the same installation and session boundaries as request_windows_quit.
+    windows_process_running(exe, None)
+}
+
+#[cfg(target_os = "windows")]
+pub(crate) fn windows_process_running(exe: &str, pid: Option<u32>) -> Result<bool, String> {
     let script = r#"
 $session = [System.Diagnostics.Process]::GetCurrentProcess().SessionId
 $p = @(Get-CimInstance Win32_Process -Filter "Name='ChatGPT.exe' OR Name='Codex.exe'" -ErrorAction Stop | Where-Object {
   $_.SessionId -eq $session -and $_.ExecutablePath -and
+    (!$env:AIHUB_CODEX_PID -or $_.ProcessId -eq [int]$env:AIHUB_CODEX_PID) -and
     [string]::Equals($_.ExecutablePath, $env:AIHUB_CODEX_EXE, [StringComparison]::OrdinalIgnoreCase) -and
     (!$_.CommandLine -or $_.CommandLine -notmatch '(^|\s)--type=')
 })
@@ -593,7 +597,13 @@ if ($p.Count -gt 0) { 'busy' } else { 'idle' }
 "#;
     let result = powershell_with_timeout(
         script,
-        &[("AIHUB_CODEX_EXE", exe.to_string())],
+        &[
+            ("AIHUB_CODEX_EXE", exe.to_string()),
+            (
+                "AIHUB_CODEX_PID",
+                pid.map(|p| p.to_string()).unwrap_or_default(),
+            ),
+        ],
         std::time::Duration::from_secs(15),
     )?;
     if !result.status.success() {
@@ -603,46 +613,6 @@ if ($p.Count -gt 0) { 'busy' } else { 'idle' }
         "busy" => Ok(true),
         "idle" => Ok(false),
         _ => Err("无法确认 Codex 是否正在运行".into()),
-    }
-}
-
-#[cfg(target_os = "windows")]
-fn request_windows_quit(exe: &str) -> Result<(), String> {
-    // Close only the verified installation's main process in this Windows
-    // session. Do not terminate arbitrary ChatGPT-named apps or other users.
-    let script = r#"
-$session = [System.Diagnostics.Process]::GetCurrentProcess().SessionId
-$processes = @(Get-CimInstance Win32_Process -Filter "Name='ChatGPT.exe' OR Name='Codex.exe'" -ErrorAction Stop)
-foreach ($item in $processes) {
-  if ($item.SessionId -ne $session -or !$item.ExecutablePath -or
-      ![string]::Equals($item.ExecutablePath, $env:AIHUB_CODEX_EXE, [StringComparison]::OrdinalIgnoreCase) -or
-      ($item.CommandLine -and $item.CommandLine -match '(^|\s)--type=')) { continue }
-  $process = Get-Process -Id $item.ProcessId -ErrorAction SilentlyContinue
-  if (!$process) { continue }
-  [void]$process.CloseMainWindow()
-  Start-Sleep -Seconds 2
-  $current = Get-CimInstance Win32_Process -Filter ("ProcessId=" + $item.ProcessId) -ErrorAction SilentlyContinue
-  $remaining = Get-Process -Id $item.ProcessId -ErrorAction SilentlyContinue
-  # Electron may hide its window and continue in the tray after WM_CLOSE.
-  # End only the exact original, verified desktop process in this session;
-  # never force a window that refused to close or a reused process ID.
-  if ($current -and $remaining -and $current.CreationDate -eq $item.CreationDate -and
-      $current.SessionId -eq $session -and
-      [string]::Equals($current.ExecutablePath, $env:AIHUB_CODEX_EXE, [StringComparison]::OrdinalIgnoreCase) -and
-      $remaining.MainWindowHandle -eq [IntPtr]::Zero) {
-    Stop-Process -Id $item.ProcessId -Force -ErrorAction Stop
-  }
-}
-"#;
-    let result = powershell_with_timeout(
-        script,
-        &[("AIHUB_CODEX_EXE", exe.to_string())],
-        std::time::Duration::from_secs(20),
-    )?;
-    if result.status.success() {
-        Ok(())
-    } else {
-        Err("无法请求 Codex 正常退出".into())
     }
 }
 
@@ -855,6 +825,7 @@ pub(crate) async fn launch(
     language: &str,
     plugins: bool,
     executable_path: Option<&str>,
+    restart: bool,
 ) -> Result<LaunchOutcome, String> {
     let selected_path = executable_path.map(str::to_owned);
     let Some(install) =
@@ -886,78 +857,13 @@ pub(crate) async fn launch(
     } else {
         None
     };
-    let exe_for_check = install.exe.clone();
-    let stopped = tokio::task::spawn_blocking(move || {
-        prepare_restart(
-            || windows_running(&exe_for_check),
-            || request_windows_quit(&exe_for_check),
-            std::time::Duration::from_secs(20),
-            std::time::Duration::from_millis(250),
-        )
-    })
+    crate::codex_desktop::launcher::Installation {
+        path: install.exe.into(),
+        profile,
+        plugin_path: plugin_path.map(Into::into),
+        app_id: install.app_id,
+        scoped_alias: install.scoped_alias,
+    }
+    .launch(db, language, plugins, restart)
     .await
-    .map_err(|_| "无法检查 Codex Desktop".to_string())??;
-    if !stopped {
-        return Ok(outcome(
-            "already_running",
-            "not_requested",
-            "not_confirmed",
-            "未能自动退出 Codex，请保存工作并手动退出后重试。",
-        ));
-    }
-    crate::codex_desktop::prepare_language_preference(db, language).await;
-    let public_plugins =
-        crate::commands::codex_market::desktop_public_plugins_script(plugins).await;
-    let (renderer, inspector) = desktop_debug_ports(language, public_plugins.is_some())?;
-    let mut args = Vec::new();
-    if let Some(port) = renderer {
-        args.push("--remote-debugging-address=127.0.0.1".to_string());
-        args.push(format!("--remote-debugging-port={port}"));
-    }
-    if let Some(port) = inspector {
-        args.push(format!("--inspect=127.0.0.1:{port}"));
-    }
-    if language != "system" {
-        args.push(format!("--lang={language}"));
-    }
-    let pid = tokio::task::spawn_blocking(move || {
-        activate_windows_desktop(&install, &args, plugin_path.as_deref(), &profile)
-    })
-    .await
-    .map_err(|_| "无法启动 Codex Desktop".to_string())??;
-    let (locale_result, plugins_loaded) = apply_desktop_enhancements(
-        renderer,
-        inspector,
-        pid,
-        language,
-        "windows",
-        public_plugins.as_deref(),
-    )
-    .await;
-    let (status, locale, message) = if language == "system" {
-        ("started", "not_requested", "Codex 已启动。")
-    } else {
-        match locale_result {
-            Ok(true) => ("started", "applied", "已确认 Codex 界面语言。"),
-            Ok(false) => (
-                "partial",
-                "not_confirmed",
-                "Codex 已启动，界面语言尚未确认。",
-            ),
-            Err(reason) => {
-                log::debug!("Codex Windows locale was not confirmed: {reason}");
-                (
-                    "partial",
-                    "not_confirmed",
-                    "Codex 已启动，未能连接汉化接口。请完全退出后重试。",
-                )
-            }
-        }
-    };
-    Ok(outcome(
-        status,
-        locale,
-        desktop_plugin_status(plugins, plugins_loaded),
-        message,
-    ))
 }

@@ -29,10 +29,17 @@ export function manifestName(version) {
   return major > 1 || (major === 1 && minor >= 1) ? 'latest-v2.json' : 'latest.json'
 }
 export function formatsForVersion(version) {
+  const feed = manifestName(version)
   const [major, minor, patch] = version.split('.').map(Number)
+  // Legacy portable clients check their own target, then open the release page manually.
+  if (major > 1 || (major === 1 && (minor > 2 || (minor === 2 && patch >= 4))))
+    return { ...formats, 'windows-x86_64-portable': formats['windows-x86_64-nsis'] }
   return Object.fromEntries(Object.entries(formats).filter(([target]) =>
-    manifestName(version) === 'latest.json' || major > 1 || minor > 1 || (minor === 1 && patch >= 3) || !target.startsWith('linux-')
+    feed === 'latest.json' || minor > 1 || (minor === 1 && patch >= 3) || !target.startsWith('linux-')
   ))
+}
+export function releaseSuffixes(version) {
+  return [...new Set(Object.values(formatsForVersion(version)))]
 }
 export async function generateManifest(
   directory,

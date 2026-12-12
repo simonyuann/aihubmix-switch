@@ -21,6 +21,37 @@ beforeEach(() => {
 });
 
 describe("Codex Desktop controls", () => {
+  it.each(["取消", "确认重启"])("requires explicit consent for restart: %s", async (choice) => {
+    const path = "D:/Apps/Codex/ChatGPT.exe";
+    setCodexDesktopPreferences({ executablePath: path });
+    backend.invoke.mockResolvedValueOnce({ installed: true, running: true, platform: "windows" })
+      .mockResolvedValueOnce({ status: "confirm_restart" })
+      .mockResolvedValueOnce({ status: "started", locale: "applied" });
+    render(<CodexDesktopControls />);
+    fireEvent.click(screen.getByRole("button", { name: "启动 Codex" }));
+    const button = await screen.findByRole("button", { name: choice });
+    expect(backend.invoke).toHaveBeenCalledTimes(2);
+    fireEvent.click(button);
+    if (choice === "取消") {
+      expect(backend.invoke).toHaveBeenCalledTimes(2);
+    } else {
+      expect(backend.invoke).toHaveBeenLastCalledWith("launch_codex_desktop", {
+        executablePath: path, restart: true, language: "zh-CN", plugins: false,
+      });
+      expect(await screen.findByRole("status")).toHaveTextContent("已确认 Codex");
+    }
+  });
+
+  it("reports a missing window without claiming launch success", async () => {
+    const message = "Codex 进程已启动，但未检测到窗口，请检查桌面和托盘。";
+    backend.invoke.mockResolvedValueOnce({ installed: true, platform: "windows" })
+      .mockRejectedValueOnce(message);
+    render(<CodexDesktopControls />);
+    fireEvent.click(screen.getByRole("button", { name: "启动 Codex" }));
+    expect(await screen.findByRole("status")).toHaveTextContent(message);
+    expect(screen.getByRole("button", { name: "启动 Codex" })).toBeEnabled();
+  });
+
   it("clears the loading state without showing a success message", async () => {
     setCodexDesktopPreferences({ language: "system", plugins: true, executablePath: "" });
     backend.invoke.mockImplementation((command: string) => command === "codex_desktop_status"

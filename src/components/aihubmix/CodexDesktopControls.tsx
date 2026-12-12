@@ -3,6 +3,7 @@ import { LoaderCircle, Play, Puzzle } from "lucide-react";
 import { codexMarketError } from "@/lib/codexPluginMarket";
 import { isLinux } from "@/lib/platform";
 import { Button } from "@/components/ui/button";
+import { ConfirmDialog } from "@/components/ConfirmDialog";
 import { CodexPluginMarketDialog } from "@/components/aihubmix/CodexPluginMarketDialog";
 import {
   codexDesktop,
@@ -45,6 +46,16 @@ function startMessage(
 }
 
 const safeLaunchErrors = new Set([
+  "Codex 启动组件不可用，请重新安装 AIHub。",
+  "Codex 启动超时，请检查桌面和托盘。",
+  "Codex 启动后提前退出，请检查桌面程序。",
+  "无法确认正在运行的 Codex 来源，请手动退出后重试。",
+  "未检测到 Codex 主进程，请检查安装是否完整。",
+  "Codex 进程已启动，但未检测到窗口，请检查桌面和托盘。",
+  "无法准备 Codex 上传代理，请检查代理设置后重试。",
+  "读取 Codex 模型目录超时，请检查所选程序后重试。",
+  "Microsoft Store 版 Codex 使用默认数据目录。请在 AIHub 设置中恢复默认 Codex 目录，或选择独立安装的 Codex Desktop。",
+  "未找到桌面插件启动入口，请在 Windows 设置中启用 ChatGPT 的应用执行别名，或从 AIHub 管理插件",
   "无法读取所选 Codex 的模型目录，请更新完整解压包后重试。",
   "无法读取 Codex 模型目录",
   "无法更新 Codex 模型目录",
@@ -75,6 +86,8 @@ export function CodexDesktopControls() {
   const [status, setStatus] = useState<CodexDesktopStatus | null>(null);
   const [message, setMessage] = useState("");
   const [launching, setLaunching] = useState(false);
+  const [pendingRestart, setPendingRestart] =
+    useState<CodexDesktopPreferences | null>(null);
 
   useEffect(() => {
     let active = true;
@@ -91,18 +104,19 @@ export function CodexDesktopControls() {
     };
   }, [preferences.executablePath]);
 
-  async function launch() {
+  async function launch(confirmed?: CodexDesktopPreferences) {
     if (launching) return;
     setLaunching(true);
     setMessage("");
     try {
-      const result = await codexDesktop.launch(preferences);
-      setMessage(startMessage(result, preferences, status?.platform));
-      if (
-        result.status === "started" ||
-        result.status === "partial" ||
-        result.status === "already_running"
-      ) {
+      const selected = confirmed ?? preferences;
+      const result = await codexDesktop.launch(selected, !!confirmed);
+      if (result.status === "confirm_restart") {
+        setPendingRestart(selected);
+        return;
+      }
+      setMessage(startMessage(result, selected, status?.platform));
+      if (result.status === "started") {
         setStatus((old) => ({
           installed: true,
           running: true,
@@ -128,6 +142,24 @@ export function CodexDesktopControls() {
 
   return (
     <div className="mt-3 flex flex-wrap items-center gap-x-4 gap-y-2">
+      <ConfirmDialog
+        isOpen={pendingRestart !== null}
+        title="重启 Codex？"
+        message={
+          "Codex 正在运行。重启会中断当前任务，请先保存工作。" +
+          (status?.platform === "windows"
+            ? "如关闭窗口后仍在托盘运行，将结束该副本的后台进程。"
+            : "")
+        }
+        confirmText="确认重启"
+        cancelText="取消"
+        variant="info"
+        onCancel={() => setPendingRestart(null)}
+        onConfirm={() => {
+          setPendingRestart(null);
+          if (pendingRestart) void launch(pendingRestart);
+        }}
+      />
       {(message || idle) && (
         <p
           role="status"

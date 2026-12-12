@@ -1,8 +1,7 @@
 import { execFileSync } from 'node:child_process'
 import { mkdtemp, readFile, readdir, rm } from 'node:fs/promises'
-import { join, resolve } from 'node:path'
+import { dirname, join, resolve } from 'node:path'
 import { tmpdir } from 'node:os'
-import { existsSync } from 'node:fs'
 import { selectReleaseFile } from './select-release-file.mjs'
 const target = process.argv[2]
 const { version } = JSON.parse(await readFile(new URL('../package.json', import.meta.url), 'utf8'))
@@ -18,15 +17,18 @@ function check(file, expected) {
   const mode = execFileSync(resolve(file), ['--print-update-install-mode'], {
     encoding: 'utf8', env: { ...process.env, APPIMAGE_EXTRACT_AND_RUN: '1' }, timeout: 60000
   }).trim()
-  if (mode !== (expected === 'portable' ? 'manual' : 'automatic'))
+  if (mode !== 'automatic')
     throw new Error(`Wrong update install mode for ${expected}: ${mode}`)
+  if (expected === 'nsis' || expected === 'app') {
+    const launcher = resolve(dirname(file), expected === 'nsis' ? 'codex-launcher.exe' : 'codex-launcher')
+    const report = execFileSync(launcher, ['--launch', join(dirname(launcher), 'missing.app')], {
+      encoding: 'utf8', timeout: 10000
+    })
+    if (JSON.parse(report).status !== 'invalid') throw new Error('Invalid packaged Codex launcher response')
+  }
   console.log(`Native update format verified: ${expected}`)
 }
 if (target.includes('windows')) {
-  const portable = selectReleaseFile(await readdir('artifacts'), version, '-portable.exe')
-  if (existsSync(join('artifacts', 'portable.ini')))
-    throw new Error('Portable regression must run without portable.ini')
-  check(join('artifacts', portable), 'portable')
   // Tauri restores the raw executable after bundling. Inspect the actual installer payload.
   const folder = join(release, 'bundle', 'nsis')
   const installer = selectReleaseFile(await readdir(folder), version, '.exe')

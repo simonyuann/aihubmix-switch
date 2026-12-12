@@ -1828,6 +1828,7 @@ fn codex_bundled_models_command(candidate: &Path) -> Command {
 /// 没跑出 Codex 自带的模型列表。
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) enum CodexBundledModelsError {
+    Timeout,
     /// 每个候选都启动不了：本机找不到 Codex 命令行。
     NoCli,
     /// 找到了命令行，但没跑出能用的列表（退出码非零、输出不是 JSON、列表为空）。带最后
@@ -1839,6 +1840,7 @@ impl std::fmt::Display for CodexBundledModelsError {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {
             Self::NoCli => f.write_str("本机找不到 Codex 命令行"),
+            Self::Timeout => f.write_str("读取 Codex 模型目录超时，请检查所选程序后重试。"),
             Self::Failed(detail) => f.write_str(detail),
         }
     }
@@ -1883,9 +1885,15 @@ fn first_bundled_catalog<T>(
     let mut failure = None;
     for candidate in candidates {
         let candidate_label = candidate.to_string_lossy();
-        let output = match codex_bundled_models_command(&candidate).output() {
+        let output = match crate::commands::probe_command_output(
+            codex_bundled_models_command(&candidate),
+            std::time::Duration::from_secs(10),
+        ) {
             Ok(output) => output,
             Err(err) if err.kind() == std::io::ErrorKind::NotFound => continue,
+            Err(err) if err.kind() == std::io::ErrorKind::TimedOut => {
+                return Err(CodexBundledModelsError::Timeout);
+            }
             Err(err) => {
                 log::debug!("failed to run `{candidate_label} debug models --bundled`: {err}");
                 failure = Some(format!("`{candidate_label}` 启动失败: {err}"));

@@ -102,8 +102,7 @@ fn portable_zip_url(version: &str, _arm64: bool) -> Option<String> {
     ))
 }
 
-/// 便携版更新：直接下载对应架构的新版压缩包（解压覆盖即可，数据在 ~/.aihubmix-switch 不受影响）。
-/// 不做原地替换自身 exe：那样很容易被杀毒软件当成病毒拦截。
+/// 旧便携版用户从发布页手动下载安装包。
 #[tauri::command]
 pub async fn open_portable_update_download(
     handle: AppHandle,
@@ -4206,6 +4205,27 @@ fn isolate_child_process_group(cmd: &mut std::process::Command) {
             Ok(())
         });
     }
+}
+
+pub(crate) fn probe_command_output(
+    mut command: std::process::Command,
+    timeout: std::time::Duration,
+) -> std::io::Result<std::process::Output> {
+    use std::process::Stdio;
+    #[cfg(not(windows))]
+    isolate_child_process_group(&mut command);
+    let child = command
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()?;
+    let deadline = CommandDeadline::from_timeout(Some(timeout));
+    wait_child_output(child, deadline).map_err(|error| {
+        if deadline.is_some_and(|d| error == d.timeout_error()) {
+            std::io::Error::new(std::io::ErrorKind::TimedOut, error)
+        } else {
+            std::io::Error::other(error)
+        }
+    })
 }
 
 fn wait_child_output(

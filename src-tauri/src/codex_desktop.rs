@@ -5,6 +5,9 @@
 //! This module never reads Codex credentials or modifies the installed app.
 
 use serde::{Deserialize, Serialize};
+#[cfg(any(target_os = "macos", target_os = "windows"))]
+#[path = "codex_launcher.rs"]
+pub(crate) mod launcher;
 #[cfg(any(target_os = "macos", test))]
 use std::path::Path;
 use std::{
@@ -59,37 +62,6 @@ pub(crate) fn outcome(status: &str, locale: &str, plugins: &str, message: &str) 
         locale: locale.into(),
         plugins: plugins.into(),
         message: message.into(),
-    }
-}
-
-/// Request a quit once, and never launch another instance until the previous
-/// one is actually gone. A visible window that refuses to close is not forced.
-#[cfg(any(target_os = "macos", target_os = "windows", test))]
-pub(crate) fn prepare_restart<C, Q>(
-    mut running: C,
-    mut request_quit: Q,
-    timeout: Duration,
-    interval: Duration,
-) -> Result<bool, String>
-where
-    C: FnMut() -> Result<bool, String>,
-    Q: FnMut() -> Result<(), String>,
-{
-    if !running()? {
-        return Ok(true);
-    }
-    request_quit()?;
-    let deadline = std::time::Instant::now() + timeout;
-    loop {
-        if !running()? {
-            return Ok(true);
-        }
-        if std::time::Instant::now() >= deadline {
-            return Ok(false);
-        }
-        std::thread::sleep(
-            interval.min(deadline.saturating_duration_since(std::time::Instant::now())),
-        );
     }
 }
 
@@ -241,36 +213,6 @@ fn any_known_install_running() -> Result<bool, String> {
     Ok(false)
 }
 
-#[cfg(target_os = "macos")]
-fn request_macos_quit() -> Result<(), String> {
-    use objc2_app_kit_03::NSRunningApplication;
-    let mut seen = std::collections::HashSet::new();
-    for bundle in install_candidates()
-        .into_iter()
-        .filter_map(|p| p.canonicalize().ok())
-    {
-        if read_plist(&bundle, "CFBundleIdentifier").as_deref() != Some("com.openai.codex") {
-            continue;
-        }
-        let pids = running_processes(&bundle)?;
-        if pids.is_empty() {
-            continue;
-        }
-        // Do not send a quit request to an untrusted lookalike application.
-        valid_install(&bundle).ok_or("无法确认正在运行的 Codex 来源，请手动退出后重试")?;
-        for pid in pids {
-            if seen.insert(pid) {
-                if let Some(app) = NSRunningApplication::runningApplicationWithProcessIdentifier(
-                    pid as libc::pid_t,
-                ) {
-                    let _ = app.terminate();
-                }
-            }
-        }
-    }
-    Ok(())
-}
-
 #[tauri::command]
 pub async fn select_codex_desktop_installation(
     state: tauri::State<'_, crate::store::AppState>,
@@ -291,9 +233,12 @@ async fn refresh_desktop_model_catalog(
     let cli = tokio::task::spawn_blocking(move || {
         let cli = detected_codex_cli(executable_path.as_deref())?;
         if let Some(cli) = &cli {
-            crate::codex_config::check_codex_desktop_model_catalog(cli).map_err(|_| {
-                "无法读取所选 Codex 的模型目录，请更新完整解压包后重试。".to_string()
-            })?;
+            crate::codex_config::check_codex_desktop_model_catalog(cli).map_err(
+                |error| match error {
+                    crate::codex_config::CodexBundledModelsError::Timeout => error.to_string(),
+                    _ => "无法读取所选 Codex 的模型目录，请更新完整解压包后重试。".to_string(),
+                },
+            )?;
         }
         Ok::<_, String>(cli.map(|path| path.to_string_lossy().into_owned()))
     })
@@ -1058,6 +1003,7 @@ async fn launch_macos(
     db: std::sync::Arc<crate::database::Database>,
     language: &str,
     plugins: bool,
+    restart: bool,
 ) -> Result<LaunchOutcome, String> {
     let Some(bundle) = find_install() else {
         return Ok(outcome(
@@ -1074,110 +1020,13 @@ async fn launch_macos(
     } else {
         None
     };
-    let stopped = tokio::task::spawn_blocking(|| {
-        prepare_restart(
-            any_known_install_running,
-            request_macos_quit,
-            Duration::from_secs(20),
-            Duration::from_millis(250),
-        )
-    })
+    launcher::Installation {
+        path: bundle,
+        profile: crate::codex_config::get_codex_config_dir(),
+        plugin_path,
+    }
+    .launch(db, language, plugins, restart)
     .await
-    .map_err(|_| "无法检查 Codex 退出状态".to_string())?;
-    if !matches!(stopped, Ok(true)) {
-        return Ok(outcome(
-            "already_running",
-            "not_requested",
-            "not_confirmed",
-            "未能自动退出 Codex，请保存工作并手动退出后重试。",
-        ));
-    }
-    prepare_language_preference(db, language).await;
-    let public_plugins =
-        crate::commands::codex_market::desktop_public_plugins_script(plugins).await;
-    let (renderer, inspector) = desktop_debug_ports(language, public_plugins.is_some())?;
-    let mut command = std::process::Command::new("/usr/bin/open");
-    // The marketplace installer and provider switcher both use this exact
-    // Codex home. LaunchServices does not necessarily inherit our process
-    // environment, so pass it explicitly to this child application only.
-    let codex_home = codex_home_env_argument(&crate::codex_config::get_codex_config_dir());
-    command.arg("-n").arg("--env").arg(codex_home);
-    if let Some(path) = plugin_path {
-        let mut value = std::ffi::OsString::from("PATH=");
-        value.push(path);
-        command.arg("--env").arg(value);
-    }
-    command.arg(&bundle);
-    if let Some(renderer) = renderer {
-        command
-            .arg("--args")
-            .arg("--remote-debugging-address=127.0.0.1")
-            .arg(format!("--remote-debugging-port={renderer}"));
-        if let Some(inspector) = inspector {
-            command.arg(format!("--inspect=127.0.0.1:{inspector}"));
-        }
-        if language != "system" {
-            command.arg(format!("--lang={language}"));
-        }
-    }
-    let status = command
-        .stdout(std::process::Stdio::null())
-        .stderr(std::process::Stdio::null())
-        .status()
-        .map_err(|_| "无法启动 Codex")?;
-    if !status.success() {
-        return Err("无法启动 Codex，请检查安装是否完整".into());
-    }
-    let mut pid = None;
-    for _ in 0..100 {
-        if let Some(found) = running_processes(&bundle)?.first().copied() {
-            pid = Some(found);
-            break;
-        }
-        tokio::time::sleep(Duration::from_millis(100)).await;
-    }
-    let Some(pid) = pid else {
-        return Ok(outcome(
-            "partial",
-            "not_confirmed",
-            "not_confirmed",
-            if renderer.is_some() {
-                "已请求启动 Codex，但无法确认进程或关闭调试接口；请检查桌面。其他本机进程可能访问该接口，退出 Codex 后关闭。"
-            } else {
-                "已请求启动 Codex，但无法确认进程；请检查桌面。"
-            },
-        ));
-    };
-    let (locale_result, plugins_loaded) = apply_desktop_enhancements(
-        renderer,
-        inspector,
-        pid,
-        language,
-        "macos",
-        public_plugins.as_deref(),
-    )
-    .await;
-    let locale = if language == "system" {
-        "not_requested"
-    } else if locale_result.unwrap_or(false) {
-        "applied"
-    } else {
-        "not_confirmed"
-    };
-    let partial = locale == "not_confirmed";
-    let message = if partial {
-        "Codex 已启动，界面语言尚未确认。本机其他进程可能访问增强调试接口，退出 Codex 后关闭。"
-    } else if locale == "applied" {
-        "Codex 已启动并确认语言设置。本机其他进程可能访问增强调试接口，退出 Codex 后关闭。"
-    } else {
-        "Codex 已启动。"
-    };
-    Ok(outcome(
-        if partial { "partial" } else { "started" },
-        locale,
-        desktop_plugin_status(plugins, plugins_loaded),
-        message,
-    ))
 }
 
 pub(crate) const COMPUTER_USE_PLUGIN_LINK: &str = "codex://plugins/computer-use@openai-bundled";
@@ -1257,7 +1106,10 @@ pub async fn launch_codex_desktop(
     language: String,
     plugins: bool,
     executable_path: Option<String>,
+    restart: Option<bool>,
 ) -> Result<LaunchOutcome, String> {
+    #[cfg(not(any(target_os = "macos", target_os = "windows")))]
+    let _ = restart;
     let _guard = gate()
         .try_lock()
         .map_err(|_| "Codex 正在启动或复制，请稍候。")?;
@@ -1269,16 +1121,26 @@ pub async fn launch_codex_desktop(
     #[cfg(target_os = "windows")]
     {
         refresh_desktop_model_catalog(&state, executable_path.clone()).await?;
-        crate::mode::controller::attach_codex_upload_route(&state).await?;
+        crate::mode::controller::attach_codex_upload_route(&state)
+            .await
+            .map_err(|_| "无法准备 Codex 上传代理，请检查代理设置后重试。")?;
     }
     #[cfg(target_os = "macos")]
-    let result = launch_macos(state.db.clone(), &language, plugins).await?;
+    let result = launch_macos(
+        state.db.clone(),
+        &language,
+        plugins,
+        restart.unwrap_or(false),
+    )
+    .await?;
     #[cfg(any(target_os = "windows", target_os = "linux"))]
     let result = crate::codex_desktop_platform::launch(
         state.db.clone(),
         &language,
         plugins,
         executable_path.as_deref(),
+        #[cfg(target_os = "windows")]
+        restart.unwrap_or(false),
     )
     .await?;
     #[cfg(not(any(target_os = "macos", target_os = "windows", target_os = "linux")))]
@@ -1298,6 +1160,15 @@ pub async fn launch_codex_desktop(
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[cfg(unix)]
+    #[test]
+    fn stalled_catalog_probe_times_out() {
+        let mut command = std::process::Command::new("/bin/sleep");
+        command.arg("5");
+        let err =
+            crate::commands::probe_command_output(command, Duration::from_millis(100)).unwrap_err();
+        assert_eq!(err.kind(), std::io::ErrorKind::TimedOut);
+    }
     #[tokio::test(start_paused = true)]
     async fn desktop_locale_rechecks_a_reloaded_page_and_bounds_unconfirmed_results() {
         use std::cell::Cell;
@@ -1346,83 +1217,6 @@ mod tests {
         assert!(desktop_language_patch("system").is_none());
         assert!(patch.apply(path, Some(b"[broken")).is_err());
     }
-
-    #[test]
-    fn restart_does_not_request_quit_when_already_stopped() {
-        let mut quits = 0;
-        let result = prepare_restart(
-            || Ok(false),
-            || {
-                quits += 1;
-                Ok(())
-            },
-            Duration::ZERO,
-            Duration::ZERO,
-        );
-        assert_eq!(result, Ok(true));
-        assert_eq!(quits, 0);
-    }
-
-    #[test]
-    fn restart_waits_for_a_graceful_quit() {
-        let mut checks = 0;
-        let mut quits = 0;
-        let result = prepare_restart(
-            || {
-                checks += 1;
-                Ok(checks < 3)
-            },
-            || {
-                quits += 1;
-                Ok(())
-            },
-            Duration::from_secs(1),
-            Duration::ZERO,
-        );
-        assert_eq!(result, Ok(true));
-        assert_eq!(quits, 1);
-        assert_eq!(checks, 3);
-    }
-
-    #[test]
-    fn restart_refuses_to_launch_if_quit_is_cancelled_or_fails() {
-        let mut quits = 0;
-        let result = prepare_restart(
-            || Ok(true),
-            || {
-                quits += 1;
-                Ok(())
-            },
-            Duration::ZERO,
-            Duration::ZERO,
-        );
-        assert_eq!(result, Ok(false));
-        assert_eq!(quits, 1);
-        let result = prepare_restart(
-            || Ok(true),
-            || Err("quit request failed".into()),
-            Duration::ZERO,
-            Duration::ZERO,
-        );
-        assert_eq!(result, Err("quit request failed".into()));
-    }
-
-    #[test]
-    fn restart_fails_closed_when_process_state_is_unknown() {
-        let mut quits = 0;
-        let result = prepare_restart(
-            || Err("state unavailable".into()),
-            || {
-                quits += 1;
-                Ok(())
-            },
-            Duration::ZERO,
-            Duration::ZERO,
-        );
-        assert_eq!(result, Err("state unavailable".into()));
-        assert_eq!(quits, 0);
-    }
-
     #[test]
     fn debug_target_cannot_escape_verified_loopback_port() {
         assert!(allowed_ws_url(

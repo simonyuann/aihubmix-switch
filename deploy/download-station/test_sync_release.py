@@ -47,6 +47,26 @@ class SyncReleaseTests(unittest.TestCase):
     def tearDown(self):
         self.temp.cleanup()
 
+    def test_installer_only_feed_validates_both_windows_targets(self):
+        directory = Path(self.temp.name)
+        tag = 'v1.2.4'
+        platforms = {}
+        for target, (folder, suffix) in formats_for_version(tag).items():
+            name = f'AIHubMix-Switch_1.2.4_{suffix}'
+            (directory / folder).mkdir(exist_ok=True)
+            (directory / folder / name).write_bytes(b'package')
+            (directory / folder / (name + '.sig')).write_text('c2ln')
+            platforms[target] = {'url': f'https://dl.csmy.fun{PREFIX}{tag}/{name}', 'signature': 'c2ln'}
+        feed = directory / manifest_name(tag)
+        feed.write_text(json.dumps({'version': '1.2.4', 'platforms': platforms}))
+        prepare_feed(directory, tag)
+        self.assertEqual(platforms['windows-x86_64-portable'], platforms['windows-x86_64-nsis'])
+        self.assertEqual(len(list((directory / 'Windows').glob('*.exe'))), 1)
+        platforms['windows-x86_64-portable']['signature'] = 'YmFk'
+        feed.write_text(json.dumps({'version': '1.2.4', 'platforms': platforms}))
+        with self.assertRaises(ValueError):
+            prepare_feed(directory, tag)
+
     def test_cc_feed_accepts_complete_linux_pair_and_rejects_partial_pair(self):
         directory = Path(self.temp.name) / 'feed'
         directory.mkdir()

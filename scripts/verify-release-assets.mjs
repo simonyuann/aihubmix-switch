@@ -1,7 +1,7 @@
 import { readFile, readdir, stat } from 'node:fs/promises'
 import { createHash } from 'node:crypto'
 import { join } from 'node:path'
-import { formatsForVersion, manifestName } from './generate-update-manifest.mjs'
+import { releaseSuffixes, manifestName } from './generate-update-manifest.mjs'
 const directory = process.argv[2] || 'artifacts'
 const release = JSON.parse(await readFile(process.argv[3] || 'release-info.json', 'utf8'))
 const { version } = JSON.parse(await readFile('package.json', 'utf8'))
@@ -11,7 +11,7 @@ const names = (await readdir(directory)).sort()
 const expected = [
   'SHA256SUMS.txt', manifestName(version),
   ...['macos-arm64.dmg', 'macos-x64.dmg'].map(suffix => `AIHubMix-Switch_${version}_${suffix}`),
-  ...Object.values(formatsForVersion(version)).flatMap(suffix =>
+  ...releaseSuffixes(version).flatMap(suffix =>
     ['', '.sig'].map(extra => `AIHubMix-Switch_${version}_${suffix}${extra}`)
   )
 ].sort()

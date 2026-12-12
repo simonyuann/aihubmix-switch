@@ -14,5 +14,12 @@ with different settings exports and verifies visible shell controls after reload
 
 AIHubMix Switch provides `balance-error.js` to localize balance errors.
 
+`src-tauri/codex-launcher` also vendors the Windows and macOS launch,
+discovery and shutdown sources from the same MIT-licensed revision
+`f693bb4b9519f1d5c11cb902eeb76b1a9aa3afb1`. AIHub supplies the headless
+entry points, session and identity checks, launch environment and window
+confirmation. The host retains its verified DevTools transport for language
+and plugin scripts. No upstream GUI or updater is bundled.
+
 These assets are loaded into the user's running Codex process only when the
 user explicitly selects a language and starts Codex from AIHubMix Switch.

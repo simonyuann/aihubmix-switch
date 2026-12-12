@@ -3,13 +3,21 @@ import assert from 'node:assert/strict'
 import { mkdtemp, readFile, writeFile, rm } from 'node:fs/promises'
 import { join } from 'node:path'
 import { tmpdir } from 'node:os'
-import { applicationUpdatePrefix, formats, formatsForVersion, generateManifest, manifestName, packageUrl } from '../scripts/generate-update-manifest.mjs'
+import { applicationUpdatePrefix, formats, formatsForVersion, generateManifest, manifestName, packageUrl, releaseSuffixes } from '../scripts/generate-update-manifest.mjs'
 import { verifyUpdateSignature } from '../scripts/verify-update-signature.mjs'
 const folder = new URL('../src-tauri/fixtures/updater/', import.meta.url)
 const payload = await readFile(new URL('payload.bin', folder))
 const signature = (await readFile(new URL('payload.sig', folder), 'utf8')).trim()
 const key = (await readFile(new URL('public.key', folder), 'utf8')).trim()
 const version = '0.2.3'
+
+test('Windows ships one installer while older portable clients can find it', () => {
+  assert.deepEqual(formatsForVersion('1.2.3'), formats)
+  for (const v of ['1.2.4', '1.3.0', '2.0.0']) {
+    assert.equal(formatsForVersion(v)['windows-x86_64-portable'], 'windows-x64-setup.exe')
+    assert.deepEqual(releaseSuffixes(v).filter(s => s.startsWith('windows-')), ['windows-x64-setup.exe'])
+  }
+})
 
 test('real Tauri signatures reject altered contents, announced versions and trusted comments', () => {
   verifyUpdateSignature(payload, signature, key, version)

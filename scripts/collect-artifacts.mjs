@@ -47,13 +47,12 @@ if (platform.startsWith('macos')) {
   const folder = join(release, 'bundle', 'nsis')
   const file = selectReleaseFile(await readdir(folder), version, '.exe')
   await copyFile(join(folder, file), join('artifacts', `${prefix}-setup.exe`))
-  await access(join('artifacts', `${prefix}-portable.exe`))
 }
 const updaterSuffixes = platform.startsWith('macos')
   ? ['.app.tar.gz']
   : platform === 'linux-x64'
     ? ['.AppImage', '.deb']
-    : ['-setup.exe', '-portable.exe']
+    : ['-setup.exe']
 if (!process.env.TAURI_SIGNING_PRIVATE_KEY || !process.env.TAURI_SIGNING_PRIVATE_KEY_PASSWORD)
   throw new Error('Updater signing credentials are not configured')
 for (const suffix of updaterSuffixes) {

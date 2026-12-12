@@ -20,6 +20,7 @@ export interface CodexDesktopStatus {
 export interface CodexDesktopLaunchResult {
   status:
     | "started"
+    | "confirm_restart"
     | "already_running"
     | "not_installed"
     | "unsupported"
@@ -112,8 +113,9 @@ export const codexDesktop = {
     invoke<void>("open_codex_computer_use", {
       executablePath: getCodexDesktopPreferences().executablePath,
     }),
-  launch: (preferences: CodexDesktopPreferences) =>
+  launch: (preferences: CodexDesktopPreferences, restart = false) =>
     invoke<CodexDesktopLaunchResult>("launch_codex_desktop", {
+      ...(restart ? { restart } : {}),
       language: preferences.language,
       plugins: preferences.plugins,
       executablePath: preferences.executablePath,
