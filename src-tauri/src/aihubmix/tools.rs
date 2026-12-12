@@ -30,6 +30,14 @@ fn compatible(app: &AppType, platform: &str) -> bool {
         _ => matches!(platform, "openai" | "openai_chat" | "anthropic"),
     }
 }
+fn needs_local_route(app: &AppType, official: bool) -> bool {
+    !official
+        && matches!(
+            app,
+            AppType::Claude | AppType::Codex | AppType::ClaudeDesktop
+        )
+}
+
 fn service_id(app: &str, user: i64, group: i64) -> String {
     format!(
         "{}-service-{group}",
@@ -661,19 +669,26 @@ pub(super) async fn dispatch(
             .raw(Method::GET, "/v1/models", None, Some(&key))
             .await?;
         let mut models = service::parse_models(&service::unwrap_response(status, value)?);
-        if app == AppType::Codex && super::draft::protocol(&kind) != "openai" {
+        let mut group_manifest = Value::Null;
+        let previous = existing.as_ref().filter(|p| {
+            app == AppType::Codex
+                && crate::codex_config::extract_codex_auth_api_key(&p.settings_config["auth"])
+                    .as_deref()
+                    == Some(key.as_str())
+        });
+        if app == AppType::Codex {
             if let Ok((200, manifest)) = backend
                 .raw(Method::GET, service::CODEX_MODELS_PATH, None, Some(&key))
                 .await
             {
-                service::fill_group_windows(&mut models, &manifest);
+                if super::draft::protocol(&kind) == "openai" {
+                    group_manifest = manifest;
+                } else {
+                    service::fill_group_windows(&mut models, &manifest);
+                }
             }
             // An unavailable manifest must not erase the same card's known windows.
-            if let Some(previous) = existing.as_ref().filter(|p| {
-                crate::codex_config::extract_codex_auth_api_key(&p.settings_config["auth"])
-                    .as_deref()
-                    == Some(key.as_str())
-            }) {
+            if let Some(previous) = previous {
                 let previous_rows = previous.settings_config["modelCatalog"]["models"].as_array();
                 let windows: std::collections::HashMap<_, _> = previous_rows
                     .into_iter()
@@ -694,6 +709,13 @@ pub(super) async fn dispatch(
             return Err("此 API 没有可用模型，请检查 Key 与模型服务".into());
         }
         let mut p = super::draft::catalog(&app_name, &kind, &key, &models, &id)?;
+        if app == AppType::Codex && super::draft::protocol(&kind) == "openai" {
+            service::attach_group_windows(
+                &mut p.settings_config["modelCatalog"],
+                &group_manifest,
+                previous.map(|p| &p.settings_config["modelCatalog"]),
+            );
+        }
         p.name = format!("AIHubMix · {}", string(group, "name"));
         if app == AppType::Codex
             && existing
@@ -749,26 +771,7 @@ pub(super) async fn dispatch(
         persist_key_binding(&mut backend.store, &id, key_id)?;
     }
     if command == "start-tool-card" {
-        let needs_route = !official
-            && matches!(
-                app,
-                AppType::Claude | AppType::Codex | AppType::ClaudeDesktop
-            )
-            && (app == AppType::Codex
-                && (super::image_models::selected(&provider).is_some()
-                    || cfg!(target_os = "windows")
-                        && super::native_imagegen::supported(&provider))
-                || app == AppType::ClaudeDesktop
-                || app == AppType::Claude
-                || provider
-                    .meta
-                    .as_ref()
-                    .and_then(|m| m.api_format.as_deref())
-                    .is_some_and(|f| {
-                        f != "anthropic" && app == AppType::Claude
-                            || matches!(f, "anthropic" | "openai_chat") && app == AppType::Codex
-                    }));
-        if needs_route {
+        if needs_local_route(&app, official) {
             crate::mode::controller::enter_with_route(state, &app, false, Some(&id)).await?;
         } else {
             if crate::mode::current::is_proxy(&app) {
@@ -818,6 +821,13 @@ pub(super) async fn dispatch(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn platform_codex_routes_uploads_but_official_stays_direct() {
+        assert!(needs_local_route(&AppType::Codex, false));
+        assert!(!needs_local_route(&AppType::Codex, true));
+        assert!(!needs_local_route(&AppType::Gemini, false));
+    }
 
     #[tokio::test]
     #[serial_test::serial]

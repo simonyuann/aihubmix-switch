@@ -1417,6 +1417,7 @@ fn codex_catalog_model_entry(
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 struct CodexCatalogModelSpec {
     model: String,
+    group_window: Option<(u64, u64)>,
     /// Explicit user value only. Entries fall back to the model id — except
     /// official vendor catalog entries, which keep the vendor's display name.
     display_name: Option<String>,
@@ -1538,6 +1539,10 @@ fn codex_catalog_model_specs(settings: &Value) -> Vec<CodexCatalogModelSpec> {
 
         specs.push(CodexCatalogModelSpec {
             model: model.to_string(),
+            group_window: model_config
+                .get("groupWindow")
+                .and_then(|v| serde_json::from_value::<(u64, u64)>(v.clone()).ok())
+                .filter(|(window, max)| *window > 0 && window <= max),
             display_name,
             context_window,
             supports_parallel_tool_calls,
@@ -2560,7 +2565,13 @@ fn codex_catalog_from_specs_for_row(
                 ),
             };
             if configured_context_window.is_none() && spec.context_window.is_none() {
-                if let Some(known) = known {
+                let exact = found.is_some_and(|v| v["slug"] == spec.model)
+                    || known.is_some_and(|v| v["slug"] == spec.model);
+                if let Some((window, max)) = spec.group_window.filter(|_| !exact) {
+                    entry["context_window"] = json!(window);
+                    entry["max_context_window"] = json!(max);
+                    entry["auto_compact_token_limit"] = Value::Null;
+                } else if let Some(known) = known {
                     for key in [
                         "context_window",
                         "max_context_window",
@@ -4049,6 +4060,7 @@ experimental_bearer_token = "stale-table-key"
         let mut template = json!({ "slug": "gpt-5.5" });
         fill_template_fields_from_static(&mut template);
         let specs = vec![CodexCatalogModelSpec {
+            group_window: None,
             model: "k3".to_string(),
             display_name: Some("Kimi K3".to_string()),
             context_window: Some(262_144),
@@ -4656,6 +4668,7 @@ experimental_bearer_token = "stale-table-key"
         });
         let specs = vec![
             CodexCatalogModelSpec {
+                group_window: None,
                 model: "gpt-5.4".to_string(),
                 display_name: Some("GPT 5.4".to_string()),
                 context_window: Some(128_000),
@@ -4666,6 +4679,7 @@ experimental_bearer_token = "stale-table-key"
                 default_reasoning_level: None,
             },
             CodexCatalogModelSpec {
+                group_window: None,
                 model: "qwen/qwen3-coder-plus".to_string(),
                 display_name: Some("Qwen3 Coder Plus".to_string()),
                 context_window: Some(128_000),
@@ -4676,6 +4690,7 @@ experimental_bearer_token = "stale-table-key"
                 default_reasoning_level: None,
             },
             CodexCatalogModelSpec {
+                group_window: None,
                 model: "glm-5.2v".to_string(),
                 display_name: Some("GLM 5.2V".to_string()),
                 context_window: Some(128_000),
@@ -4686,6 +4701,7 @@ experimental_bearer_token = "stale-table-key"
                 default_reasoning_level: None,
             },
             CodexCatalogModelSpec {
+                group_window: None,
                 model: "deepseek-v4-flash".to_string(),
                 display_name: Some("Explicit Visual Override".to_string()),
                 context_window: Some(128_000),
@@ -4696,6 +4712,7 @@ experimental_bearer_token = "stale-table-key"
                 default_reasoning_level: None,
             },
             CodexCatalogModelSpec {
+                group_window: None,
                 model: "custom-text-alias".to_string(),
                 display_name: Some("Explicit Text Override".to_string()),
                 context_window: Some(128_000),
@@ -5007,6 +5024,7 @@ wire_api = "responses"
     fn proxy_catalog_profiles_keep_apply_patch_and_disable_original_image_detail() {
         let template = load_codex_native_responses_template();
         let specs = vec![CodexCatalogModelSpec {
+            group_window: None,
             model: "x".to_string(),
             display_name: Some("x".to_string()),
             context_window: Some(128_000),
@@ -5488,6 +5506,51 @@ wire_api = "responses"
         assert!(glm.get("model_messages").is_none());
         assert!(glm.get("apply_patch_tool_type").is_none());
         assert_eq!(glm["shell_type"], "shell_command");
+    }
+
+    #[test]
+    fn platform_codex_group_window_fills_missing_models_only() {
+        with_official_models(Vec::new(), || {
+            let rows = catalog_for(
+                json!([
+                    {"model":"gpt-6.3-astra","groupWindow":[272000,872000]},
+                    {"model":"gpt-6.2-sol","groupWindow":[128000,128000]},
+                    {"model":"custom","contextWindow":64000,"groupWindow":[272000,872000]}
+                ]),
+                "",
+                CodexCatalogToolProfile::NativeResponses,
+            );
+            assert_eq!(rows[0]["context_window"], 272000);
+            assert_eq!(rows[0]["max_context_window"], 872000);
+            assert_eq!(rows[1]["context_window"], 500000);
+            assert_eq!(rows[2]["context_window"], 64000);
+        });
+    }
+
+    #[test]
+    fn platform_codex_stack_uses_group_window_over_broad_prefix() {
+        with_official_models(official_gpt_rows(), || {
+            let settings = json!({"modelCatalog":{"models":[
+                {"model":"gpt-6.3-astra","groupWindow":[272000,872000]}
+            ]}});
+            let row = CodexCatalogRow {
+                platform_chat_menu: true,
+                settings: &settings,
+                config_text: "",
+                profile: CodexCatalogToolProfile::NativeResponses,
+            };
+            let rows = codex_stack_third_party_rows(&row).unwrap();
+            assert_eq!(rows[0]["context_window"], 272000);
+            assert_eq!(rows[0]["max_context_window"], 872000);
+            assert_eq!(rows[0]["auto_compact_token_limit"], 244800);
+            let overridden = codex_stack_third_party_rows(&CodexCatalogRow {
+                config_text: "model_context_window = 150000",
+                ..row
+            })
+            .unwrap();
+            assert_eq!(overridden[0]["context_window"], 150000);
+            assert_eq!(overridden[0]["auto_compact_token_limit"], 135000);
+        });
     }
 
     #[test]

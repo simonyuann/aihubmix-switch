@@ -47,7 +47,7 @@ use tokio::sync::RwLock;
 
 const PROXY_AUTH_PLACEHOLDER: &str = "PROXY_MANAGED";
 
-const PLATFORM_CODEX_COMPRESSION_MIN_BYTES: usize = 2 * 1024 * 1024;
+const PLATFORM_CODEX_COMPRESSION_MIN_BYTES: usize = 128 * 1024;
 // Sub2API caps decoded bodies at 64 MiB and the Zstandard window at 8 MiB.
 const PLATFORM_CODEX_COMPRESSION_MAX_BYTES: usize = 64 * 1024 * 1024;
 const PLATFORM_CODEX_COMPRESSION_WINDOW_LOG: u32 = 23;
@@ -4783,6 +4783,7 @@ mod tests {
 
     #[test]
     fn platform_codex_compression_is_scoped_to_large_responses_posts() {
+        assert_eq!(PLATFORM_CODEX_COMPRESSION_MIN_BYTES, 128 * 1024);
         let headers = HeaderMap::new();
         let post = http::Method::POST;
         let url = "https://csmy.fun/v1/responses";
@@ -4835,6 +4836,48 @@ mod tests {
             url,
             PLATFORM_CODEX_COMPRESSION_MIN_BYTES
         ));
+    }
+
+    #[tokio::test]
+    async fn platform_codex_compression_small_code_request_roundtrips() {
+        let code = concat!(
+            include_str!("../codex_config.rs"),
+            include_str!("../aihubmix/tools.rs")
+        );
+        let body = serde_json::to_vec(&json!({
+            "model": "gpt-6.3-astra",
+            "input": [{"role":"user","content":code}]
+        }))
+        .unwrap();
+        let mut times = Vec::new();
+        let mut compressed = Vec::new();
+        for _ in 0..21 {
+            let input = body.clone();
+            let mut headers = HeaderMap::new();
+            let start = std::time::Instant::now();
+            compressed = compress_platform_codex_request(
+                &AppType::Codex,
+                &http::Method::POST,
+                "https://csmy.fun/v1/responses",
+                &mut headers,
+                input,
+            )
+            .await;
+            times.push(start.elapsed());
+            assert_eq!(headers[http::header::CONTENT_ENCODING], "zstd");
+        }
+        times.sort();
+        eprintln!(
+            "code JSON: {} bytes to {}, median {:?}",
+            body.len(),
+            compressed.len(),
+            times[10]
+        );
+        assert!(compressed.len() < body.len());
+        assert_eq!(
+            zstd::stream::decode_all(compressed.as_slice()).unwrap(),
+            body
+        );
     }
 
     #[tokio::test]

@@ -163,6 +163,39 @@ pub fn parse_models(value: &Value) -> Vec<Model> {
 // The Codex manifest supplies the window for this key's mapped upstream.
 pub(super) const CODEX_MODELS_PATH: &str = "/v1/models?client_version=0.147.0";
 
+// Keep discovery separate from explicit overrides, which clamp the maximum too.
+pub(super) fn attach_group_windows(
+    catalog: &mut Value,
+    manifest: &Value,
+    previous: Option<&Value>,
+) {
+    let mut windows = BTreeMap::new();
+    for model in manifest["models"].as_array().into_iter().flatten() {
+        if let (Some(id), Some(default)) = (
+            model["slug"].as_str(),
+            model["context_window"].as_u64().filter(|n| *n > 0),
+        ) {
+            let max = model["max_context_window"]
+                .as_u64()
+                .unwrap_or(default)
+                .max(default);
+            windows.insert(id, json!([default, max]));
+        }
+    }
+    if let Some(previous) = previous {
+        for row in previous["models"].as_array().into_iter().flatten() {
+            if let (Some(id), Some(pair)) = (row["model"].as_str(), row.get("groupWindow")) {
+                windows.entry(id).or_insert_with(|| pair.clone());
+            }
+        }
+    }
+    for row in catalog["models"].as_array_mut().into_iter().flatten() {
+        if let Some(pair) = row["model"].as_str().and_then(|id| windows.get(id)) {
+            row["groupWindow"] = pair.clone();
+        }
+    }
+}
+
 pub(super) fn fill_group_windows(models: &mut [Model], manifest: &Value) {
     let windows: BTreeMap<_, _> = manifest["models"]
         .as_array()
@@ -1309,6 +1342,21 @@ fn discard_cross_origin_session(store: &mut Store) -> Result<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn platform_codex_group_windows_prefer_fresh_metadata_and_keep_cached_rows() {
+        let mut catalog = json!({"models":[{"model":"a"},{"model":"b"},{"model":"a-alt"}]});
+        let previous = json!({"models":[
+            {"model":"a","groupWindow":[128000,128000]},
+            {"model":"b","groupWindow":[64000,128000]}
+        ]});
+        let manifest =
+            json!({"models":[{"slug":"a","context_window":272000,"max_context_window":872000}]});
+        attach_group_windows(&mut catalog, &manifest, Some(&previous));
+        assert_eq!(catalog["models"][0]["groupWindow"], json!([272000, 872000]));
+        assert_eq!(catalog["models"][1]["groupWindow"], json!([64000, 128000]));
+        assert!(catalog["models"][2].get("groupWindow").is_none());
+    }
 
     #[test]
     fn group_windows_use_exact_ids_and_keep_the_complete_model_list() {
