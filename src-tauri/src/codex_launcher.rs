@@ -37,6 +37,7 @@ enum Report {
 }
 
 const COMPONENT_ERROR: &str = "Codex 启动组件不可用，请重新安装 AIHub。";
+const REPORT_ERROR: &str = "未能确认 Codex 启动状态，请先检查桌面和托盘，避免重复启动。";
 const EXITED: &str = "Codex 启动后提前退出，请检查桌面程序。";
 
 impl Installation {
@@ -83,19 +84,31 @@ impl Installation {
             cmd.arg(format!("--lang={language}"));
         }
         // A desktop child can inherit stdout and keep a pipe open after the launcher exits.
-        let mut report = tempfile::tempfile().map_err(|_| COMPONENT_ERROR)?;
+        let mut report = tempfile::tempfile()
+            .map_err(|_| "无法创建启动临时文件，请检查临时目录权限和磁盘空间。")?;
         cmd.stdin(Stdio::null())
             .stderr(Stdio::null())
-            .stdout(report.try_clone().map_err(|_| COMPONENT_ERROR)?);
+            .stdout(report.try_clone().map_err(|_| REPORT_ERROR)?);
         let status = tokio::time::timeout(Duration::from_secs(50), cmd.status())
             .await
             .map_err(|_| "Codex 启动超时，请检查桌面和托盘。")?
-            .map_err(|_| COMPONENT_ERROR)?;
+            .map_err(|e| {
+                log::warn!("Codex launcher {action}: OS error {:?}", e.raw_os_error());
+                if e.kind() == std::io::ErrorKind::NotFound {
+                    COMPONENT_ERROR
+                } else {
+                    "无法运行 Codex 启动组件，请检查执行权限。"
+                }
+            })?;
         if !status.success() {
-            return Err(COMPONENT_ERROR.into());
+            log::warn!("Codex launcher {action}: exit {:?}", status.code());
+            return Err(REPORT_ERROR.into());
         }
-        report.rewind().map_err(|_| COMPONENT_ERROR)?;
-        serde_json::from_reader(report.take(4096)).map_err(|_| COMPONENT_ERROR.into())
+        report.rewind().map_err(|_| REPORT_ERROR)?;
+        serde_json::from_reader(report.take(4096)).map_err(|e| {
+            log::warn!("Codex launcher {action}: report error {:?}", e.classify());
+            REPORT_ERROR.into()
+        })
     }
 
     pub(crate) async fn check(&self, restart: bool) -> Result<Option<LaunchOutcome>, String> {
@@ -110,7 +123,7 @@ impl Installation {
             ))),
             Report::Invalid => Err("所选 Codex 路径不可用，请在设置中重新选择程序".into()),
             Report::Unverified => Err("无法确认正在运行的 Codex 来源，请手动退出后重试。".into()),
-            _ => Err(COMPONENT_ERROR.into()),
+            _ => Err(REPORT_ERROR.into()),
         }
     }
 
@@ -127,7 +140,7 @@ impl Installation {
         prepare_language_preference(db, language).await;
         let action = if restart { "--restart" } else { "--launch" };
         let pid = match self.run(action, language, renderer, inspector).await? {
-            Report::Ready => return Err(COMPONENT_ERROR.into()),
+            Report::Ready => return Err(REPORT_ERROR.into()),
             Report::Started { pid } => pid.get(),
             Report::Confirm => {
                 return Ok(outcome(

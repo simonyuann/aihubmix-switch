@@ -4,7 +4,7 @@ import { beforeEach, describe, expect, it, vi } from "vitest";
 const backend = vi.hoisted(() => ({ invoke: vi.fn() }));
 vi.mock("@tauri-apps/api/core", () => ({
   invoke: backend.invoke,
-  Channel: class { onmessage: (value: unknown) => void = () => {}; },
+  Channel: class { id = 42; onmessage: (value: unknown) => void = () => {}; },
 }));
 
 import { CodexDesktopControls } from "@/components/aihubmix/CodexDesktopControls";
@@ -21,6 +21,58 @@ beforeEach(() => {
 });
 
 describe("Codex Desktop controls", () => {
+  it("starts without plugin enhancements and keeps the user's preference", async () => {
+    setCodexDesktopPreferences({ plugins: true, language: "system" });
+    backend.invoke.mockResolvedValueOnce({ installed: true, running: false, platform: "windows" })
+      .mockResolvedValueOnce({ status: "started", plugins: "skipped", locale: "not_requested" });
+    render(<CodexDesktopControls />);
+    fireEvent.click(screen.getByRole("button", { name: "启动 Codex" }));
+    expect(await screen.findByRole("status")).toHaveTextContent("本次已跳过插件增强");
+    expect(getCodexDesktopPreferences().plugins).toBe(true);
+  });
+
+  it("disables locally even if Codex cannot load markets and retries cleanup separately", async () => {
+    setCodexDesktopPreferences({ plugins: true });
+    backend.invoke.mockImplementation((cmd: string) => cmd === "disable_codex_plugin_market"
+      ? Promise.reject("private detail") : Promise.resolve({}));
+    render(<CodexDesktopSettings />);
+    fireEvent.click(screen.getByRole("switch", { name: "插件市场" }));
+    expect(await screen.findByRole("alert")).toHaveTextContent("市场注册尚未移除");
+    expect(getCodexDesktopPreferences().plugins).toBe(false);
+    backend.invoke.mockResolvedValue({});
+    fireEvent.click(screen.getByRole("button", { name: "重试移除市场注册" }));
+    await screen.findByText("插件市场已关闭。");
+    expect(screen.queryByRole("alert")).toBeNull();
+  });
+
+  it("keeps a download in the background and cancels it from the reopened dialog", async () => {
+    let cancel!: (reason: string) => void;
+    backend.invoke.mockImplementation((cmd, args) => {
+      if (cmd === "list_codex_market_plugins") return Promise.resolve({
+        revision: "x", plugins: [{ id: "one", name: "one", tags: [], installed: false }],
+      });
+      if (cmd === "install_codex_market_plugin") {
+        args.progress.onmessage({ phase: "downloading", downloaded: 5, total: 10 });
+        return new Promise((_, reject) => { cancel = reject; });
+      }
+      if (cmd === "cancel_codex_market_download") cancel("CODEX_MARKET_CANCELLED");
+      return Promise.resolve({});
+    });
+    render(<CodexDesktopSettings />);
+    const trigger = screen.getByRole("button", { name: "管理插件" });
+    fireEvent.click(trigger);
+    fireEvent.click(await screen.findByRole("button", { name: "安装" }));
+    fireEvent.click(screen.getByRole("button", { name: "关闭插件管理" }));
+    expect(screen.queryByRole("dialog")).toBeNull();
+    fireEvent.click(trigger);
+    const progress = await screen.findByRole("progressbar");
+    expect(progress).toHaveAttribute("value", "5");
+    expect(progress).toHaveAttribute("max", "10");
+    fireEvent.click(screen.getByRole("button", { name: "取消下载" }));
+    expect(backend.invoke).toHaveBeenCalledWith("cancel_codex_market_download", { channelId: 42 });
+    expect(await screen.findByRole("button", { name: "安装" })).toBeEnabled();
+    expect(getCodexDesktopPreferences().plugins).toBe(false);
+  });
   it.each(["取消", "确认重启"])("requires explicit consent for restart: %s", async (choice) => {
     const path = "D:/Apps/Codex/ChatGPT.exe";
     setCodexDesktopPreferences({ executablePath: path });

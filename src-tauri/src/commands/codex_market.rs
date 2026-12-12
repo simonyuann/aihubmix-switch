@@ -29,6 +29,9 @@ const MAX_PLUGIN_BYTES: u64 = 512 * 1024 * 1024;
 const OWNER_MARKER: &str = "AIHubMix community marketplace v1\n";
 const PUBLIC_DISPLAY_INDEX: &str = "public-display-index.json";
 const GIT_NETWORK_ERROR: &str = "CODEX_MARKET_GIT_NETWORK_ERROR";
+const CLI_FAILED: &str = "Codex 插件操作失败；请检查版本、网络和插件所需授权";
+const MISSING_MANIFEST: &str = "CODEX_MARKET_MANIFEST_MISSING";
+const INVALID_MANIFEST: &str = "CODEX_MARKET_MANIFEST_INVALID";
 static MARKET_LOCK: Mutex<()> = Mutex::const_new(());
 
 #[derive(Clone, Debug, Deserialize, Serialize)]
@@ -278,14 +281,12 @@ pub(crate) async fn needs_private_runtime() -> Result<bool, String> {
     if !root.exists() {
         return Ok(false);
     }
-    ensure_owned_market_root(&root)?;
-    let path = root.join(".agents/plugins/marketplace.json");
+    let path = prepare_manifest_path(&root)?;
     if !path.is_file() {
-        return Ok(false);
+        return Err(MISSING_MANIFEST.into());
     }
-    let mut manifest: Value =
-        serde_json::from_slice(&std::fs::read(path).map_err(|_| "无法读取社区插件目录")?)
-            .map_err(|_| "社区插件目录格式无效")?;
+    let bytes = read_regular_file(&path, MAX_JSON_BYTES).ok_or("无法读取社区插件目录")?;
+    let mut manifest: Value = serde_json::from_slice(&bytes).map_err(|_| INVALID_MANIFEST)?;
     let revision = std::fs::read_to_string(root.join("catalog-revision")).unwrap_or_default();
     let updated = update_marketplace(&mut manifest, &revision)?;
     if updated {
@@ -324,7 +325,7 @@ fn mirror_marketplace_manifest(index: &Index, folder: &str) -> Value {
 
 fn reject_link_or_non_dir(path: &Path) -> Result<(), String> {
     match std::fs::symlink_metadata(path) {
-        Ok(m) if m.file_type().is_symlink() || !m.is_dir() => {
+        Ok(m) if linked_directory(&m) || !m.is_dir() => {
             Err("插件市场目录异常，未修改任何文件".into())
         }
         Ok(_) => Ok(()),
@@ -333,6 +334,17 @@ fn reject_link_or_non_dir(path: &Path) -> Result<(), String> {
         }
         Err(e) => Err(access::cache(e, "无法检查插件市场目录")),
     }
+}
+
+fn linked_directory(meta: &fs::Metadata) -> bool {
+    #[cfg(windows)]
+    {
+        use std::os::windows::fs::MetadataExt;
+        // Junctions also redirect writes outside the managed tree.
+        meta.file_attributes() & 0x400 != 0
+    }
+    #[cfg(not(windows))]
+    meta.is_symlink()
 }
 fn managed_root() -> PathBuf {
     crate::config::get_app_config_dir().join("codex-community-market-v1")
@@ -483,7 +495,6 @@ pub(crate) async fn desktop_public_plugins_script(enabled: bool) -> Option<Strin
         .flatten()
 }
 
-#[cfg(any(test, target_os = "windows"))]
 pub(crate) fn paths_match_or_canonicalize(a: &Path, b: &Path) -> bool {
     a == b
         || matches!((std::fs::canonicalize(a), std::fs::canonicalize(b)), (Ok(x), Ok(y)) if x == y)
@@ -520,7 +531,7 @@ fn ensure_owned_market_root(root: &Path) -> Result<(), String> {
         let m = std::fs::symlink_metadata(&marker)
             .map_err(|e| access::cache(e, "插件市场目录非本软件创建，未修改"))?;
         if !m.is_file()
-            || m.file_type().is_symlink()
+            || linked_directory(&m)
             || fs::read_to_string(&marker).map_err(|e| access::cache(e, "插件市场归属无法确认"))?
                 != OWNER_MARKER
         {
@@ -536,6 +547,12 @@ fn ensure_owned_market_root(root: &Path) -> Result<(), String> {
 }
 
 fn write_marketplace_value(root: &Path, manifest: &Value) -> Result<(), String> {
+    let path = prepare_manifest_path(root)?;
+    let bytes = serde_json::to_vec_pretty(manifest).map_err(|_| "无法生成插件目录".to_string())?;
+    access::write(&path, &bytes, "无法保存插件目录")
+}
+
+fn prepare_manifest_path(root: &Path) -> Result<PathBuf, String> {
     ensure_owned_market_root(root)?;
     let agents = root.join(".agents");
     reject_link_or_non_dir(&agents)?;
@@ -543,16 +560,27 @@ fn write_marketplace_value(root: &Path, manifest: &Value) -> Result<(), String> 
     reject_link_or_non_dir(&plugins)?;
     let path = plugins.join("marketplace.json");
     if let Ok(m) = std::fs::symlink_metadata(&path) {
-        if m.file_type().is_symlink() || !m.is_file() {
+        if linked_directory(&m) || !m.is_file() {
             return Err("插件目录文件异常，未修改".into());
         }
     }
-    let bytes = serde_json::to_vec_pretty(manifest).map_err(|_| "无法生成插件目录".to_string())?;
-    access::write(&path, &bytes, "无法保存插件目录")
+    Ok(path)
 }
 
 fn classify_codex_failure(bytes: &[u8]) -> &'static str {
     let stderr = String::from_utf8_lossy(bytes).to_lowercase();
+    for line in stderr
+        .lines()
+        .map(str::trim)
+        .filter(|s| s.starts_with("- `aihubmix-community` at "))
+    {
+        if line.ends_with(": marketplace root does not contain a supported manifest") {
+            return MISSING_MANIFEST;
+        }
+        if line.contains(": invalid marketplace file `") {
+            return INVALID_MANIFEST;
+        }
+    }
     if stderr.contains("unrecognized subcommand")
         || stderr.contains("unexpected argument")
         || stderr.contains("unknown command")
@@ -608,7 +636,16 @@ fn classify_codex_failure(bytes: &[u8]) -> &'static str {
     {
         return GIT_NETWORK_ERROR;
     }
-    "Codex 插件操作失败；请检查版本、网络和插件所需授权"
+    if stderr.contains("model provider") && stderr.contains("not found") {
+        return "CODEX_MARKET_PROVIDER_MISSING";
+    }
+    if stderr.contains("failed to load bootstrap configuration")
+        || stderr.contains("toml parse error")
+        || stderr.contains("error loading config")
+    {
+        return "CODEX_MARKET_CONFIG_INVALID";
+    }
+    CLI_FAILED
 }
 
 async fn codex_cli(executable_path: Option<&str>, args: Vec<String>) -> Result<Value, String> {
@@ -616,22 +653,38 @@ async fn codex_cli(executable_path: Option<&str>, args: Vec<String>) -> Result<V
         Some("marketplace") => match args.get(2).map(String::as_str) {
             Some("add") => "register",
             Some("remove") => "unregister",
-            _ => "list-markets",
+            Some("list") => "list-markets",
+            _ => "unknown",
         },
         Some("add") => "install",
         Some("remove") => "uninstall",
-        _ => "list-plugins",
+        Some("list") => "list-plugins",
+        _ => "unknown",
     };
-    run_cli(executable_path, args).await.inspect_err(|reason| {
+    let mut result = run_cli(executable_path, &args).await;
+    // A CLI that already started may have changed the profile. Only replay reads.
+    if matches!(operation, "list-markets" | "list-plugins")
+        && matches!(&result, Err(e) if e == access::BUSY)
+    {
+        tokio::time::sleep(Duration::from_millis(350)).await;
+        result = run_cli(executable_path, &args).await;
+    }
+    result.map_err(|reason| {
         // Only fixed messages from run_cli, never arguments or subprocess output.
         log::warn!("plugin CLI: stage={operation}, reason={reason}");
+        match (operation, reason.as_str()) {
+            ("list-markets", CLI_FAILED) => "CODEX_MARKET_LIST_FAILED".into(),
+            ("list-plugins", CLI_FAILED) => "CODEX_MARKET_INSTALLED_FAILED".into(),
+            _ => reason,
+        }
     })
 }
 
-async fn run_cli(executable_path: Option<&str>, args: Vec<String>) -> Result<Value, String> {
+async fn run_cli(executable_path: Option<&str>, args: &[String]) -> Result<Value, String> {
     let home = crate::codex_config::get_codex_config_dir();
     let cwd = crate::config::get_app_config_dir();
     let executable_path = executable_path.map(str::to_owned);
+    let args = args.to_vec();
     let (start, _temp) = tokio::task::spawn_blocking(move || {
         let refs: Vec<&str> = args.iter().map(String::as_str).collect();
         let mut command = if let Some(cli) =
@@ -645,7 +698,11 @@ async fn run_cli(executable_path: Option<&str>, args: Vec<String>) -> Result<Val
                 .map_err(|_| "找不到可用的 Codex 命令行，请先安装或更新 Codex".to_string())?
         };
         #[cfg(windows)]
-        let temp = access::configure_temp(&mut command, &std::env::temp_dir(), &cwd)?;
+        let temp = {
+            use std::os::windows::process::CommandExt;
+            command.creation_flags(0x08000000);
+            access::configure_temp(&mut command, &std::env::temp_dir(), &cwd)?
+        };
         #[cfg(not(windows))]
         let temp = ();
         command
@@ -673,10 +730,15 @@ async fn run_cli(executable_path: Option<&str>, args: Vec<String>) -> Result<Val
         // may contain paths, remote output, or credentials from Git helpers.
         return Err(classify_codex_failure(&output.stderr).into());
     }
-    if output.stdout.len() > MAX_JSON_BYTES {
+    parse_cli_output(&output.stdout)
+}
+
+fn parse_cli_output(bytes: &[u8]) -> Result<Value, String> {
+    if bytes.len() > MAX_JSON_BYTES {
         return Err("Codex 返回数据过大".into());
     }
-    serde_json::from_slice(&output.stdout).map_err(|_| "Codex 返回的插件状态无法识别".into())
+    let json = bytes.strip_prefix(b"\xef\xbb\xbf").unwrap_or(bytes);
+    serde_json::from_slice(json).map_err(|_| "Codex 返回的插件状态无法识别".into())
 }
 fn words(args: &[&str]) -> Vec<String> {
     args.iter().map(|x| (*x).to_string()).collect()
@@ -726,9 +788,9 @@ fn registered_to_ours(value: &Value, root: &Path) -> Result<bool, String> {
     let marker = root.join(".aihubmix-owned");
     let marker_meta =
         std::fs::symlink_metadata(&marker).map_err(|e| access::cache(e, "插件市场归属无法确认"))?;
-    if root_meta.file_type().is_symlink()
+    if linked_directory(&root_meta)
         || !root_meta.is_dir()
-        || marker_meta.file_type().is_symlink()
+        || linked_directory(&marker_meta)
         || !marker_meta.is_file()
         || fs::read_to_string(&marker).map_err(|e| access::cache(e, "插件市场归属无法确认"))?
             != OWNER_MARKER
@@ -738,19 +800,122 @@ fn registered_to_ours(value: &Value, root: &Path) -> Result<bool, String> {
     Ok(true)
 }
 
-async fn ensure_no_foreign_registration(
+fn check_local_registration(root: &Path, config_path: &Path) -> Result<(), String> {
+    // Codex cannot list any markets while one manifest is missing. Verify the
+    // local registration independently, including when the root itself is gone.
+    let config = fs::read_to_string(config_path).map_err(|_| MISSING_MANIFEST)?;
+    let config: toml::Value = toml::from_str(&config).map_err(|_| MISSING_MANIFEST)?;
+    let market = config
+        .get("marketplaces")
+        .and_then(|v| v.get(MARKET))
+        .ok_or(MISSING_MANIFEST)?;
+    let source = Path::new(
+        market
+            .get("source")
+            .and_then(|v| v.as_str())
+            .ok_or(MISSING_MANIFEST)?,
+    );
+    if market.get("source_type").and_then(|v| v.as_str()) != Some("local")
+        || !source.is_absolute()
+        || source.file_name() != root.file_name()
+        || !paths_match_or_canonicalize(
+            source.parent().ok_or(MISSING_MANIFEST)?,
+            root.parent().ok_or(MISSING_MANIFEST)?,
+        )
+    {
+        return Err("发现同名其他插件市场，未修改其配置".into());
+    }
+
+    if root.try_exists().map_err(|_| "插件市场归属无法确认")? {
+        ensure_owned_market_root(root)?;
+    }
+    Ok(())
+}
+
+fn manifest_error(reason: &str) -> bool {
+    matches!(reason, MISSING_MANIFEST | INVALID_MANIFEST)
+}
+
+fn restore_manifest(
+    root: &Path,
+    config_path: &Path,
+    index: &Index,
+    reason: &str,
+) -> Result<(), String> {
+    check_local_registration(root, config_path)?;
+    let path = prepare_manifest_path(root)?;
+    let mut manifest = marketplace_manifest(index);
+    update_marketplace(&mut manifest, &index.revision)?;
+    let mut temp = tempfile::NamedTempFile::new_in(path.parent().ok_or(MISSING_MANIFEST)?)
+        .map_err(|e| access::cache(e, "无法创建插件清单"))?;
+    serde_json::to_writer_pretty(&mut temp, &manifest).map_err(|_| "无法保存插件清单")?;
+    // Keep the damaged bytes, but never replace unreadable, foreign or concurrently fixed files.
+    let backup = if reason == INVALID_MANIFEST {
+        let bytes = read_regular_file(&path, MAX_JSON_BYTES).ok_or(INVALID_MANIFEST)?;
+        if let Ok(value) = serde_json::from_slice::<Value>(&bytes) {
+            if value.get("name").is_some_and(|name| name != MARKET)
+                || (value["name"] == MARKET && value["plugins"].is_array())
+            {
+                return Err(INVALID_MANIFEST.into());
+            }
+        }
+        let backup = root.join(format!("marketplace-{}.invalid", uuid::Uuid::new_v4()));
+        fs::rename(&path, &backup).map_err(|e| access::cache(e, "无法备份插件清单"))?;
+        if read_regular_file(&backup, MAX_JSON_BYTES).as_ref() != Some(&bytes) {
+            let _ = fs::hard_link(&backup, &path);
+            return Err(INVALID_MANIFEST.into());
+        }
+        Some(backup)
+    } else {
+        None
+    };
+    temp.persist_noclobber(&path).map_err(|e| {
+        if let Some(backup) = backup {
+            let _ = fs::hard_link(backup, &path);
+        }
+        if e.error.kind() == std::io::ErrorKind::AlreadyExists {
+            MISSING_MANIFEST.to_owned()
+        } else {
+            access::cache(e.error, "无法保存插件清单")
+        }
+    })?;
+    access::write(
+        &root.join("catalog-revision"),
+        index.revision.as_bytes(),
+        "无法保存插件目录版本",
+    )
+}
+
+async fn registered_market(
     root: &Path,
     executable_path: Option<&str>,
-) -> Result<(), String> {
-    let output = codex_cli(
+    status: Result<Value, String>,
+    index: Option<&Index>,
+) -> Result<bool, String> {
+    let output = match status {
+        Err(e) if manifest_error(&e) => {
+            let index = index.ok_or_else(|| e.clone())?;
+            restore_manifest(
+                root,
+                &crate::codex_config::get_codex_config_path(),
+                index,
+                &e,
+            )?;
+            log::info!("plugin operation: restored community manifest");
+            list_markets(executable_path).await?
+        }
+        other => other?,
+    };
+    registered_to_ours(&output, root)
+}
+
+async fn list_markets(executable_path: Option<&str>) -> Result<Value, String> {
+    ensure_desktop_codex_home(executable_path).await?;
+    codex_cli(
         executable_path,
         words(&["plugin", "marketplace", "list", "--json"]),
     )
-    .await?;
-    // If the name belongs to somebody else, or the root cannot be checked,
-    // registered_to_ours fails closed before our local manifest is touched.
-    let _ = registered_to_ours(&output, root)?;
-    Ok(())
+    .await
 }
 
 #[tauri::command]
@@ -758,24 +923,44 @@ pub async fn list_codex_market_plugins(
     executable_path: Option<String>,
 ) -> Result<PublicCatalog, String> {
     let executable_path = executable_path.as_deref();
-    let (snapshot, installed) = tokio::join!(mirror::metadata(), owned_plugins(executable_path));
+    let (snapshot, status) = tokio::join!(mirror::metadata(), list_markets(executable_path));
+    let installed = owned_plugins(
+        executable_path,
+        status,
+        snapshot.as_ref().ok().map(|s| &s.index),
+    )
+    .await;
+    if let Err(reason) = &installed {
+        log::warn!("plugin status: {reason}");
+    }
     let mut catalog = public_catalog(
         snapshot.map(|s| s.index),
         installed.as_ref().ok().and_then(Option::as_ref),
-    )?;
+    )
+    .map_err(|e| installed.as_ref().err().cloned().unwrap_or(e))?;
     catalog.local_error = installed.err();
     Ok(catalog)
 }
 
-async fn owned_plugins(executable_path: Option<&str>) -> Result<Option<HashSet<String>>, String> {
+async fn owned_plugins(
+    executable_path: Option<&str>,
+    mut status: Result<Value, String>,
+    index: Option<&Index>,
+) -> Result<Option<HashSet<String>>, String> {
     let root = managed_root();
-    ensure_desktop_codex_home(executable_path).await?;
-    let value = codex_cli(
-        executable_path,
-        words(&["plugin", "marketplace", "list", "--json"]),
-    )
-    .await?;
-    if registered_to_ours(&value, &root)? {
+    let _guard = if matches!(&status, Err(e) if manifest_error(e)) {
+        match MARKET_LOCK.try_lock() {
+            Ok(guard) => Some(guard),
+            Err(_) => {
+                let guard = MARKET_LOCK.lock().await;
+                status = list_markets(executable_path).await;
+                Some(guard)
+            }
+        }
+    } else {
+        None
+    };
+    if registered_market(&root, executable_path, status, index).await? {
         installed_names(executable_path).await.map(Some)
     } else {
         Ok(None)
@@ -827,13 +1012,12 @@ pub async fn enable_codex_plugin_market(
 ) -> Result<MarketSetup, String> {
     let executable_path = executable_path.as_deref();
     let _guard = MARKET_LOCK.lock().await;
-    ensure_desktop_codex_home(executable_path).await?;
     let snapshot = mirror::metadata().await?;
     let root = managed_root();
-    ensure_no_foreign_registration(&root, executable_path).await?;
+    let status = list_markets(executable_path).await;
+    registered_market(&root, executable_path, status, Some(&snapshot.index)).await?;
     access::check_home(&crate::codex_config::get_codex_config_dir()).await?;
-    ensure_owned_market_root(&root)?;
-    let manifest_path = root.join(".agents/plugins/marketplace.json");
+    let manifest_path = prepare_manifest_path(&root)?;
     let previous = access::read_optional(&manifest_path).await?;
     let same_revision = access::read_optional(&root.join("catalog-revision"))
         .await?
@@ -847,13 +1031,16 @@ pub async fn enable_codex_plugin_market(
     update_marketplace(&mut manifest, &snapshot.index.revision)?;
     write_marketplace_value(&root, &manifest)?;
     if let Err(error) = register(&root, executable_path).await {
-        if let Some(bytes) = previous {
-            crate::config::atomic_write_private(&manifest_path, &bytes)
-                .map_err(|_| "插件市场注册失败，恢复旧配置也失败")?;
-        } else {
-            std::fs::remove_file(&manifest_path).map_err(|_| "插件市场注册失败，清理配置也失败")?;
+        // A timeout or malformed stdout does not prove that Codex rolled back.
+        let registered = list_markets(executable_path)
+            .await
+            .and_then(|v| registered_to_ours(&v, &root));
+        if registered != Ok(true) {
+            if let Some(bytes) = previous {
+                access::write(&manifest_path, &bytes, "插件市场注册失败，恢复旧配置也失败")?;
+            }
+            return Err(error);
         }
-        return Err(error);
     }
     access::write(
         &root.join("catalog-revision"),
@@ -878,14 +1065,16 @@ pub async fn disable_codex_plugin_market(
 ) -> Result<MarketSetup, String> {
     let executable_path = executable_path.as_deref();
     let _guard = MARKET_LOCK.lock().await;
-    ensure_desktop_codex_home(executable_path).await?;
     let root = managed_root();
-    let output = codex_cli(
-        executable_path,
-        words(&["plugin", "marketplace", "list", "--json"]),
-    )
-    .await?;
-    if registered_to_ours(&output, &root)? {
+    let ours = match list_markets(executable_path).await {
+        Ok(output) => registered_to_ours(&output, &root)?,
+        Err(e) if manifest_error(&e) => {
+            check_local_registration(&root, &crate::codex_config::get_codex_config_path())?;
+            true
+        }
+        Err(e) => return Err(e),
+    };
+    if ours {
         codex_cli(
             executable_path,
             words(&["plugin", "marketplace", "remove", MARKET, "--json"]),
@@ -899,6 +1088,11 @@ pub async fn disable_codex_plugin_market(
 }
 
 #[tauri::command]
+pub fn cancel_codex_market_download(channel_id: u32) -> bool {
+    mirror::cancel(channel_id)
+}
+
+#[tauri::command]
 pub async fn install_codex_market_plugin(
     plugin_id: String,
     revision: String,
@@ -906,9 +1100,48 @@ pub async fn install_codex_market_plugin(
     executable_path: Option<String>,
 ) -> Result<MarketChange, String> {
     let executable_path = executable_path.as_deref();
-    let _guard = MARKET_LOCK.lock().await;
+    let _guard = MARKET_LOCK.try_lock().map_err(|_| access::BUSY)?;
+    let (root, manifest, previous) = mirror::cancellable(
+        &progress,
+        prepare_install(&plugin_id, &revision, &progress, executable_path),
+    )
+    .await?;
+    mirror::progress(Some(&progress), "registering", 0, 0);
+    let manifest_path = prepare_manifest_path(&root)?;
+    if read_regular_file(&manifest_path, MAX_JSON_BYTES).as_deref() != Some(previous.as_slice()) {
+        return Err("插件目录已更新，请刷新后再安装".into());
+    }
+    write_marketplace_value(&root, &manifest)?;
+    let selector = format!("{plugin_id}@{MARKET}");
+    let added = codex_cli(
+        executable_path,
+        words(&["plugin", "add", &selector, "--json"]),
+    )
+    .await;
+    match installed_names(executable_path).await {
+        Ok(names) if names.contains(&plugin_id) => {}
+        Ok(_) => {
+            access::write(&manifest_path, &previous, "插件安装失败，恢复目录也失败")?;
+            return Err(added
+                .err()
+                .unwrap_or_else(|| "安装状态尚未确认，请刷新列表".into()));
+        }
+        Err(e) => return Err(added.err().unwrap_or(e)),
+    }
+    Ok(MarketChange {
+        plugin_id,
+        restart_required: true,
+    })
+}
+
+async fn prepare_install(
+    plugin_id: &str,
+    revision: &str,
+    progress: &tauri::ipc::Channel<mirror::Progress>,
+    executable_path: Option<&str>,
+) -> Result<(PathBuf, Value, Vec<u8>), String> {
     ensure_desktop_codex_home(executable_path).await?;
-    if !valid_slug(&plugin_id) || !valid_git_id(&revision) {
+    if !valid_slug(plugin_id) || !valid_git_id(revision) {
         return Err("插件标识无效".into());
     }
     let index = mirror::metadata().await?.index;
@@ -916,8 +1149,7 @@ pub async fn install_codex_market_plugin(
         return Err("插件目录已更新，请刷新后再安装".into());
     }
     let community = index.plugins.iter().find(|p| p.name == plugin_id);
-    if official::chatgpt_only(&plugin_id)
-        || (community.is_none() && !official::provides(&plugin_id))
+    if official::chatgpt_only(plugin_id) || (community.is_none() && !official::provides(plugin_id))
     {
         return Err("插件不在公开目录中".into());
     }
@@ -937,7 +1169,7 @@ pub async fn install_codex_market_plugin(
     {
         return Err("插件目录已更新，请重新开启市场".into());
     }
-    let manifest_path = root.join(".agents/plugins/marketplace.json");
+    let manifest_path = prepare_manifest_path(&root)?;
     let previous = access::read_optional(&manifest_path)
         .await?
         .ok_or("请先开启社区插件市场")?;
@@ -946,17 +1178,17 @@ pub async fn install_codex_market_plugin(
     reject_link_or_non_dir(&root.join(".agents/plugins"))?;
     access::check_write(&root.join(".agents/plugins"), access::CACHE).await?;
     let mut manifest: Value = serde_json::from_slice(&previous).map_err(|_| "插件目录无效")?;
-    update_marketplace(&mut manifest, &revision)?;
-    if !official::source_is_pinned_git(&manifest, &plugin_id) {
+    update_marketplace(&mut manifest, revision)?;
+    if !official::source_is_pinned_git(&manifest, plugin_id) {
         let snapshot = match community {
             Some(plugin) => mirror::selected(&index, plugin).await?,
-            None => official::selected(&plugin_id).await?,
+            None => official::selected(plugin_id).await?,
         };
         let packages = root.join("packages");
         reject_link_or_non_dir(&packages)?;
-        let cache = packages.join(&plugin_id);
+        let cache = packages.join(plugin_id);
         reject_link_or_non_dir(&cache)?;
-        let (catalog, _) = mirror::prepare(&cache, &snapshot, Some(&progress)).await?;
+        let (catalog, _) = mirror::prepare(&cache, &snapshot, Some(progress)).await?;
         let folder = catalog
             .file_name()
             .and_then(|s| s.to_str())
@@ -967,31 +1199,12 @@ pub async fn install_codex_market_plugin(
             .and_then(|items| {
                 items
                     .iter_mut()
-                    .find(|p| p["name"].as_str() == Some(&plugin_id))
+                    .find(|p| p["name"].as_str() == Some(plugin_id))
             })
             .ok_or("插件目录已更新，请重新开启市场")?;
         item["source"] = json!({"source":"local","path":path});
     }
-    write_marketplace_value(&root, &manifest)?;
-    mirror::progress(Some(&progress), "registering", 0, 0);
-    let selector = format!("{plugin_id}@{MARKET}");
-    if let Err(error) = codex_cli(
-        executable_path,
-        words(&["plugin", "add", &selector, "--json"]),
-    )
-    .await
-    {
-        crate::config::atomic_write_private(&manifest_path, &previous)
-            .map_err(|_| "插件安装失败，恢复目录也失败")?;
-        return Err(error);
-    }
-    if !installed_names(executable_path).await?.contains(&plugin_id) {
-        return Err("安装状态尚未确认，请刷新列表".into());
-    }
-    Ok(MarketChange {
-        plugin_id,
-        restart_required: true,
-    })
+    Ok((root, manifest, previous))
 }
 
 #[tauri::command]
@@ -1154,6 +1367,32 @@ mod tests {
         "tree":"abcdefabcdefabcdefabcdefabcdefabcdefabcd","bytes":123}]})).unwrap()
     }
     #[test]
+    fn plugin_status_accepts_utf8_bom_but_rejects_mixed_output() {
+        assert_eq!(
+            parse_cli_output(b"\xef\xbb\xbf{\"marketplaces\":[]}\r\n").unwrap(),
+            json!({"marketplaces":[]})
+        );
+        assert!(parse_cli_output(b"log\n{\"marketplaces\":[]}").is_err());
+        assert!(parse_cli_output(b"{}{}").is_err());
+    }
+
+    #[test]
+    fn distinguishes_profile_errors_without_exposing_configuration() {
+        assert_eq!(
+            classify_codex_failure(b"Error: Model provider `private` not found"),
+            "CODEX_MARKET_PROVIDER_MISSING"
+        );
+        assert_eq!(
+            classify_codex_failure(b"Error: failed to load bootstrap configuration\nsecret"),
+            "CODEX_MARKET_CONFIG_INVALID"
+        );
+        assert_eq!(
+            classify_codex_failure(b"Error loading config: Permission denied (os error 5)"),
+            access::DENIED
+        );
+    }
+
+    #[test]
     fn git_errors_use_safe_codes_without_returning_credentials() {
         assert_eq!(
             classify_codex_failure(b"git clone: failed to connect: token=secret"),
@@ -1251,6 +1490,114 @@ mod tests {
             assert!(paths_match_or_canonicalize(dir.path(), &link));
         }
     }
+    #[test]
+    fn repairs_only_missing_manifests_at_our_registered_location() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path().join("codex-community-market-v1");
+        let path = root.join(".agents/plugins/marketplace.json");
+        let config = dir.path().join("config.toml");
+        let registration = format!(
+            "[marketplaces.{MARKET}]\nsource_type = 'local'\nsource = '{}'\n",
+            root.display()
+        );
+        fs::write(&config, &registration).unwrap();
+        let index = fixture();
+        restore_manifest(&root, &config, &index, MISSING_MANIFEST).unwrap();
+        let manifest: Value = serde_json::from_slice(&fs::read(&path).unwrap()).unwrap();
+        assert_eq!(manifest["name"], MARKET);
+        assert_eq!(
+            fs::read_to_string(root.join("catalog-revision")).unwrap(),
+            index.revision
+        );
+        fs::write(root.join("keep"), "package").unwrap();
+        fs::remove_file(&path).unwrap();
+        restore_manifest(&root, &config, &index, MISSING_MANIFEST).unwrap();
+        assert_eq!(fs::read_to_string(root.join("keep")).unwrap(), "package");
+        assert_eq!(fs::read_to_string(&config).unwrap(), registration);
+        fs::write(&path, "existing").unwrap();
+        assert!(restore_manifest(&root, &config, &index, MISSING_MANIFEST).is_err());
+        assert_eq!(fs::read_to_string(&path).unwrap(), "existing");
+    }
+
+    #[test]
+    fn missing_manifest_recovery_rejects_foreign_or_unowned_roots() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path().join("market");
+        let config = dir.path().join("config.toml");
+        for (kind, source) in [
+            ("local", dir.path().join("other/market")),
+            ("git", root.clone()),
+            ("local", root.clone()),
+        ] {
+            if source == root && kind == "local" {
+                fs::create_dir(&root).unwrap();
+            }
+            fs::write(
+                &config,
+                format!(
+                    "[marketplaces.{MARKET}]\nsource_type = '{kind}'\nsource = '{}'\n",
+                    source.display()
+                ),
+            )
+            .unwrap();
+            assert!(restore_manifest(&root, &config, &fixture(), MISSING_MANIFEST).is_err());
+            assert!(!root.join(".agents").exists());
+            assert!(!root.join(".aihubmix-owned").exists());
+        }
+    }
+
+    #[test]
+    fn damaged_manifest_is_backed_up_without_touching_a_repaired_or_foreign_file() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path().join("插件 目录");
+        let path = prepare_manifest_path(&root).unwrap();
+        let config = dir.path().join("config.toml");
+        fs::write(
+            &config,
+            format!(
+                "[marketplaces.{MARKET}]\nsource_type='local'\nsource='{}'\n",
+                root.display()
+            ),
+        )
+        .unwrap();
+        for damaged in ["", "{broken", "null"] {
+            fs::write(&path, damaged).unwrap();
+            restore_manifest(&root, &config, &fixture(), INVALID_MANIFEST).unwrap();
+            assert!(fs::read_dir(&root).unwrap().flatten().any(|entry| {
+                entry.path().extension().is_some_and(|ext| ext == "invalid")
+                    && fs::read_to_string(entry.path()).unwrap() == damaged
+            }));
+            let restored = fs::read(&path).unwrap();
+            assert_eq!(
+                serde_json::from_slice::<Value>(&restored).unwrap()["name"],
+                MARKET
+            );
+            assert!(restore_manifest(&root, &config, &fixture(), INVALID_MANIFEST).is_err());
+            assert_eq!(fs::read(&path).unwrap(), restored);
+        }
+        fs::write(&path, r#"{"name":"other"}"#).unwrap();
+        assert!(restore_manifest(&root, &config, &fixture(), INVALID_MANIFEST).is_err());
+        assert_eq!(fs::read_to_string(path).unwrap(), r#"{"name":"other"}"#);
+    }
+
+    #[test]
+    fn missing_manifest_diagnostic_is_specific_to_the_community_market() {
+        let invalid =
+            "- `aihubmix-community` at /tmp/test: invalid marketplace file `...`: expected value";
+        assert_eq!(classify_codex_failure(invalid.as_bytes()), INVALID_MANIFEST);
+        assert_eq!(
+            classify_codex_failure(invalid.replace(MARKET, "other").as_bytes()),
+            CLI_FAILED
+        );
+        let error = r#"Error: failed to load marketplace(s):
+- `aihubmix-community` at \\?\C:\Users\test\.aihubmix-switch\codex-community-market-v1: marketplace root does not contain a supported manifest"#;
+        assert_eq!(classify_codex_failure(error.as_bytes()), MISSING_MANIFEST);
+        assert_eq!(
+            classify_codex_failure(error.replace(MARKET, "other").as_bytes()),
+            CLI_FAILED
+        );
+    }
+
     #[test]
     fn refuses_unowned_existing_market_directory() {
         let dir = tempfile::tempdir().unwrap();

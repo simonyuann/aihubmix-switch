@@ -4,7 +4,10 @@ import { settingsApi } from "@/lib/api/settings";
 import { isLinux, isWindows } from "@/lib/platform";
 import { Button } from "@/components/ui/button";
 import { Switch } from "@/components/ui/switch";
-import { CodexPluginMarketDialog } from "@/components/aihubmix/CodexPluginMarketDialog";
+import {
+  CodexPluginMarketDialog,
+  useMarketInstalling,
+} from "@/components/aihubmix/CodexPluginMarketDialog";
 import { codexMarketError, codexPluginMarket } from "@/lib/codexPluginMarket";
 import {
   Select,
@@ -28,8 +31,10 @@ import {
 
 export function CodexDesktopSettings() {
   const preferences = useCodexDesktopPreferences();
+  const installing = useMarketInstalling();
   const [error, setError] = useState("");
   const [pluginsBusy, setPluginsBusy] = useState(false);
+  const [cleanupPending, setCleanupPending] = useState(false);
   const [copying, setCopying] = useState(false);
   const [syncingModels, setSyncingModels] = useState(false);
   const [enablingPlugins, setEnablingPlugins] = useState(false);
@@ -124,10 +129,19 @@ export function CodexDesktopSettings() {
     setNotice("");
     try {
       if (plugins) await codexPluginMarket.enable();
-      else await codexPluginMarket.disable();
       if (!setCodexDesktopPreferences({ plugins })) {
         setError("偏好保存失败，请重试。");
       } else {
+        if (!plugins) {
+          try {
+            await codexPluginMarket.disable();
+          } catch {
+            setCleanupPending(true);
+            setError("AIHub 已关闭插件增强，Codex 中的市场注册尚未移除。");
+            return;
+          }
+        }
+        setCleanupPending(false);
         const enabledMessage =
           "插件市场已开启。从 AIHub 启动桌面端后，可在「插件 → 公开」按需安装。";
         setNotice(plugins ? enabledMessage : "插件市场已关闭。");
@@ -212,7 +226,7 @@ export function CodexDesktopSettings() {
                 aria-label="插件市场"
                 checked={preferences.plugins}
                 onCheckedChange={(plugins) => void togglePlugins(plugins)}
-                disabled={pluginsBusy || copying || syncingModels}
+                disabled={installing || pluginsBusy || copying || syncingModels}
               />
             </>
           }
@@ -232,6 +246,16 @@ export function CodexDesktopSettings() {
         <p role="alert" className="break-all text-caption text-destructive">
           {error}
         </p>
+      )}
+      {cleanupPending && !preferences.plugins && (
+        <Button
+          variant="outline"
+          size="compact"
+          disabled={installing || pluginsBusy || copying || syncingModels}
+          onClick={() => void togglePlugins(false)}
+        >
+          重试移除市场注册
+        </Button>
       )}
       {notice && (
         <p role="status" className="break-all text-caption text-fg-3">

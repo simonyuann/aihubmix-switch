@@ -260,11 +260,15 @@ pub(crate) async fn launch(
         .stdin(Stdio::null())
         .stdout(Stdio::null())
         .stderr(Stdio::null());
-    if plugins && crate::commands::codex_market::needs_private_runtime().await? {
+    let (plugins, plugin_path) = crate::codex_desktop::optional_plugin_path(plugins, || {
         let node = protected_linux_file(&root.join("resources/cua_node/bin/node"), true)
             .filter(|node| node.starts_with(root))
             .ok_or("当前桌面版缺少内置 Node，请更新桌面版或从 AIHub 管理插件")?;
-        command.env("PATH", crate::codex_plugin_runtime::launch_path(&node)?);
+        crate::codex_plugin_runtime::launch_path(&node)
+    })
+    .await;
+    if let Some(path) = plugin_path {
+        command.env("PATH", path);
     }
     crate::codex_desktop::prepare_language_preference(db, language).await;
     let public_plugins =
@@ -851,7 +855,7 @@ pub(crate) async fn launch(
         ));
     };
     let profile = windows_desktop_profile(&install)?;
-    let plugin_path = if plugins && crate::commands::codex_market::needs_private_runtime().await? {
+    let (plugins, plugin_path) = crate::codex_desktop::optional_plugin_path(plugins, || {
         if !install.app_id.is_empty() && install.scoped_alias.is_none() {
             return Err("未找到桌面插件启动入口，请在 Windows 设置中启用 ChatGPT 的应用执行别名，或从 AIHub 管理插件".into());
         }
@@ -859,14 +863,10 @@ pub(crate) async fn launch(
             .parent()
             .ok_or("桌面程序路径无效")?
             .join("resources/cua_node/bin/node.exe");
-        Some(
-            crate::codex_plugin_runtime::launch_path(&node)?
-                .into_string()
-                .map_err(|_| "桌面插件路径无效")?,
-        )
-    } else {
-        None
-    };
+        crate::codex_plugin_runtime::launch_path(&node)?
+            .into_string()
+            .map_err(|_| "桌面插件路径无效".to_string())
+    }).await;
     let installation = crate::codex_desktop::launcher::Installation {
         path: install.exe.into(),
         profile,

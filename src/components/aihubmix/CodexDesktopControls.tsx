@@ -29,9 +29,11 @@ function startMessage(
     return "当前系统或 Codex 版本暂不支持从这里启动。";
 
   const pluginMessage =
-    preferences.plugins && result.plugins === "not_confirmed"
-      ? "「公开」中的本机插件展示尚未确认。"
-      : "";
+    preferences.plugins && result.plugins === "skipped"
+      ? "本次已跳过插件增强。请在插件管理中刷新列表后重试。"
+      : preferences.plugins && result.plugins === "not_confirmed"
+        ? "「公开」中的本机插件展示尚未确认。"
+        : "";
   if (preferences.language === "system") return pluginMessage;
   if (result.locale === "applied") {
     const languageMessage =
@@ -49,6 +51,9 @@ const safeLaunchErrors = new Set([
   "无法访问桌面版内置 Node，请检查程序访问权限或从 AIHub 管理插件",
   "无法写入 AIHub 插件工具目录，请检查当前账户的写入权限",
   "Codex 启动组件不可用，请重新安装 AIHub。",
+  "无法运行 Codex 启动组件，请检查执行权限。",
+  "无法创建启动临时文件，请检查临时目录权限和磁盘空间。",
+  "未能确认 Codex 启动状态，请先检查桌面和托盘，避免重复启动。",
   "Codex 启动超时，请检查桌面和托盘。",
   "Codex 启动后提前退出，请检查桌面程序。",
   "无法确认正在运行的 Codex 来源，请手动退出后重试。",

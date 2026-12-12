@@ -4,6 +4,7 @@ import {
   useMemo,
   useRef,
   useState,
+  useSyncExternalStore,
   type ReactElement,
 } from "react";
 import { Search, X } from "lucide-react";
@@ -27,6 +28,26 @@ import {
   type CodexMarketProgress as MarketProgress,
 } from "@/lib/codexPluginMarket";
 import { setCodexDesktopPreferences } from "@/lib/codexDesktop";
+import { toast } from "@/lib/toast";
+
+// Both entry points share the same in-flight install, even after closing the dialog.
+type Install = { token: symbol; progress: MarketProgress | null };
+let active: Install | null = null;
+const listeners = new Set<() => void>();
+function subscribe(listener: () => void) {
+  listeners.add(listener);
+  return () => {
+    listeners.delete(listener);
+  };
+}
+function publish(task: Install | null) {
+  active = task;
+  listeners.forEach((listener) => listener());
+}
+
+export function useMarketInstalling() {
+  return useSyncExternalStore(subscribe, () => !!active);
+}
 
 type SearchablePlugin = Pick<
   CodexMarketPlugin,
@@ -115,9 +136,10 @@ function PluginMarketContent() {
   const [error, setError] = useState("");
   const [notice, setNotice] = useState("");
   const [activationPending, setActivationPending] = useState(false);
-  const [marketProgress, setMarketProgress] = useState<MarketProgress | null>(
-    null,
-  );
+  const task = useSyncExternalStore(subscribe, () => active);
+  const marketProgress = task?.progress;
+  const [cancelling, setCancelling] = useState(false);
+  const attached = useRef(!!active);
   const gate = useRef(false);
   const mounted = useRef(true);
 
@@ -132,7 +154,7 @@ function PluginMarketContent() {
           setError(
             codexMarketError(
               data.localError,
-              "无法读取本机插件状态，请检查 Codex 安装后刷新列表。",
+              "无法读取本机插件状态，请刷新列表后重试。",
             ),
           );
         }
@@ -153,11 +175,31 @@ function PluginMarketContent() {
 
   useEffect(() => {
     mounted.current = true;
-    void reload();
+    if (!active) void reload();
     return () => {
       mounted.current = false;
     };
   }, [reload]);
+
+  useEffect(() => {
+    if (!task && attached.current) {
+      attached.current = false;
+      setCancelling(false);
+      void reload();
+    }
+  }, [task, reload]);
+
+  async function cancelDownload(channelId: number) {
+    setCancelling(true);
+    try {
+      await codexPluginMarket.cancel(channelId);
+    } catch {
+      if (mounted.current && active?.progress?.channelId === channelId)
+        setError("暂时无法取消下载，请重试。");
+    } finally {
+      if (mounted.current) setCancelling(false);
+    }
+  }
 
   const term = query.trim().toLocaleLowerCase();
   const matches = useMemo(
@@ -172,10 +214,9 @@ function PluginMarketContent() {
   );
 
   async function enableMarket() {
-    if (gate.current) return;
+    if (gate.current || active) return;
     gate.current = true;
     setBusy("enable");
-    setMarketProgress(null);
     setError("");
     setNotice("");
     try {
@@ -197,30 +238,32 @@ function PluginMarketContent() {
     } finally {
       gate.current = false;
       if (mounted.current) setBusy(null);
-      if (mounted.current) setMarketProgress(null);
     }
   }
 
   async function change(plugin: CodexMarketPlugin) {
-    if (gate.current || !catalog || plugin.installed === null) return;
+    if (gate.current || active || !catalog || plugin.installed === null) return;
     gate.current = true;
     setBusy(plugin.id);
-    setMarketProgress(null);
     setError("");
     setNotice("");
     try {
       let saved = true;
       if (plugin.installed) await codexPluginMarket.uninstall(plugin.id);
       else {
+        const token = Symbol();
+        publish({ token, progress: null });
         await codexPluginMarket.install(
           plugin.id,
           catalog.revision,
           (progress) => {
-            if (mounted.current) setMarketProgress(progress);
+            if (active?.token === token) publish({ token, progress });
           },
         );
         saved = setCodexDesktopPreferences({ plugins: true });
         if (mounted.current) setActivationPending(!saved);
+        else if (saved) toast.success("插件已安装，请新建会话或重启 Codex。");
+        else toast.warning("插件已安装，但启用偏好保存失败。");
       }
       if (!mounted.current) return;
       setCatalog(
@@ -246,14 +289,21 @@ function PluginMarketContent() {
               : "已安装。请新建会话或重启 Codex 以加载插件。",
       );
     } catch (cause) {
-      if (mounted.current)
-        setError(
-          codexMarketError(cause, "操作未能确认，请刷新列表检查状态后再试。"),
+      if (cause === "CODEX_MARKET_CANCELLED") {
+        if (mounted.current) setNotice("下载已取消。");
+        else toast.info("插件下载已取消。");
+      } else {
+        const message = codexMarketError(
+          cause,
+          "操作未能确认，请刷新列表检查状态后再试。",
         );
+        if (mounted.current) setError(message);
+        else toast.error(message);
+      }
     } finally {
       gate.current = false;
+      if (!plugin.installed) publish(null);
       if (mounted.current) {
-        setMarketProgress(null);
         setBusy(null);
       }
     }
@@ -267,7 +317,7 @@ function PluginMarketContent() {
         searchInput.current?.focus();
       }}
       onEscapeKeyDown={(event) => {
-        if (gate.current) event.preventDefault();
+        if (gate.current && !active) event.preventDefault();
       }}
     >
       <DialogHeader>
@@ -280,7 +330,7 @@ function PluginMarketContent() {
               size="icon"
               aria-label="关闭插件管理"
               title="关闭插件管理"
-              disabled={!!busy}
+              disabled={!!busy && !task}
             >
               <X aria-hidden="true" className="h-4 w-4" />
             </Button>
@@ -338,12 +388,29 @@ function PluginMarketContent() {
             {busy === "enable" ? "正在启用…" : "启用插件目录"}
           </Button>
         </div>
-        {loading && (
+        {loading && !task && (
           <p role="status" className="text-body text-fg-3">
             正在加载插件列表…
           </p>
         )}
-        {marketProgress && <CodexMarketProgress progress={marketProgress} />}
+        {task && (
+          <div className="flex items-center gap-2">
+            <div className="min-w-0 flex-1">
+              <CodexMarketProgress progress={marketProgress ?? null} />
+            </div>
+            {marketProgress?.channelId != null &&
+              marketProgress.phase !== "registering" && (
+                <Button
+                  variant="outline"
+                  size="compact"
+                  disabled={cancelling}
+                  onClick={() => void cancelDownload(marketProgress.channelId!)}
+                >
+                  {cancelling ? "正在取消…" : "取消下载"}
+                </Button>
+              )}
+          </div>
+        )}
         {activationPending && (
           <div
             role="alert"

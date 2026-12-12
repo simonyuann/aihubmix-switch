@@ -1,6 +1,7 @@
 using System;
 using System.IO;
 using System.Linq;
+using System.Runtime.InteropServices;
 using System.Threading;
 using System.Web.Script.Serialization;
 
@@ -8,6 +9,24 @@ namespace CodexZhLauncher
 {
     internal static class AIHub
     {
+        [DllImport("kernel32.dll")]
+        private static extern IntPtr GetStdHandle(int kind);
+
+        [DllImport("kernel32.dll")]
+        private static extern bool SetHandleInformation(IntPtr handle, uint mask, uint flags);
+
+        private static void IsolateReport()
+        {
+            // Only this process may write the JSON report. Process.Start can
+            // otherwise pass our stdout file to the desktop and its children.
+            const int StdOutput = -11;
+            const uint Inherit = 1;
+            var output = GetStdHandle(StdOutput);
+            if (output != IntPtr.Zero && output != new IntPtr(-1) &&
+                !SetHandleInformation(output, Inherit, 0))
+                throw new IOException("Cannot isolate launcher output");
+        }
+
         [STAThread]
         static void Main(string[] args)
         {
@@ -44,6 +63,7 @@ namespace CodexZhLauncher
             if (CodexProcessManager.Scan(install).TotalPotentialCount != 0)
                 return new { status = "busy" };
 
+            IsolateReport();
             uint requested = AppActivation.Launch(install, String.Join(" ", args.Skip(2)));
             if (requested == 0) return new { status = "failed" };
             return WaitForWindow(() => CodexProcessManager.Scan(install), Thread.Sleep);

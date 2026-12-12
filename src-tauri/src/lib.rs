@@ -1602,6 +1602,7 @@ pub fn run() {
             commands::codex_market::enable_codex_plugin_market,
             commands::codex_market::disable_codex_plugin_market,
             commands::codex_market::install_codex_market_plugin,
+            commands::codex_market::cancel_codex_market_download,
             commands::codex_market::uninstall_codex_market_plugin,
             product::product_update_target,
             commands::get_providers,

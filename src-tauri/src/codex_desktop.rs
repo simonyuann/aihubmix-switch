@@ -1045,6 +1045,30 @@ pub(crate) fn desktop_plugin_status(enabled: bool, adapter_loaded: bool) -> &'st
     }
 }
 
+pub(crate) async fn optional_plugin_path<T>(
+    enabled: bool,
+    prepare: impl FnOnce() -> Result<T, String>,
+) -> (bool, Option<T>) {
+    if !enabled {
+        return (false, None);
+    }
+    let runtime = crate::commands::codex_market::needs_private_runtime().await;
+    resolve_plugin_runtime(runtime, prepare)
+}
+
+fn resolve_plugin_runtime<T>(
+    runtime: Result<bool, String>,
+    prepare: impl FnOnce() -> Result<T, String>,
+) -> (bool, Option<T>) {
+    match runtime.and_then(|needed| needed.then(prepare).transpose()) {
+        Ok(path) => (true, path),
+        Err(reason) => {
+            log::warn!("Skipping desktop plugin enhancements: {reason}");
+            (false, None)
+        }
+    }
+}
+
 #[cfg(target_os = "macos")]
 async fn launch_macos(
     db: std::sync::Arc<crate::database::Database>,
@@ -1060,13 +1084,12 @@ async fn launch_macos(
             "未找到受信任的 Codex Desktop，请检查安装来源。",
         ));
     };
-    let plugin_path = if plugins && crate::commands::codex_market::needs_private_runtime().await? {
-        Some(crate::codex_plugin_runtime::launch_path(
+    let (plugins, plugin_path) = optional_plugin_path(plugins, || {
+        crate::codex_plugin_runtime::launch_path(
             &bundle.join("Contents/Resources/cua_node/bin/node"),
-        )?)
-    } else {
-        None
-    };
+        )
+    })
+    .await;
     let installation = launcher::Installation {
         path: bundle,
         profile: crate::codex_config::get_codex_config_dir(),
@@ -1198,6 +1221,13 @@ pub async fn launch_codex_desktop(
             "当前平台的 Codex 增强启动尚未完成验证。",
         )
     };
+    let mut result = result;
+    if plugins
+        && result.plugins == "not_requested"
+        && matches!(result.status.as_str(), "started" | "partial")
+    {
+        result.plugins = "skipped".into();
+    }
     *last_result().lock().map_err(|_| "无法更新启动状态")? = Some(result.clone());
     Ok(result)
 }
@@ -1205,6 +1235,23 @@ pub async fn launch_codex_desktop(
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn optional_plugin_failure_only_skips_enhancements() {
+        assert_eq!(
+            resolve_plugin_runtime::<u8>(Err("busy".into()), || panic!()),
+            (false, None)
+        );
+        assert_eq!(
+            resolve_plugin_runtime::<u8>(Ok(true), || Err("missing node".into())),
+            (false, None)
+        );
+        assert_eq!(
+            resolve_plugin_runtime::<u8>(Ok(false), || panic!()),
+            (true, None)
+        );
+        assert_eq!(resolve_plugin_runtime(Ok(true), || Ok(1)), (true, Some(1)));
+    }
+
     #[test]
     fn launch_catalog_requires_same_install_and_fresh_index() {
         let dir = tempfile::tempdir().unwrap();

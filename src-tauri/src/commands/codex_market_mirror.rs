@@ -8,10 +8,47 @@ use std::{
     fs,
     io::{Read, Write},
     path::{Path, PathBuf},
+    time::Duration,
 };
 
 pub(super) const BASE: &str = "https://dl.csmy.fun/files/manual/aihub-plugin-market/";
 const MAX_ARCHIVE: u64 = 1024 * 1024 * 1024;
+const IDLE: Duration = Duration::from_secs(25);
+const STALLED: &str = "插件下载长时间无响应，请检查网络后重试";
+const CANCELLED: &str = "CODEX_MARKET_CANCELLED";
+type Cancel = tokio::sync::oneshot::Sender<()>;
+static DOWNLOAD: std::sync::Mutex<Option<(u32, Cancel)>> = std::sync::Mutex::new(None);
+
+pub(super) fn cancel(id: u32) -> bool {
+    let mut active = DOWNLOAD.lock().unwrap_or_else(|e| e.into_inner());
+    active
+        .take_if(|(current, _)| *current == id)
+        .is_some_and(|(_, tx)| tx.send(()).is_ok())
+}
+
+pub(super) async fn cancellable<T>(
+    channel: &tauri::ipc::Channel<Progress>,
+    task: impl std::future::Future<Output = Result<T, String>>,
+) -> Result<T, String> {
+    // MARKET_LOCK serializes installs. Stop accepting cancellation before mutating the manifest.
+    let (tx, rx) = tokio::sync::oneshot::channel();
+    *DOWNLOAD.lock().unwrap_or_else(|e| e.into_inner()) = Some((channel.id(), tx));
+    progress(Some(channel), "checking", 0, 0);
+    let result = tokio::select! {
+        biased;
+        _ = rx => Err(CANCELLED.into()),
+        value = task => value,
+    };
+    if DOWNLOAD
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .take()
+        .is_none()
+    {
+        return Err(CANCELLED.into());
+    }
+    result
+}
 
 #[derive(Clone, Serialize)]
 #[serde(rename_all = "camelCase")]
@@ -83,6 +120,7 @@ async fn read_snapshot(
     let url = format!("{BASE}{path}");
     let mut response = crate::proxy::http_client::get_for_url(&url)
         .get(&url)
+        .timeout(Duration::from_secs(30))
         .send()
         .await
         .map_err(|_| "无法连接插件下载站")?
@@ -498,8 +536,9 @@ pub(super) async fn prepare(
     let unpack_snapshot = snapshot.clone();
     let unpack_bundle = bundle.clone();
     let unpack_destination = destination.clone();
-    tokio::task::spawn_blocking(move || {
-        unpack(&unpack_snapshot, &unpack_bundle, &unpack_destination)
+    let stage = tokio::task::spawn_blocking(move || {
+        // Keep staging files alive if the caller cancels while extraction is running.
+        unpack(&unpack_snapshot, &unpack_bundle, &unpack_destination).map(|_| stage)
     })
     .await
     .map_err(|_| "插件校验任务失败")??;
@@ -519,6 +558,7 @@ pub(super) async fn prepare(
     access::retry_locked(|| fs::rename(&destination, &path))
         .await
         .map_err(|e| access::cache(e, "无法保存插件目录"))?;
+    drop(stage);
     Ok((path, true))
 }
 
@@ -528,11 +568,12 @@ async fn download_single(
     snapshot: &Snapshot,
     channel: Option<&tauri::ipc::Channel<Progress>>,
 ) -> Result<(), String> {
-    let mut response = crate::proxy::http_client::get_for_url(url)
+    let request = crate::proxy::http_client::get_for_url(url)
         .get(url)
-        .timeout(std::time::Duration::from_secs(1800))
-        .send()
+        .timeout(Duration::from_secs(1800));
+    let mut response = tokio::time::timeout(IDLE, request.send())
         .await
+        .map_err(|_| STALLED)?
         .map_err(|_| "无法连接插件下载站")?
         .error_for_status()
         .map_err(|_| "插件包下载失败")?;
@@ -542,7 +583,11 @@ async fn download_single(
     let mut count = 0u64;
     let mut last_emit = std::time::Instant::now();
     progress(channel, "downloading", 0, total);
-    while let Some(chunk) = response.chunk().await.map_err(|_| "插件包下载中断")? {
+    while let Some(chunk) = tokio::time::timeout(IDLE, response.chunk())
+        .await
+        .map_err(|_| STALLED)?
+        .map_err(|_| "插件包下载中断")?
+    {
         count += chunk.len() as u64;
         if count > total {
             return Err("插件包大小不匹配".into());
@@ -564,6 +609,21 @@ async fn download_single(
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[tokio::test]
+    async fn cancel_only_the_active_download_before_registration() {
+        let channel = tauri::ipc::Channel::new(|_| Ok(()));
+        let id = channel.id();
+        let task = cancellable(&channel, async {
+            assert!(!cancel(id.wrapping_add(1)));
+            assert!(cancel(id));
+            assert!(!cancel(id));
+            Ok(())
+        });
+        assert_eq!(task.await.unwrap_err(), CANCELLED);
+        assert!(cancellable(&channel, async { Ok(()) }).await.is_ok());
+        assert!(!cancel(id));
+    }
+
     #[test]
     fn cached_catalog_is_reused_only_if_its_contents_are_intact() {
         let mut blob = Sha1::new();

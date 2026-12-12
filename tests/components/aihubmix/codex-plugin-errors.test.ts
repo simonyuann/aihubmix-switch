@@ -10,10 +10,26 @@ describe("plugin market error messages", () => {
     ["BUSY", "占用"],
     ["ACCESS_DENIED", "访问被拒绝"],
     ["DISK_FULL", "磁盘空间"],
+    ["PROVIDER_MISSING", "供应商"],
+    ["CONFIG_INVALID", "config.toml"],
+    ["MANIFEST_MISSING", "社区插件清单"],
+    ["LIST_FAILED", "本机插件市场"],
+    ["INSTALLED_FAILED", "已安装插件"],
   ])("maps %s without leaking a raw error", (suffix, hint) => {
     const code = `CODEX_MARKET_${suffix}`;
     expect(codexMarketError(new Error(code), "generic")).toContain(hint);
     expect(codexMarketError(`${code} secret`, "generic")).toBe("generic");
+  });
+  it.each([
+    "插件市场目录不存在",
+    "插件市场归属无法确认",
+    "插件市场来源无法确认",
+    "无法读取插件市场状态",
+    "无法读取已安装插件状态",
+    "Codex 返回的插件状态无法识别",
+  ])("keeps the local failure specific: %s", (reason) => {
+    expect(codexMarketError(reason, "generic")).not.toBe("generic");
+    expect(codexMarketError(`${reason} secret`, "generic")).toBe("generic");
   });
   it("explains a GitHub network failure without exposing raw process errors", () => {
     expect(
