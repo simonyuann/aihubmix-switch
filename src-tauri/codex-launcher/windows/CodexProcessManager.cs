@@ -244,7 +244,8 @@ namespace CodexZhLauncher
             pathUnavailable = false;
             try
             {
-                if (process.HasExited || process.SessionId != Session) return false;
+                // HasExited opens a process handle that other logon sessions can deny.
+                if (process.SessionId != Session || process.HasExited) return false;
                 var path = process.MainModule == null ? null : process.MainModule.FileName;
                 if (String.IsNullOrWhiteSpace(path))
                 {
