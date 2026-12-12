@@ -69,6 +69,28 @@ fn can_compress_platform_codex_request(
             .is_ok_and(|url| matches!(url.path(), "/v1/responses" | "/v1/responses/compact"))
 }
 
+async fn codex_zstd(input: Arc<Vec<u8>>) -> Option<Vec<u8>> {
+    tokio::task::spawn_blocking(move || {
+        let mut encoder = zstd::bulk::Compressor::new(3)?;
+        encoder.set_parameter(zstd::zstd_safe::CParameter::WindowLog(
+            PLATFORM_CODEX_COMPRESSION_WINDOW_LOG,
+        ))?;
+        encoder.compress(input.as_slice())
+    })
+    .await
+    .ok()?
+    .ok()
+}
+
+fn mark_codex_zstd(headers: &mut http::HeaderMap) {
+    headers.remove(http::header::CONTENT_LENGTH);
+    headers.remove(http::header::TRANSFER_ENCODING);
+    headers.insert(
+        http::header::CONTENT_ENCODING,
+        http::HeaderValue::from_static("zstd"),
+    );
+}
+
 async fn compress_platform_codex_request(
     app_type: &AppType,
     method: &http::Method,
@@ -81,23 +103,9 @@ async fn compress_platform_codex_request(
     }
 
     let body = Arc::new(body);
-    let input = Arc::clone(&body);
-    let compressed = tokio::task::spawn_blocking(move || {
-        let mut encoder = zstd::bulk::Compressor::new(3)?;
-        encoder.set_parameter(zstd::zstd_safe::CParameter::WindowLog(
-            PLATFORM_CODEX_COMPRESSION_WINDOW_LOG,
-        ))?;
-        encoder.compress(input.as_slice())
-    })
-    .await;
-    if let Ok(Ok(compressed)) = compressed {
+    if let Some(compressed) = codex_zstd(body.clone()).await {
         if compressed.len() < body.len() {
-            headers.remove(http::header::CONTENT_LENGTH);
-            headers.remove(http::header::TRANSFER_ENCODING);
-            headers.insert(
-                http::header::CONTENT_ENCODING,
-                http::HeaderValue::from_static("zstd"),
-            );
+            mark_codex_zstd(headers);
             log::debug!(
                 "[Codex] 上行请求压缩: original_bytes={}, sent_bytes={}",
                 body.len(),
@@ -2802,25 +2810,40 @@ impl RequestForwarder {
         );
 
         let mut body_bytes = body_bytes;
-        let mut staged = false;
+        let mut prepared_upload = false;
         if matches!(app_type, AppType::Codex)
             && method == http::Method::POST
-            && super::responses_upload::eligible(&url, body_bytes.len())
             && get_content_encoding(&ordered_headers).is_none()
         {
-            if let (Some(auth), Ok(target), Some(client)) = (
+            if let (Some(layout), Some(auth)) = (
+                super::responses_upload::layout(&url, body_bytes.len()),
                 ordered_headers.get(http::header::AUTHORIZATION),
-                url::Url::parse(&url),
-                super::responses_upload::client_for(&url),
             ) {
+                let started = std::time::Instant::now();
                 let shared = Arc::new(body_bytes);
-                let ticket = tokio::time::timeout(
-                    std::time::Duration::from_secs(240),
-                    super::responses_upload::stage(&client, &target, auth, shared.clone()),
+                let medium = shared.len() < 8 * 1024 * 1024;
+                let compressed = if medium {
+                    codex_zstd(shared.clone())
+                        .await
+                        .filter(|bytes| bytes.len() < shared.len())
+                        .map(bytes::Bytes::from)
+                } else {
+                    None
+                };
+                let ticket = super::responses_upload::try_stage(
+                    &url,
+                    auth,
+                    shared.clone(),
+                    layout,
+                    compressed.clone(),
                 )
-                .await
-                .ok()
-                .flatten();
+                .await;
+                log::debug!(
+                    "[Codex] upload preparation: original_bytes={} staged={} elapsed_ms={}",
+                    shared.len(),
+                    ticket.is_some(),
+                    started.elapsed().as_millis()
+                );
                 body_bytes = if let Some(ticket) = ticket {
                     ordered_headers.remove(http::header::CONTENT_LENGTH);
                     ordered_headers.remove(http::header::TRANSFER_ENCODING);
@@ -2828,14 +2851,19 @@ impl RequestForwarder {
                         http::header::CONTENT_TYPE,
                         http::HeaderValue::from_static(super::responses_upload::TICKET_TYPE),
                     );
-                    staged = true;
+                    prepared_upload = true;
                     ticket.into_bytes()
+                } else if let Some(compressed) = compressed {
+                    mark_codex_zstd(&mut ordered_headers);
+                    prepared_upload = true;
+                    compressed.into()
                 } else {
+                    prepared_upload = medium;
                     Arc::unwrap_or_clone(shared)
                 };
             }
         }
-        let body_bytes = if staged {
+        let body_bytes = if prepared_upload {
             body_bytes
         } else {
             compress_platform_codex_request(

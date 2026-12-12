@@ -10,10 +10,18 @@ use std::{
 };
 
 const BLOCK: usize = 1 << 20;
+const TAIL: usize = 16 << 10;
+const BATCH_LIMIT: usize = 8 * BLOCK;
 pub(super) const TICKET_TYPE: &str = "application/vnd.aihub.upload-ticket";
 const CAPABILITY: &str = "x-aihub-responses-upload";
+const CONTENT_BLOCKS: &str = "x-aihub-responses-content-blocks";
+#[derive(Clone, Copy)]
+struct Support {
+    seen: Instant,
+    content_blocks: bool,
+}
 // Only the canonical and legacy ports of the owned service can reach this code.
-static SUPPORT: Mutex<[Option<Instant>; 2]> = Mutex::new([None, None]);
+static SUPPORT: Mutex<[Option<Support>; 2]> = Mutex::new([None, None]);
 
 fn origin_slot(url: &str) -> Option<usize> {
     if !crate::product_policy::own_url(url) {
@@ -30,24 +38,37 @@ pub(crate) fn observe(url: &str, headers: &HeaderMap) {
             seen[index] = headers
                 .get(CAPABILITY)
                 .filter(|v| v.as_bytes() == b"1")
-                .map(|_| Instant::now());
+                .map(|_| Support {
+                    seen: Instant::now(),
+                    content_blocks: headers.get(CONTENT_BLOCKS).is_some_and(|v| v == "1"),
+                });
         }
     }
 }
 
-pub(super) fn eligible(url: &str, len: usize) -> bool {
-    if !(8 * BLOCK..=256 * BLOCK).contains(&len) {
-        return false;
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) enum Layout {
+    Fixed,
+    Content,
+}
+
+pub(super) fn layout(url: &str, len: usize) -> Option<Layout> {
+    if !(2 * BLOCK..=256 * BLOCK).contains(&len) {
+        return None;
     }
-    let Some(index) = origin_slot(url) else {
-        return false;
-    };
+    let index = origin_slot(url)?;
     if !url::Url::parse(url).is_ok_and(|u| u.path() == "/v1/responses" && u.query().is_none()) {
-        return false;
+        return None;
     }
-    SUPPORT
-        .lock()
-        .is_ok_and(|s| s[index].is_some_and(|t| t.elapsed() < Duration::from_secs(600)))
+    let support = SUPPORT.lock().ok()?[index]?;
+    if support.seen.elapsed() >= Duration::from_secs(600) {
+        return None;
+    }
+    if support.content_blocks && len <= 64 * BLOCK {
+        Some(Layout::Content)
+    } else {
+        (len >= 8 * BLOCK).then_some(Layout::Fixed)
+    }
 }
 
 // Keep warm staging connections across turns. Rebuild when the configured proxy changes.
@@ -79,6 +100,98 @@ struct Manifest {
     size: usize,
     hash: String,
     blocks: Vec<String>,
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    lengths: Vec<usize>,
+}
+
+// Gear's high bits depend only on recent bytes. After an insertion the next
+// content boundary can realign with the previous turn. SHA-256 verifies data.
+const GEAR: [u64; 256] = {
+    let mut table = [0; 256];
+    let mut i = 0;
+    while i < 256 {
+        let mut x = (i as u64 + 1).wrapping_mul(0x9e3779b97f4a7c15);
+        x = (x ^ (x >> 30)).wrapping_mul(0xbf58476d1ce4e5b9);
+        x = (x ^ (x >> 27)).wrapping_mul(0x94d049bb133111eb);
+        table[i] = x ^ (x >> 31);
+        i += 1;
+    }
+    table
+};
+
+fn content_lengths(body: &[u8]) -> Vec<usize> {
+    let mut lengths = Vec::new();
+    let mut start = 0;
+    while start < body.len() {
+        // Keep the start and the growing tail fine-grained. Larger interior
+        // blocks bound the manifest and the gateway's cache entry count.
+        let (min, bits, max) = match start {
+            0 => (TAIL, 15, BLOCK / 8),
+            n if n < 8 * BLOCK => (2 * TAIL, 16, BLOCK / 4),
+            _ => (8 * TAIL, 18, BLOCK),
+        };
+        let end = (start + max).min(body.len());
+        let mut hash = 0u64;
+        let mut boundary = None;
+        for pos in start + min - 64..end {
+            hash = (hash << 1).wrapping_add(GEAR[body[pos] as usize]);
+            if pos + 1 >= start + min && hash >> (64 - bits) == 0 {
+                boundary = Some(pos + 1);
+                break;
+            }
+        }
+        if boundary.is_none() && end == body.len() {
+            lengths.extend(body[start..].chunks(TAIL).map(|chunk| chunk.len()));
+            break;
+        }
+        let next = boundary.unwrap_or(end);
+        lengths.push(next - start);
+        start = next;
+        if lengths.len() > 300 {
+            return Vec::new();
+        }
+    }
+    // A pathological input can exceed the 24 KiB manifest budget. V1 is
+    // always supported by a gateway advertising content blocks.
+    if lengths.len() > 300 {
+        Vec::new()
+    } else {
+        lengths
+    }
+}
+
+fn make_manifest(body: &[u8], layout: Layout) -> (Manifest, Vec<std::ops::Range<usize>>) {
+    let lengths = if layout == Layout::Content {
+        content_lengths(body)
+    } else {
+        Vec::new()
+    };
+    let fine_tail = lengths.is_empty() && body.len() <= 64 * BLOCK;
+    let mut ranges = Vec::new();
+    let mut start = 0;
+    while start < body.len() {
+        let step = if !lengths.is_empty() {
+            lengths[ranges.len()]
+        } else if fine_tail && body.len() - start < BLOCK {
+            TAIL
+        } else {
+            BLOCK
+        };
+        let end = (start + step).min(body.len());
+        ranges.push(start..end);
+        start = end;
+    }
+    let manifest = Manifest {
+        fine_tail,
+        size: body.len(),
+        hash: hex::encode(Sha256::digest(body)),
+        blocks: ranges
+            .iter()
+            .map(|r| hex::encode(Sha256::digest(&body[r.clone()])))
+            .collect(),
+        lengths,
+    };
+    (manifest, ranges)
 }
 #[derive(Deserialize)]
 struct Plan {
@@ -89,52 +202,89 @@ struct Plan {
     whole: bool,
 }
 
-pub(super) async fn stage(
+pub(super) async fn try_stage(
+    url: &str,
+    auth: &HeaderValue,
+    body: Arc<Vec<u8>>,
+    layout: Layout,
+    prepared: Option<bytes::Bytes>,
+) -> Option<String> {
+    // Do not add plan and PUT round trips when compression is already cheap.
+    if prepared.as_ref().is_some_and(|b| b.len() < 256 * 1024) {
+        return None;
+    }
+    let client = client_for(url)?;
+    let target = url::Url::parse(url).ok()?;
+    let budget = if body.len() < 8 * BLOCK { 30 } else { 240 };
+    tokio::time::timeout(
+        Duration::from_secs(budget),
+        stage(&client, &target, auth, body, layout, prepared),
+    )
+    .await
+    .ok()
+    .flatten()
+}
+
+async fn stage(
     client: &Client,
     url: &url::Url,
     auth: &HeaderValue,
     body: Arc<Vec<u8>>,
+    layout: Layout,
+    prepared: Option<bytes::Bytes>,
 ) -> Option<String> {
+    let started = Instant::now();
     let input = body.clone();
-    let manifest = tokio::task::spawn_blocking(move || {
-        let whole_end = input.len() / BLOCK * BLOCK;
-        let fine_tail = input.len() <= 64 * BLOCK;
-        let tail_step = if fine_tail { 16 * 1024 } else { BLOCK };
-        Manifest {
-            fine_tail,
-            size: input.len(),
-            hash: hex::encode(Sha256::digest(input.as_slice())),
-            blocks: input[..whole_end]
-                .chunks(BLOCK)
-                .chain(input[whole_end..].chunks(tail_step))
-                .map(|b| hex::encode(Sha256::digest(b)))
-                .collect(),
-        }
-    })
-    .await
-    .ok()?;
+    let (manifest, ranges) = tokio::task::spawn_blocking(move || make_manifest(&input, layout))
+        .await
+        .ok()?;
     let endpoint = url.join("/v1/sub2api/upload").ok()?;
     let mut plan = plan_upload(client, &endpoint, auth, &manifest).await?;
-    if plan.whole
+    let whole = plan.whole
         && manifest.size <= 64 * BLOCK
         && plan.missing.len() >= 4
-        && plan.missing.len() == manifest.blocks.len()
-    {
-        let input = body.clone();
-        let compressed =
+        && plan.missing.len() == manifest.blocks.len();
+    let missing_bytes: usize = plan.missing.iter().map(|&i| ranges[i].len()).sum();
+    let batch = plan.version == 2 && plan.missing.len() > 1 && missing_bytes <= BATCH_LIMIT;
+    log::debug!(
+        "[Codex] upload v{} plan_ms={} original_bytes={} missing_bytes={} blocks={}/{}",
+        plan.version,
+        started.elapsed().as_millis(),
+        body.len(),
+        missing_bytes,
+        plan.missing.len(),
+        ranges.len()
+    );
+    if whole || batch {
+        let data = if whole {
+            body.clone()
+        } else {
+            let mut packed = Vec::with_capacity(missing_bytes);
+            for &i in &plan.missing {
+                packed.extend_from_slice(&body[ranges[i].clone()]);
+            }
+            Arc::new(packed)
+        };
+        let compressed = if let Some(compressed) = prepared.filter(|_| whole) {
+            compressed
+        } else {
+            let input = data.clone();
             tokio::task::spawn_blocking(move || zstd::bulk::compress(input.as_slice(), 3))
                 .await
                 .ok()?
-                .ok()?;
-        let target = format!("{endpoint}/{}/all", plan.ticket);
+                .ok()?
+                .into()
+        };
+        let action = if whole { "all" } else { "missing" };
+        let target = format!("{endpoint}/{}/{action}", plan.ticket);
         let request = client
             .put(target)
             .header(AUTHORIZATION, auth.clone())
             .timeout(Duration::from_secs(120));
-        let request = if compressed.len() < body.len() {
+        let request = if compressed.len() < data.len() {
             request.header("content-encoding", "zstd").body(compressed)
         } else {
-            request.body(bytes::Bytes::from_owner(UploadBytes(body.clone())))
+            request.body(bytes::Bytes::from_owner(UploadBytes(data)))
         };
         match request.send().await {
             Ok(r) if r.status() == StatusCode::NO_CONTENT => return Some(plan.ticket),
@@ -147,20 +297,14 @@ pub(super) async fn stage(
     let missing_count = plan.missing.len();
     let ticket = &plan.ticket;
     let prefix = format!("{endpoint}/{ticket}");
-    let tail_step = if manifest.fine_tail { 16 * 1024 } else { BLOCK };
     stream::iter(plan.missing)
         .map(|index| {
             let body = body.clone();
+            let range = ranges[index].clone();
             let target = format!("{prefix}/{index}");
             async move {
                 let (data, encoded) = tokio::task::spawn_blocking(move || {
-                    let full = body.len() / BLOCK;
-                    let (start, step) = if index < full {
-                        (index * BLOCK, BLOCK)
-                    } else {
-                        (full * BLOCK + (index - full) * tail_step, tail_step)
-                    };
-                    let slice = &body[start..body.len().min(start + step)];
+                    let slice = &body[range];
                     match zstd::bulk::compress(slice, 3) {
                         Ok(v) if v.len() < slice.len() => (bytes::Bytes::from(v), true),
                         _ => (bytes::Bytes::copy_from_slice(slice), false),
@@ -233,11 +377,12 @@ async fn plan_upload(
         raw.extend_from_slice(&bytes);
     }
     let plan: Plan = serde_json::from_slice(&raw).ok()?;
-    if plan.version != 1
+    if plan.version != (if manifest.lengths.is_empty() { 1 } else { 2 })
         || plan.ticket.len() != 48
         || !plan.ticket.bytes().all(|c| c.is_ascii_hexdigit())
         || plan.missing.len() > manifest.blocks.len()
         || plan.missing.iter().any(|i| *i >= manifest.blocks.len())
+        || plan.missing.windows(2).any(|w| w[0] >= w[1])
     {
         return None;
     }
@@ -247,8 +392,117 @@ async fn plan_upload(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn synthetic_body(size: usize) -> Vec<u8> {
+        let mut body = br#"{"input":""#.to_vec();
+        let mut state = 123456789u64;
+        let alphabet = b"0123456789ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz+/";
+        while body.len() < size - 2 {
+            state ^= state << 13;
+            state ^= state >> 7;
+            state ^= state << 17;
+            body.push(alphabet[(state & 63) as usize]);
+        }
+        body.extend_from_slice(b"\"}");
+        body
+    }
+
+    #[test]
+    fn content_blocks_realign_and_fit_gateway_limits() {
+        let mut body = synthetic_body(12 * BLOCK);
+        let (initial, _) = make_manifest(&body, Layout::Content);
+        body.insert(11, b'a');
+        let (next, ranges) = make_manifest(&body, Layout::Content);
+        let missing: usize = next
+            .blocks
+            .iter()
+            .zip(&ranges)
+            .filter(|(id, _)| !initial.blocks.contains(id))
+            .map(|(_, range)| range.len())
+            .sum();
+        assert!(missing < BLOCK, "lost alignment: {missing} bytes");
+        assert_eq!(ranges.iter().map(|r| r.len()).sum::<usize>(), body.len());
+        assert_eq!(ranges.len(), next.lengths.len());
+        assert!(serde_json::to_vec(&next).unwrap().len() <= 24 << 10);
+        for size in [2 * BLOCK, 8 * BLOCK - 1, 8 * BLOCK, 64 * BLOCK] {
+            let lengths = content_lengths(&vec![b'x'; size]);
+            assert_eq!(lengths.iter().sum::<usize>(), size);
+            assert!(lengths.len() <= 300);
+            assert!(lengths.iter().all(|&n| n > 0 && n <= BLOCK));
+        }
+    }
+
+    // Run against TestResponsesUploadLab with AIHUB_RESPONSES_UPLOAD_V2=1.
+    #[tokio::test]
+    #[ignore]
+    async fn responses_upload_content_lab() {
+        let port: u16 = std::env::var("AIHUB_UPLOAD_LAB_PORT")
+            .unwrap()
+            .parse()
+            .unwrap();
+        let url = url::Url::parse(&format!("http://127.0.0.1:{port}/v1/responses")).unwrap();
+        let client = Client::builder()
+            .no_proxy()
+            .redirect(reqwest::redirect::Policy::none())
+            .retry(reqwest::retry::never())
+            .timeout(Duration::from_secs(30))
+            .build()
+            .unwrap();
+        for (size, auth) in [
+            (3, "Bearer alpha"),
+            (12, "Bearer beta"),
+            (9, "Bearer fault"),
+        ] {
+            let auth = HeaderValue::from_static(auth);
+            let mut body = synthetic_body(size * BLOCK);
+            for mode in ["cold", "prefix", "append", "repeat"] {
+                match mode {
+                    "prefix" => body.insert(11, b'a'),
+                    "append" => body.insert(body.len() - 2, b'b'),
+                    _ => {}
+                }
+                let expected = hex::encode(Sha256::digest(&body));
+                let compressed = bytes::Bytes::from(zstd::bulk::compress(&body, 3).unwrap());
+                let ticket = stage(
+                    &client,
+                    &url,
+                    &auth,
+                    Arc::new(body.clone()),
+                    Layout::Content,
+                    (size < 8).then(|| compressed.clone()),
+                )
+                .await
+                .unwrap();
+                let response = client
+                    .post(url.clone())
+                    .header(AUTHORIZATION, auth.clone())
+                    .header("content-type", TICKET_TYPE)
+                    .body(ticket)
+                    .send()
+                    .await
+                    .unwrap();
+                assert_eq!(response.status(), 200);
+                assert_eq!(response.headers()["x-lab-sha256"], expected.as_str());
+                let wire = response.headers()["x-lab-upload-bytes"]
+                    .to_str()
+                    .unwrap()
+                    .parse::<usize>()
+                    .unwrap();
+                assert!(response.text().await.unwrap().contains("\"delta\":\"ok\""));
+                println!(
+                    "size={size}MiB mode={mode} zstd={} wire={wire}",
+                    compressed.len()
+                );
+                if mode != "cold" {
+                    assert!(wire < compressed.len() / 4);
+                }
+            }
+        }
+    }
+
     #[test]
     fn acceleration_requires_advertised_owned_origin() {
+        let eligible = |url: &str, len| layout(url, len).is_some();
         let url = "https://csmy.fun:23457/v1/responses";
         let mut headers = HeaderMap::new();
         observe(url, &headers);
@@ -262,6 +516,13 @@ mod tests {
             8 * BLOCK
         ));
         assert!(!eligible("https://example.org/v1/responses", 8 * BLOCK));
+        headers.insert(CONTENT_BLOCKS, HeaderValue::from_static("1"));
+        observe(url, &headers);
+        assert_eq!(layout(url, 2 * BLOCK - 1), None);
+        assert_eq!(layout(url, 2 * BLOCK), Some(Layout::Content));
+        assert_eq!(layout(url, 64 * BLOCK), Some(Layout::Content));
+        assert_eq!(layout(url, 64 * BLOCK + 1), Some(Layout::Fixed));
+        assert_eq!(layout(url, 256 * BLOCK + 1), None);
         observe(url, &HeaderMap::new());
     }
 
@@ -331,7 +592,7 @@ mod tests {
             let mut post = client.post(url.clone()).header(AUTHORIZATION, auth.clone());
             let mut wire = body.len();
             if matches!(*mode, "cold" | "warm" | "fault_blocks") {
-                let ticket = stage(&client, &url, &auth, Arc::new(body))
+                let ticket = stage(&client, &url, &auth, Arc::new(body), Layout::Fixed, None)
                     .await
                     .expect("staging failed");
                 post = post.header("content-type", TICKET_TYPE).body(ticket);
