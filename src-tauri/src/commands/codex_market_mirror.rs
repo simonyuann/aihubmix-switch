@@ -1,5 +1,5 @@
 //! The download station supplies an immutable, verified catalog snapshot.
-use super::{valid_git_id, valid_plugin_path, validate_index, Index, REPOSITORY};
+use super::{access, valid_git_id, valid_plugin_path, validate_index, Index, REPOSITORY};
 use serde::{Deserialize, Serialize};
 use sha1::Sha1;
 use sha2::{Digest, Sha256};
@@ -179,7 +179,7 @@ pub(super) fn unpack(snapshot: &Snapshot, bundle: &Path, dest: &Path) -> Result<
     let mut seen = HashSet::new();
     let mut files: HashMap<String, Vec<(String, String, Vec<u8>)>> = HashMap::new();
     let mut totals: HashMap<String, u64> = HashMap::new();
-    let archive = fs::File::open(bundle).map_err(|_| "无法读取插件包")?;
+    let archive = fs::File::open(bundle).map_err(|e| access::cache(e, "无法读取插件包"))?;
     let mut tar = tar::Archive::new(flate2::read::GzDecoder::new(archive));
     for (count, entry) in tar.entries().map_err(|_| "插件包无效")?.enumerate() {
         if count > 200_000 {
@@ -222,7 +222,7 @@ pub(super) fn unpack(snapshot: &Snapshot, bundle: &Path, dest: &Path) -> Result<
         }
         let target = dest.join(name).join(relative);
         if entry.header().entry_type().is_dir() {
-            fs::create_dir_all(&target).map_err(|_| "无法创建插件目录")?;
+            fs::create_dir_all(&target).map_err(|e| access::cache(e, "无法创建插件目录"))?;
             continue;
         }
         if !entry.header().entry_type().is_file() {
@@ -240,13 +240,13 @@ pub(super) fn unpack(snapshot: &Snapshot, bundle: &Path, dest: &Path) -> Result<
             "100644"
         };
         if let Some(parent) = target.parent() {
-            fs::create_dir_all(parent).map_err(|_| "无法创建插件目录")?;
+            fs::create_dir_all(parent).map_err(|e| access::cache(e, "无法创建插件目录"))?;
         }
         let mut out = fs::OpenOptions::new()
             .write(true)
             .create_new(true)
             .open(&target)
-            .map_err(|_| "无法写入插件文件")?;
+            .map_err(|e| access::cache(e, "无法写入插件文件"))?;
         let mut hash = Sha1::new();
         hash.update(format!("blob {size}\0"));
         let mut buf = [0u8; 65536];
@@ -258,7 +258,8 @@ pub(super) fn unpack(snapshot: &Snapshot, bundle: &Path, dest: &Path) -> Result<
             }
             nread += n as u64;
             hash.update(&buf[..n]);
-            out.write_all(&buf[..n]).map_err(|_| "写入插件失败")?;
+            out.write_all(&buf[..n])
+                .map_err(|e| access::cache(e, "写入插件失败"))?;
         }
         if nread != size {
             return Err("插件文件大小校验失败".into());
@@ -450,10 +451,10 @@ pub(super) async fn prepare(
     snapshot: &Snapshot,
     channel: Option<&tauri::ipc::Channel<Progress>>,
 ) -> Result<(PathBuf, bool), String> {
-    fs::create_dir_all(root).map_err(|_| "无法创建插件目录")?;
+    fs::create_dir_all(root).map_err(|e| access::cache(e, "无法创建插件目录"))?;
     let prefix = format!("catalog-{}-", snapshot.index.revision);
     let candidates: Vec<PathBuf> = fs::read_dir(root)
-        .map_err(|_| "无法读取插件目录")?
+        .map_err(|e| access::cache(e, "无法读取插件目录"))?
         .flatten()
         .filter(|e| e.file_name().to_string_lossy().starts_with(&prefix))
         .map(|e| e.path())
@@ -475,7 +476,7 @@ pub(super) async fn prepare(
     let stage = tempfile::Builder::new()
         .prefix(".mirror-")
         .tempdir_in(root)
-        .map_err(|_| "无法创建插件临时目录")?;
+        .map_err(|e| access::cache(e, "无法创建插件临时目录"))?;
     let bundle = stage.path().join("bundle.tar.gz");
     let url = format!("{BASE}{}", snapshot.archive);
     progress(channel, "downloading", 0, snapshot.size);
@@ -487,13 +488,13 @@ pub(super) async fn prepare(
         if hex::encode(Sha256::digest(&bytes)) != snapshot.sha256 {
             return Err("插件包校验失败".into());
         }
-        fs::write(&bundle, bytes).map_err(|_| "无法保存插件包")?;
+        fs::write(&bundle, bytes).map_err(|e| access::cache(e, "无法保存插件包"))?;
     } else {
         download_single(&url, &bundle, snapshot, channel).await?;
     }
     progress(channel, "verifying", snapshot.size, snapshot.size);
     let destination = stage.path().join("plugins");
-    fs::create_dir(&destination).map_err(|_| "无法创建插件目录")?;
+    fs::create_dir(&destination).map_err(|e| access::cache(e, "无法创建插件目录"))?;
     let unpack_snapshot = snapshot.clone();
     let unpack_bundle = bundle.clone();
     let unpack_destination = destination.clone();
@@ -506,15 +507,18 @@ pub(super) async fn prepare(
         destination.join(".aihub-owned-catalog"),
         b"AIHub verified catalog v1\n",
     )
-    .map_err(|_| "无法保存插件目录标记")?;
-    fs::remove_file(bundle).map_err(|_| "无法清理插件包")?;
+    .map_err(|e| access::cache(e, "无法保存插件目录标记"))?;
+    // TempDir also cleans the archive. A scanner holding it open should not
+    // invalidate the verified package.
     let name = format!(
         "catalog-{}-{}",
         snapshot.index.revision,
         uuid::Uuid::new_v4()
     );
     let path = root.join(name);
-    fs::rename(&destination, &path).map_err(|_| "无法保存插件目录")?;
+    access::retry_locked(|| fs::rename(&destination, &path))
+        .await
+        .map_err(|e| access::cache(e, "无法保存插件目录"))?;
     Ok((path, true))
 }
 
@@ -533,7 +537,7 @@ async fn download_single(
         .error_for_status()
         .map_err(|_| "插件包下载失败")?;
     let total = snapshot.size;
-    let mut out = fs::File::create(bundle).map_err(|_| "无法保存插件包")?;
+    let mut out = fs::File::create(bundle).map_err(|e| access::cache(e, "无法保存插件包"))?;
     let mut hash = Sha256::new();
     let mut count = 0u64;
     let mut last_emit = std::time::Instant::now();
@@ -544,7 +548,8 @@ async fn download_single(
             return Err("插件包大小不匹配".into());
         }
         hash.update(&chunk);
-        out.write_all(&chunk).map_err(|_| "无法保存插件包")?;
+        out.write_all(&chunk)
+            .map_err(|e| access::cache(e, "无法保存插件包"))?;
         if last_emit.elapsed() >= std::time::Duration::from_millis(150) || count == total {
             progress(channel, "downloading", count, total);
             last_emit = std::time::Instant::now();

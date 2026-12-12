@@ -46,6 +46,8 @@ function startMessage(
 }
 
 const safeLaunchErrors = new Set([
+  "无法访问桌面版内置 Node，请检查程序访问权限或从 AIHub 管理插件",
+  "无法写入 AIHub 插件工具目录，请检查当前账户的写入权限",
   "Codex 启动组件不可用，请重新安装 AIHub。",
   "Codex 启动超时，请检查桌面和托盘。",
   "Codex 启动后提前退出，请检查桌面程序。",

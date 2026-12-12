@@ -126,12 +126,26 @@ function PluginMarketContent() {
     setError("");
     try {
       const data = await codexPluginMarket.list();
-      if (mounted.current) setCatalog(data);
+      if (mounted.current) {
+        setCatalog(data);
+        if (data.localError) {
+          setError(
+            codexMarketError(
+              data.localError,
+              "无法读取本机插件状态，请检查 Codex 安装后刷新列表。",
+            ),
+          );
+        }
+      }
+      return !data.localError;
     } catch (cause) {
-      if (mounted.current)
+      if (mounted.current) {
+        setCatalog(null);
         setError(
           codexMarketError(cause, "无法加载插件列表，请检查网络后重试。"),
         );
+      }
+      return false;
     } finally {
       if (mounted.current) setLoading(false);
     }
@@ -169,8 +183,7 @@ function PluginMarketContent() {
       if (!mounted.current) return;
       const saved = setCodexDesktopPreferences({ plugins: true });
       setActivationPending(!saved);
-      await reload();
-      if (mounted.current) {
+      if ((await reload()) && mounted.current) {
         if (saved) setNotice("插件目录已启用。选择需要的插件安装。");
       }
     } catch (cause) {

@@ -645,10 +645,20 @@ pub(crate) fn detected_codex_cli(executable_path: Option<&str>) -> Result<Option
             Ok(None)
         };
     };
-    let candidate = std::path::Path::new(&install.exe)
-        .parent()
-        .map(|parent| parent.join("resources/codex.exe"))
-        .filter(|candidate| candidate.is_file());
+    let mut candidate = None;
+    if let Some(parent) = std::path::Path::new(&install.exe).parent() {
+        let cli = parent.join("resources/codex.exe");
+        match cli.metadata() {
+            Ok(meta) if meta.is_file() => candidate = Some(cli),
+            Err(e) if e.kind() == std::io::ErrorKind::PermissionDenied => {
+                return Err("CODEX_MARKET_CLI_DENIED".into());
+            }
+            Err(e) if matches!(e.raw_os_error(), Some(32 | 33)) => {
+                return Err("CODEX_MARKET_BUSY".into());
+            }
+            _ => {}
+        }
+    }
     if selected.is_some() && candidate.is_none() {
         return Err("所选 Codex 缺少插件管理组件，请重新解压完整安装包或更新 Codex".into());
     }

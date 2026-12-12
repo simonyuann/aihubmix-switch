@@ -1,5 +1,6 @@
 import { Channel, invoke } from "@tauri-apps/api/core";
 import { getCodexDesktopPreferences } from "@/lib/codexDesktop";
+import { isWindows } from "@/lib/platform";
 
 export interface CodexMarketProgress {
   phase: "checking" | "downloading" | "verifying" | "registering";
@@ -18,7 +19,35 @@ export function codexMarketError(error: unknown, fallback: string) {
     return "插件目录访问暂时达到次数限制，请稍后再试。";
   if (code === "CODEX_MARKET_GIT_NETWORK_ERROR")
     return "无法连接 GitHub 下载插件，请检查网络或代理设置后重试。";
+  switch (code) {
+    case "CODEX_MARKET_CLI_DENIED":
+      return isWindows()
+        ? "Windows 拒绝访问 Codex 插件管理器。请检查所选程序的执行权限，或在 Codex Desktop 设置中选择「复制到可写目录」。"
+        : "无法访问 Codex 插件管理器，请检查所选程序的执行权限。";
+    case "CODEX_MARKET_HOME_DENIED":
+      return "无法写入 Codex 数据目录，请检查当前账户对该目录的写入和删除权限。";
+    case "CODEX_MARKET_CACHE_DENIED":
+      return "无法访问 AIHub 插件缓存，请检查 AIHub 配置目录的读写权限。";
+    case "CODEX_MARKET_TEMP_DENIED":
+      return "系统临时目录和 AIHub 备用目录均不可用，请检查写入权限。";
+    case "CODEX_MARKET_BUSY":
+      return "插件文件正被占用。请稍后刷新列表，确认状态后再试。";
+    case "CODEX_MARKET_DISK_FULL":
+      return "磁盘空间不足，请释放空间后重试。";
+    case "CODEX_MARKET_ACCESS_DENIED":
+      return "Codex 执行插件操作时访问被拒绝。请检查插件和数据目录的访问权限，再刷新列表确认状态。";
+  }
   const known = new Set([
+    "插件目录写入检查失败",
+    "无法读取插件目录",
+    "无法创建插件临时目录",
+    "无法启动 Codex 插件管理器",
+    "插件安装失败，恢复目录也失败",
+    "插件市场已更新，但版本记录保存失败",
+    "插件市场注册失败，恢复旧配置也失败",
+    "插件市场注册失败，清理配置也失败",
+    "发现同名其他插件市场，未修改其配置",
+    "插件市场归属无法确认，未修改其配置",
     "当前 Codex 版本不支持此插件管理方式，请更新 Codex 后重试",
     "当前 Codex 使用自定义数据目录；此平台暂无法确认桌面版会使用该目录，请先使用默认目录",
     "找不到可用的 Codex 命令行，请先安装或更新 Codex",
@@ -64,6 +93,7 @@ export interface CodexMarketPlugin {
 export interface CodexPluginCatalog {
   revision: string;
   plugins: CodexMarketPlugin[];
+  localError?: string;
 }
 
 interface CodexPluginChange {

@@ -48,6 +48,36 @@ function openMarket() {
 }
 
 describe("Codex plugin catalog pagination", () => {
+  it("keeps the catalog visible on a local error and clears the warning on refresh", async () => {
+    vi.mocked(codexPluginMarket.list).mockResolvedValueOnce({
+      revision: "fixture",
+      localError: "CODEX_MARKET_CLI_DENIED",
+      plugins: [
+        {
+          id: "demo",
+          name: "demo",
+          displayName: "Demo",
+          description: "",
+          author: "",
+          version: "",
+          license: "",
+          tags: [],
+          skills: 0,
+          requiresAuth: false,
+          installed: null,
+        },
+      ],
+    });
+    openMarket();
+    expect(await screen.findByRole("alert")).toHaveTextContent(
+      "无法读取本机插件状态",
+    );
+    expect(screen.getByText("Demo")).toBeVisible();
+    fireEvent.click(screen.getByRole("button", { name: "刷新列表" }));
+    await screen.findByText(/找到 165 个插件/);
+    expect(screen.queryByRole("alert")).not.toBeInTheDocument();
+    expect(codexPluginMarket.install).not.toHaveBeenCalled();
+  });
   it("closes from the header or Escape and returns focus to the opener", async () => {
     const trigger = openMarket();
     const search = screen.getByRole("textbox", { name: "搜索插件" });

@@ -1,9 +1,11 @@
-param([string]$Target = 'x86_64-pc-windows-msvc')
+param([string]$Target = 'x86_64-pc-windows-msvc', [string]$Filter = '')
 $ErrorActionPreference = 'Stop'
 
 # tauri-build embeds Common Controls v6 into the app, but not lib test executables.
 # The updater MockRuntime tests link Tauri's UI imports too. Activate v6 before loading them.
-$buildOutput = & cargo test --release --manifest-path src-tauri/Cargo.toml --locked --target $Target --no-run --message-format=json
+$testArgs = @()
+if ($Filter) { $testArgs += '--lib' }
+$buildOutput = & cargo test --release --manifest-path src-tauri/Cargo.toml --locked --target $Target --no-run --message-format=json @testArgs
 if ($LASTEXITCODE -ne 0) { throw 'Windows test compilation failed' }
 $executables = @()
 foreach ($line in $buildOutput) {
@@ -20,6 +22,6 @@ $manifest = (Resolve-Path 'src-tauri/common-controls.manifest').Path
 foreach ($executable in ($executables | Select-Object -Unique)) {
   & $mt.FullName -nologo -manifest $manifest "-outputresource:$executable;#1"
   if ($LASTEXITCODE -ne 0) { throw 'Could not activate Common Controls v6 for tests' }
-  & $executable
+  if ($Filter) { & $executable $Filter } else { & $executable }
   if ($LASTEXITCODE -ne 0) { throw "Windows native tests failed: $executable" }
 }

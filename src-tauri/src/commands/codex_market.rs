@@ -14,6 +14,8 @@ use std::{
 };
 use tokio::sync::Mutex;
 
+#[path = "codex_market_access.rs"]
+mod access;
 #[path = "codex_market_mirror.rs"]
 pub mod mirror;
 #[path = "codex_market_official.rs"]
@@ -106,6 +108,8 @@ impl IndexPlugin {
 pub struct PublicCatalog {
     revision: String,
     plugins: Vec<PublicPlugin>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    local_error: Option<String>,
 }
 
 #[derive(Serialize)]
@@ -325,9 +329,9 @@ fn reject_link_or_non_dir(path: &Path) -> Result<(), String> {
         }
         Ok(_) => Ok(()),
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
-            std::fs::create_dir(path).map_err(|_| "无法创建插件市场目录".into())
+            std::fs::create_dir(path).map_err(|e| access::cache(e, "无法创建插件市场目录"))
         }
-        Err(_) => Err("无法检查插件市场目录".into()),
+        Err(e) => Err(access::cache(e, "无法检查插件市场目录")),
     }
 }
 fn managed_root() -> PathBuf {
@@ -508,19 +512,25 @@ async fn ensure_desktop_codex_home(_executable_path: Option<&str>) -> Result<(),
 }
 fn ensure_owned_market_root(root: &Path) -> Result<(), String> {
     let marker = root.join(".aihubmix-owned");
-    let existed = root.exists();
+    let existed = root
+        .try_exists()
+        .map_err(|e| access::cache(e, "无法检查插件市场目录"))?;
     reject_link_or_non_dir(root)?;
     if existed {
         let m = std::fs::symlink_metadata(&marker)
-            .map_err(|_| "插件市场目录非本软件创建，未修改".to_string())?;
+            .map_err(|e| access::cache(e, "插件市场目录非本软件创建，未修改"))?;
         if !m.is_file()
             || m.file_type().is_symlink()
-            || std::fs::read_to_string(&marker).ok().as_deref() != Some(OWNER_MARKER)
+            || fs::read_to_string(&marker).map_err(|e| access::cache(e, "插件市场归属无法确认"))?
+                != OWNER_MARKER
         {
             return Err("插件市场目录归属校验失败，未修改".into());
         }
-    } else {
-        std::fs::write(&marker, OWNER_MARKER).map_err(|_| "无法初始化插件市场目录".to_string())?;
+    } else if let Err(e) = access::write(&marker, OWNER_MARKER.as_bytes(), "无法初始化插件市场目录")
+    {
+        // Do not leave an unowned directory blocking all future attempts.
+        let _ = fs::remove_dir(root);
+        return Err(e);
     }
     Ok(())
 }
@@ -538,7 +548,7 @@ fn write_marketplace_value(root: &Path, manifest: &Value) -> Result<(), String> 
         }
     }
     let bytes = serde_json::to_vec_pretty(manifest).map_err(|_| "无法生成插件目录".to_string())?;
-    crate::config::atomic_write_private(&path, &bytes).map_err(|_| "无法保存插件目录".into())
+    access::write(&path, &bytes, "无法保存插件目录")
 }
 
 fn classify_codex_failure(bytes: &[u8]) -> &'static str {
@@ -551,6 +561,34 @@ fn classify_codex_failure(bytes: &[u8]) -> &'static str {
     }
     if stderr.contains("already added from a different source") {
         return "存在同名的其他插件市场，未修改其配置";
+    }
+    if [
+        "os error 32)",
+        "os error 33)",
+        "sharing violation",
+        "另一个程序正在使用",
+    ]
+    .iter()
+    .any(|s| stderr.contains(s))
+    {
+        return access::BUSY;
+    }
+    if [
+        "os error 5)",
+        "os error 13)",
+        "access is denied",
+        "permission denied",
+        "access denied",
+        "eacces",
+        "eperm",
+        "拒绝访问",
+        "权限不足",
+    ]
+    .iter()
+    .any(|s| stderr.contains(s))
+        && !stderr.contains("permission denied (publickey")
+    {
+        return access::DENIED;
     }
     if stderr.contains("git")
         && [
@@ -574,10 +612,27 @@ fn classify_codex_failure(bytes: &[u8]) -> &'static str {
 }
 
 async fn codex_cli(executable_path: Option<&str>, args: Vec<String>) -> Result<Value, String> {
+    let operation = match args.get(1).map(String::as_str) {
+        Some("marketplace") => match args.get(2).map(String::as_str) {
+            Some("add") => "register",
+            Some("remove") => "unregister",
+            _ => "list-markets",
+        },
+        Some("add") => "install",
+        Some("remove") => "uninstall",
+        _ => "list-plugins",
+    };
+    run_cli(executable_path, args).await.inspect_err(|reason| {
+        // Only fixed messages from run_cli, never arguments or subprocess output.
+        log::warn!("plugin CLI: stage={operation}, reason={reason}");
+    })
+}
+
+async fn run_cli(executable_path: Option<&str>, args: Vec<String>) -> Result<Value, String> {
     let home = crate::codex_config::get_codex_config_dir();
     let cwd = crate::config::get_app_config_dir();
     let executable_path = executable_path.map(str::to_owned);
-    let start = tokio::task::spawn_blocking(move || {
+    let (start, _temp) = tokio::task::spawn_blocking(move || {
         let refs: Vec<&str> = args.iter().map(String::as_str).collect();
         let mut command = if let Some(cli) =
             crate::codex_desktop::detected_codex_cli(executable_path.as_deref())?
@@ -589,19 +644,27 @@ async fn codex_cli(executable_path: Option<&str>, args: Vec<String>) -> Result<V
             crate::commands::misc::detected_tool_command("codex", &refs, Duration::from_secs(8))
                 .map_err(|_| "找不到可用的 Codex 命令行，请先安装或更新 Codex".to_string())?
         };
+        #[cfg(windows)]
+        let temp = access::configure_temp(&mut command, &std::env::temp_dir(), &cwd)?;
+        #[cfg(not(windows))]
+        let temp = ();
         command
             .env("CODEX_HOME", home)
             .env("GIT_TERMINAL_PROMPT", "0")
             .current_dir(cwd)
+            .stdin(std::process::Stdio::null())
             .stdout(std::process::Stdio::piped())
             .stderr(std::process::Stdio::piped());
-        Ok::<_, String>(command)
+        Ok::<_, String>((command, temp))
     })
     .await
     .map_err(|_| "无法启动 Codex 插件管理器".to_string())??;
     let mut command = tokio::process::Command::from(start);
     command.kill_on_drop(true);
-    let output = tokio::time::timeout(Duration::from_secs(180), command.output())
+    let child = access::retry_locked(|| command.spawn())
+        .await
+        .map_err(|e| access::failure(&e, access::CLI, "无法启动 Codex 插件管理器"))?;
+    let output = tokio::time::timeout(Duration::from_secs(180), child.wait_with_output())
         .await
         .map_err(|_| "插件操作超时，请检查网络后刷新状态".to_string())?
         .map_err(|_| "无法启动 Codex 插件管理器".to_string())?;
@@ -651,19 +714,24 @@ fn registered_to_ours(value: &Value, root: &Path) -> Result<bool, String> {
         return Ok(false);
     };
     let source = market["root"].as_str().ok_or("插件市场来源无法确认")?;
-    let expected = std::fs::canonicalize(root).map_err(|_| "插件市场目录不存在")?;
-    let actual = std::fs::canonicalize(source).map_err(|_| "插件市场来源无法确认")?;
+    let expected =
+        std::fs::canonicalize(root).map_err(|e| access::cache(e, "插件市场目录不存在"))?;
+    let actual =
+        std::fs::canonicalize(source).map_err(|e| access::cache(e, "插件市场来源无法确认"))?;
     if actual != expected {
         return Err("发现同名其他插件市场，未修改其配置".into());
     }
-    let root_meta = std::fs::symlink_metadata(root).map_err(|_| "插件市场目录不可用")?;
+    let root_meta =
+        std::fs::symlink_metadata(root).map_err(|e| access::cache(e, "插件市场目录不可用"))?;
     let marker = root.join(".aihubmix-owned");
-    let marker_meta = std::fs::symlink_metadata(&marker).map_err(|_| "插件市场归属无法确认")?;
+    let marker_meta =
+        std::fs::symlink_metadata(&marker).map_err(|e| access::cache(e, "插件市场归属无法确认"))?;
     if root_meta.file_type().is_symlink()
         || !root_meta.is_dir()
         || marker_meta.file_type().is_symlink()
         || !marker_meta.is_file()
-        || std::fs::read_to_string(marker).ok().as_deref() != Some(OWNER_MARKER)
+        || fs::read_to_string(&marker).map_err(|e| access::cache(e, "插件市场归属无法确认"))?
+            != OWNER_MARKER
     {
         return Err("插件市场归属无法确认，未修改其配置".into());
     }
@@ -691,25 +759,26 @@ pub async fn list_codex_market_plugins(
 ) -> Result<PublicCatalog, String> {
     let executable_path = executable_path.as_deref();
     let (snapshot, installed) = tokio::join!(mirror::metadata(), owned_plugins(executable_path));
-    public_catalog(snapshot.map(|s| s.index), installed.as_ref())
+    let mut catalog = public_catalog(
+        snapshot.map(|s| s.index),
+        installed.as_ref().ok().and_then(Option::as_ref),
+    )?;
+    catalog.local_error = installed.err();
+    Ok(catalog)
 }
 
-async fn owned_plugins(executable_path: Option<&str>) -> Option<HashSet<String>> {
+async fn owned_plugins(executable_path: Option<&str>) -> Result<Option<HashSet<String>>, String> {
     let root = managed_root();
-    if ensure_desktop_codex_home(executable_path).await.is_ok() {
-        match codex_cli(
-            executable_path,
-            words(&["plugin", "marketplace", "list", "--json"]),
-        )
-        .await
-        {
-            Ok(value) if registered_to_ours(&value, &root).unwrap_or(false) => {
-                installed_names(executable_path).await.ok()
-            }
-            _ => None,
-        }
+    ensure_desktop_codex_home(executable_path).await?;
+    let value = codex_cli(
+        executable_path,
+        words(&["plugin", "marketplace", "list", "--json"]),
+    )
+    .await?;
+    if registered_to_ours(&value, &root)? {
+        installed_names(executable_path).await.map(Some)
     } else {
-        None
+        Ok(None)
     }
 }
 
@@ -745,7 +814,11 @@ fn public_catalog(
         Err(error) if plugins.is_empty() => return Err(error),
         Err(_) => String::new(),
     };
-    Ok(PublicCatalog { revision, plugins })
+    Ok(PublicCatalog {
+        revision,
+        plugins,
+        local_error: None,
+    })
 }
 
 #[tauri::command]
@@ -758,13 +831,14 @@ pub async fn enable_codex_plugin_market(
     let snapshot = mirror::metadata().await?;
     let root = managed_root();
     ensure_no_foreign_registration(&root, executable_path).await?;
+    access::check_home(&crate::codex_config::get_codex_config_dir()).await?;
     ensure_owned_market_root(&root)?;
     let manifest_path = root.join(".agents/plugins/marketplace.json");
-    let previous = std::fs::read(&manifest_path).ok();
-    let same_revision = std::fs::read_to_string(root.join("catalog-revision"))
-        .ok()
+    let previous = access::read_optional(&manifest_path).await?;
+    let same_revision = access::read_optional(&root.join("catalog-revision"))
+        .await?
         .as_deref()
-        == Some(snapshot.index.revision.as_str());
+        == Some(snapshot.index.revision.as_bytes());
     let mut manifest = previous
         .as_ref()
         .and_then(|bytes| serde_json::from_slice::<Value>(bytes).ok())
@@ -781,11 +855,11 @@ pub async fn enable_codex_plugin_market(
         }
         return Err(error);
     }
-    crate::config::atomic_write_private(
+    access::write(
         &root.join("catalog-revision"),
         snapshot.index.revision.as_bytes(),
-    )
-    .map_err(|_| "插件市场已更新，但版本记录保存失败")?;
+        "插件市场已更新，但版本记录保存失败",
+    )?;
     let display_path = root.join(PUBLIC_DISPLAY_INDEX);
     if let Ok(bytes) = serde_json::to_vec(&display_index(&snapshot.index)) {
         if let Err(error) = crate::config::atomic_write_private(&display_path, &bytes) {
@@ -856,15 +930,21 @@ pub async fn install_codex_market_plugin(
     if !registered_to_ours(&registered, &root)? {
         return Err("请先开启社区插件市场".into());
     }
-    if std::fs::read_to_string(root.join("catalog-revision"))
-        .ok()
+    if access::read_optional(&root.join("catalog-revision"))
+        .await?
         .as_deref()
-        != Some(revision.as_str())
+        != Some(revision.as_bytes())
     {
         return Err("插件目录已更新，请重新开启市场".into());
     }
     let manifest_path = root.join(".agents/plugins/marketplace.json");
-    let previous = std::fs::read(&manifest_path).map_err(|_| "请先开启社区插件市场")?;
+    let previous = access::read_optional(&manifest_path)
+        .await?
+        .ok_or("请先开启社区插件市场")?;
+    access::check_home(&crate::codex_config::get_codex_config_dir()).await?;
+    reject_link_or_non_dir(&root.join(".agents"))?;
+    reject_link_or_non_dir(&root.join(".agents/plugins"))?;
+    access::check_write(&root.join(".agents/plugins"), access::CACHE).await?;
     let mut manifest: Value = serde_json::from_slice(&previous).map_err(|_| "插件目录无效")?;
     update_marketplace(&mut manifest, &revision)?;
     if !official::source_is_pinned_git(&manifest, &plugin_id) {
@@ -1083,6 +1163,29 @@ mod tests {
         assert!(!generic.contains("secret"));
         assert_ne!(generic, GIT_NETWORK_ERROR);
     }
+    #[test]
+    fn classifies_local_failures_without_echoing_child_output() {
+        for msg in [
+            "os error 5)",
+            "拒绝访问",
+            "EACCES",
+            "Access is denied",
+            "Permission denied (os error 13)",
+        ] {
+            assert_eq!(
+                classify_codex_failure(format!("{msg} token=secret").as_bytes()),
+                access::DENIED
+            );
+        }
+        for msg in ["os error 32)", "os error 33)", "sharing violation"] {
+            assert_eq!(classify_codex_failure(msg.as_bytes()), access::BUSY);
+        }
+        assert_ne!(
+            classify_codex_failure(b"git: Permission denied (publickey)"),
+            access::DENIED
+        );
+    }
+
     #[test]
     fn plugin_paths_are_portable_and_confined() {
         assert!(valid_plugin_path("docs/README.md"));
