@@ -12,6 +12,7 @@ mod config;
 mod copilot;
 mod custom_icon;
 mod deeplink;
+mod download;
 mod env;
 mod failover;
 mod global_proxy;

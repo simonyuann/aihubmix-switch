@@ -478,37 +478,20 @@ pub(super) async fn prepare(
         .map_err(|_| "无法创建插件临时目录")?;
     let bundle = stage.path().join("bundle.tar.gz");
     let url = format!("{BASE}{}", snapshot.archive);
-    let mut response = crate::proxy::http_client::get_for_url(&url)
-        .get(&url)
-        .timeout(std::time::Duration::from_secs(1800))
-        .send()
-        .await
-        .map_err(|_| "无法连接插件下载站")?
-        .error_for_status()
-        .map_err(|_| "插件包下载失败")?;
-    let total = snapshot.size;
-    let mut out = fs::File::create(&bundle).map_err(|_| "无法保存插件包")?;
-    let mut hash = Sha256::new();
-    let mut count = 0u64;
-    let mut last_emit = std::time::Instant::now();
-    progress(channel, "downloading", 0, total);
-    while let Some(chunk) = response.chunk().await.map_err(|_| "插件包下载中断")? {
-        count += chunk.len() as u64;
-        if count > total {
-            return Err("插件包大小不匹配".into());
+    progress(channel, "downloading", 0, snapshot.size);
+    let parts = crate::commands::download::segmented(&url, Some(snapshot.size), |count, total| {
+        progress(channel, "downloading", count, total);
+    })
+    .await;
+    if let Some(bytes) = parts {
+        if hex::encode(Sha256::digest(&bytes)) != snapshot.sha256 {
+            return Err("插件包校验失败".into());
         }
-        hash.update(&chunk);
-        out.write_all(&chunk).map_err(|_| "无法保存插件包")?;
-        if last_emit.elapsed() >= std::time::Duration::from_millis(150) || count == total {
-            progress(channel, "downloading", count, total);
-            last_emit = std::time::Instant::now();
-        }
+        fs::write(&bundle, bytes).map_err(|_| "无法保存插件包")?;
+    } else {
+        download_single(&url, &bundle, snapshot, channel).await?;
     }
-    if count != total || hex::encode(hash.finalize()) != snapshot.sha256 {
-        return Err("插件包校验失败".into());
-    }
-    drop(out);
-    progress(channel, "verifying", count, snapshot.size);
+    progress(channel, "verifying", snapshot.size, snapshot.size);
     let destination = stage.path().join("plugins");
     fs::create_dir(&destination).map_err(|_| "无法创建插件目录")?;
     let unpack_snapshot = snapshot.clone();
@@ -533,6 +516,44 @@ pub(super) async fn prepare(
     let path = root.join(name);
     fs::rename(&destination, &path).map_err(|_| "无法保存插件目录")?;
     Ok((path, true))
+}
+
+async fn download_single(
+    url: &str,
+    bundle: &Path,
+    snapshot: &Snapshot,
+    channel: Option<&tauri::ipc::Channel<Progress>>,
+) -> Result<(), String> {
+    let mut response = crate::proxy::http_client::get_for_url(url)
+        .get(url)
+        .timeout(std::time::Duration::from_secs(1800))
+        .send()
+        .await
+        .map_err(|_| "无法连接插件下载站")?
+        .error_for_status()
+        .map_err(|_| "插件包下载失败")?;
+    let total = snapshot.size;
+    let mut out = fs::File::create(bundle).map_err(|_| "无法保存插件包")?;
+    let mut hash = Sha256::new();
+    let mut count = 0u64;
+    let mut last_emit = std::time::Instant::now();
+    progress(channel, "downloading", 0, total);
+    while let Some(chunk) = response.chunk().await.map_err(|_| "插件包下载中断")? {
+        count += chunk.len() as u64;
+        if count > total {
+            return Err("插件包大小不匹配".into());
+        }
+        hash.update(&chunk);
+        out.write_all(&chunk).map_err(|_| "无法保存插件包")?;
+        if last_emit.elapsed() >= std::time::Duration::from_millis(150) || count == total {
+            progress(channel, "downloading", count, total);
+            last_emit = std::time::Instant::now();
+        }
+    }
+    if count != total || hex::encode(hash.finalize()) != snapshot.sha256 {
+        return Err("插件包校验失败".into());
+    }
+    Ok(())
 }
 
 #[cfg(test)]

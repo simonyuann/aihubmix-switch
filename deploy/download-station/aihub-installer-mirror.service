@@ -1,0 +1,20 @@
+[Unit]
+Description=Refresh verified AIHub installers from the current NAS catalog
+After=network-online.target
+
+[Service]
+Type=oneshot
+ExecStart=/usr/bin/python3 -I /srv/aihub/download/origin/installer_mirror.py
+TimeoutStartSec=90min
+Nice=10
+IOSchedulingClass=idle
+NoNewPrivileges=yes
+PrivateTmp=yes
+ProtectHome=yes
+ProtectSystem=strict
+ReadWritePaths=/srv/aihub/download/origin
+ReadOnlyPaths=/srv/aihub/download/origin/backup /srv/aihub/download/origin/rollback
+ReadOnlyPaths=/srv/aihub/download/origin/installer_mirror.py /srv/aihub/download/origin/plugin_mirror.py
+ReadOnlyPaths=/srv/aihub/download/origin/Caddyfile.target /srv/aihub/download/origin/compose.yaml
+ReadOnlyPaths=/srv/aihub/download/origin/www/files/manual
+UMask=0022

@@ -300,6 +300,18 @@ fn build_client(proxy_url: Option<&str>) -> Result<Client, String> {
     build_with_proxy(base_builder(), proxy_url)
 }
 
+pub(crate) fn range_client() -> Result<Client, String> {
+    // Separate connections keep independent ranges off a single HTTP/2 stream pool.
+    build_with_proxy(
+        base_builder()
+            .http1_only()
+            .read_timeout(Duration::from_secs(20))
+            .connect_timeout(Duration::from_secs(8))
+            .redirect(reqwest::redirect::Policy::none()),
+        get_current_proxy_url().as_deref(),
+    )
+}
+
 pub(crate) fn platform_client(
     proxy_url: Option<&str>,
     timeout: Duration,

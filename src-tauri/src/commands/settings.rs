@@ -360,25 +360,43 @@ pub async fn install_update_and_restart(app: AppHandle) -> Result<bool, String> 
     };
 
     log::info!("开始下载应用更新: {}", update.version);
-    let progress_handle = app.clone();
-    let mut downloaded: u64 = 0;
-    let bytes = update
-        .download(
-            move |chunk_len, content_len| {
-                downloaded = downloaded.saturating_add(chunk_len as u64);
-                let _ = progress_handle.emit(
-                    "update-download-progress",
-                    UpdateDownloadProgress {
-                        downloaded,
-                        total: content_len,
-                        installing: false,
-                    },
-                );
+    let report = |downloaded, total| {
+        let _ = app.emit(
+            "update-download-progress",
+            UpdateDownloadProgress {
+                downloaded,
+                total,
+                installing: false,
             },
-            || {},
-        )
-        .await
-        .map_err(|e| format!("下载更新失败: {e}"))?;
+        );
+    };
+    let url = update.download_url.as_str();
+    let parts = if url.starts_with("https://dl.csmy.fun/github-updates/gh-2dfe2a292f49bc85/v")
+        || url.starts_with("https://dl.csmy.fun/updates/aihubmix-switch/v")
+    {
+        super::download::segmented(url, None, |n, total| report(n, Some(total))).await
+    } else {
+        None
+    };
+    let bytes = if let Some(bytes) = parts {
+        // Verify before any shutdown or cleanup, just as Update::download does.
+        update
+            .verify(&bytes)
+            .map_err(|e| format!("更新签名校验失败: {e}"))?;
+        bytes
+    } else {
+        let mut downloaded = 0u64;
+        update
+            .download(
+                |len, total| {
+                    downloaded += len as u64;
+                    report(downloaded, total);
+                },
+                || {},
+            )
+            .await
+            .map_err(|e| format!("下载更新失败: {e}"))?
+    };
 
     let size = bytes.len() as u64;
     let _ = app.emit(
