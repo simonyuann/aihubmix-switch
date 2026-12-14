@@ -1,13 +1,11 @@
 use super::{
-    apply_desktop_enhancements, desktop_debug_ports, desktop_plugin_status, outcome,
-    prepare_language_preference, LaunchOutcome,
+    apply_desktop_enhancements, desktop_debug_ports, desktop_plugin_status, outcome, LaunchOutcome,
 };
 use std::{
     ffi::OsString,
     io::{Read, Seek},
     path::PathBuf,
     process::Stdio,
-    sync::Arc,
     time::Duration,
 };
 
@@ -129,7 +127,6 @@ impl Installation {
 
     pub(crate) async fn launch(
         self,
-        db: Arc<crate::database::Database>,
         language: &str,
         plugins: bool,
         restart: bool,
@@ -137,7 +134,6 @@ impl Installation {
         let public_plugins =
             crate::commands::codex_market::desktop_public_plugins_script(plugins).await;
         let (renderer, inspector) = desktop_debug_ports(language, public_plugins.is_some())?;
-        prepare_language_preference(db, language).await;
         let action = if restart { "--restart" } else { "--launch" };
         let pid = match self.run(action, language, renderer, inspector).await? {
             Report::Ready => return Err(REPORT_ERROR.into()),
@@ -191,6 +187,11 @@ impl Installation {
         .map_err(|_| "无法确认 Codex 是否正在运行")??;
         if !running {
             return Err(EXITED.into());
+        }
+        if let Err(reason) = &locale_result {
+            log::warn!("Codex locale: stage=renderer reason={reason}");
+        } else if language != "system" && matches!(locale_result, Ok(false)) {
+            log::warn!("Codex locale: stage=verify unconfirmed");
         }
         let (status, locale, message) = if language == "system" {
             ("started", "not_requested", "Codex 已启动。")

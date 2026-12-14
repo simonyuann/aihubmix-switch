@@ -66,13 +66,16 @@ namespace CodexZhLauncher
             IsolateReport();
             uint requested = AppActivation.Launch(install, String.Join(" ", args.Skip(2)));
             if (requested == 0) return new { status = "failed" };
-            return WaitForWindow(() => CodexProcessManager.Scan(install), Thread.Sleep);
+            bool localize = args.Skip(2).Any(arg => arg.StartsWith("--lang=", StringComparison.Ordinal));
+            bool alias = install.IsStorePackage && !String.IsNullOrEmpty(Environment.GetEnvironmentVariable("AIHUB_STORE_ALIAS"));
+            return WaitForWindow(() => CodexProcessManager.Scan(install), Thread.Sleep,
+                localize && !alias ? requested : 0);
         }
 
-        internal static object WaitForWindow(Func<CodexProcessScan> scan, Action<int> wait)
+        internal static object WaitForWindow(Func<CodexProcessScan> scan, Action<int> wait, uint requested = 0)
         {
-            // Store activation may return a transient alias process. Only trust
-            // the selected desktop's window owner, across two successive scans.
+            // A direct launch can start localization before the window appears.
+            // Never use an alias PID or an arbitrary helper as the main process.
             CodexProcessInfo previous = null;
             bool sawProcess = false;
             for (int attempt = 0; attempt < 100; attempt++)
@@ -80,6 +83,8 @@ namespace CodexZhLauncher
                 var current = scan();
                 sawProcess |= current.Verified.Count > 0;
                 var window = current.Verified.FirstOrDefault(item => item.HasMainWindow);
+                if (window == null && requested != 0)
+                    window = current.Verified.FirstOrDefault(item => item.Id == requested);
                 if (window != null && previous != null && previous.Id == window.Id &&
                     previous.StartTimeUtcTicks == window.StartTimeUtcTicks)
                     return new { status = "started", pid = window.Id };

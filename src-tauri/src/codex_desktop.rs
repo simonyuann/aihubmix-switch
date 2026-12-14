@@ -8,7 +8,7 @@ use serde::{Deserialize, Serialize};
 #[cfg(any(target_os = "macos", target_os = "windows"))]
 #[path = "codex_launcher.rs"]
 pub(crate) mod launcher;
-#[cfg(any(target_os = "macos", test))]
+#[cfg(target_os = "macos")]
 use std::path::Path;
 use std::{
     path::PathBuf,
@@ -510,7 +510,7 @@ async fn wait_target(
     port: u16,
     pid: u32,
     kind: &str,
-    require_bridge: bool,
+    probe: &str,
 ) -> Result<String, String> {
     let find = async {
         loop {
@@ -527,11 +527,6 @@ async fn wait_target(
                                     return Ok(url);
                                 }
                                 if let Ok(mut cdp) = CdpClient::connect(&url, port).await {
-                                    let probe = if require_bridge {
-                                        r#"JSON.stringify({ready:!!(window.electronBridge && typeof window.electronBridge.sendMessageFromView === 'function') && (!!document.querySelector('#root') || (document.body && (document.body.innerText || '').length >= 40))})"#
-                                    } else {
-                                        r#"JSON.stringify({ready:!!document.querySelector('#root') || !!(document.body && (document.body.innerText || '').length >= 40)})"#
-                                    };
                                     if let Ok(value) = cdp.evaluate(probe, false).await {
                                         if renderer_ready(&value) {
                                             return Ok(url);
@@ -689,46 +684,6 @@ fn menu_script(platform: &str) -> Result<String, String> {
         ))
 }
 
-// The current desktop reads this preference before creating its first window.
-fn desktop_language_patch(language: &str) -> Option<crate::live::patch::toml::TomlPatch> {
-    use crate::live::patch::{toml::TomlPatch, KeyPath};
-    matches!(language, "zh-CN" | "en-US").then(|| TomlPatch {
-        set: vec![(
-            KeyPath::new(&["desktop", "localeOverride"]),
-            toml_edit::value(language),
-        )],
-        ..TomlPatch::default()
-    })
-}
-
-pub(crate) async fn prepare_language_preference(
-    db: std::sync::Arc<crate::database::Database>,
-    language: &str,
-) {
-    use crate::live::engine::LiveFile;
-    use crate::mode::{
-        operation::{AppWrite, FileChange},
-        state::{op, PendingTarget},
-    };
-    let Some(patch) = desktop_language_patch(language) else {
-        return;
-    };
-    let result = tokio::task::spawn_blocking(move || {
-        AppWrite::begin(&db, "codex")?.run(
-            op::APPLY,
-            &[FileChange {
-                file: LiveFile::private(crate::codex_config::get_codex_config_path()),
-                patch: &patch,
-            }],
-            PendingTarget::default(),
-        )
-    })
-    .await;
-    if !matches!(result, Ok(Ok(_))) {
-        log::debug!("Codex startup language preference unavailable");
-    }
-}
-
 async fn desktop_page_has_locale(
     client: &reqwest::Client,
     port: u16,
@@ -738,7 +693,7 @@ async fn desktop_page_has_locale(
 ) -> Result<bool, String> {
     // A locale change can replace the page. Each probe must prove ownership
     // again and read visible labels from the current renderer.
-    let target = wait_target(client, port, pid, "page", false).await?;
+    let target = wait_target(client, port, pid, "page", r#"JSON.stringify({ready:!!document.querySelector('#root') || !!(document.body && (document.body.innerText || '').length >= 40)})"#).await?;
     let mut cdp = CdpClient::connect(&target, port).await?;
     if language == "zh-CN"
         && cdp
@@ -755,7 +710,6 @@ async fn desktop_page_has_locale(
     Ok(script_status(&cdp.evaluate(verify, true).await?))
 }
 
-#[cfg(any(target_os = "linux", target_os = "windows", test))]
 async fn retry_desktop_locale_probe<F, Fut>(budget: Duration, mut probe: F) -> bool
 where
     F: FnMut() -> Fut,
@@ -782,59 +736,21 @@ async fn verify_desktop_locale(
         "__LOCALE_JSON__",
         &serde_json::Value::String(language.into()).to_string(),
     );
-    #[cfg(any(target_os = "linux", target_os = "windows"))]
-    {
-        let probe = || async {
-            desktop_page_has_locale(client, port, pid, language, &verify)
-                .await
-                .unwrap_or(false)
-        };
-        retry_desktop_locale_probe(Duration::from_secs(40), probe).await
-    }
-    #[cfg(not(any(target_os = "linux", target_os = "windows")))]
-    {
+    let probe = || async {
         desktop_page_has_locale(client, port, pid, language, &verify)
             .await
             .unwrap_or(false)
-    }
+    };
+    retry_desktop_locale_probe(Duration::from_secs(40), probe).await
 }
 
-fn run_codex_zncn_runtime(
-    language: &str,
-    desktop: impl FnMut(String, String) -> &'static str + 'static,
-) -> Result<bool, String> {
-    use rquickjs::{
-        function::{Func, MutFn},
-        Context, Function, Runtime,
-    };
-
-    let js = Runtime::new().map_err(|_| "无法初始化 Codex 汉化流程")?;
-    js.set_memory_limit(16 * 1024 * 1024);
-    let context = Context::full(&js).map_err(|_| "无法初始化 Codex 汉化流程")?;
-    let bootstrap = format!(
-            "if (location.protocol === 'app:' && ['-', 'codex'].includes(location.hostname)) {{\n{};\n{};\n{}\n}}",
-            include_str!("../resources/codex_zh/linux-statsig-hook.js"),
-            include_str!("../resources/codex_zh/i18n-bootstrap.js"),
-            include_str!("../resources/codex_zh/balance-error.js"),
-        );
-    let locale_literal = serde_json::Value::String(language.into()).to_string();
-    let original = include_str!("../resources/codex_zh/upstream-locale-script.js")
-        .replace("__LOCALE_JSON__", &locale_literal);
-    let compatibility = include_str!("../resources/codex_zh/locale-script.js")
-        .replace("__LOCALE_JSON__", &locale_literal);
-    context
-        .with(|ctx| {
-            let localize: Function =
-                ctx.eval(include_str!("../resources/codex_zh/launcher-runtime.js"))?;
-            localize.call((
-                language,
-                bootstrap,
-                original,
-                compatibility,
-                Func::from(MutFn::new(desktop)),
-            ))
-        })
-        .map_err(|_| "Codex 汉化流程执行失败".to_string())
+fn upstream_locale_script(language: &str) -> String {
+    include_str!("../resources/codex_zh/checked-locale.js")
+        .replace(
+            "__UPSTREAM__",
+            include_str!("../resources/codex_zh/upstream-locale-script.js"),
+        )
+        .replace("__LOCALE_JSON__", &serde_json::json!(language).to_string())
 }
 
 async fn run_codex_zncn(
@@ -842,62 +758,44 @@ async fn run_codex_zncn(
     port: u16,
     pid: u32,
     language: &str,
-    renderer: CdpClient,
+    mut renderer: CdpClient,
 ) -> Result<bool, String> {
-    let requested_language = language.to_owned();
-    let language = requested_language.clone();
-    let runtime = tokio::runtime::Handle::current();
-    tokio::task::spawn_blocking(move || {
-        let mut renderer = Some(renderer);
-        let mut registered = false;
-        let desktop = move |action: String, script: String| -> &'static str {
-            runtime.block_on(async {
-                match action.as_str() {
-                    "register" => {
-                        let Some(cdp) = renderer.as_mut() else {
-                            return "unavailable";
-                        };
-                        registered = cdp
-                            .call(
-                                "Page.addScriptToEvaluateOnNewDocument",
-                                serde_json::json!({ "source": script }),
-                            )
-                            .await
-                            .is_ok();
-                        if registered {
-                            "ok"
-                        } else {
-                            "unavailable"
-                        }
-                    }
-                    "evaluate" => {
-                        let Some(cdp) = renderer.as_mut() else {
-                            return "unavailable";
-                        };
-                        match cdp.evaluate(&script, true).await {
-                            Ok(value) if script_status(&value) => "ok",
-                            Ok(_) => "partial",
-                            Err(_) => "unavailable",
-                        }
-                    }
-                    "verify" => {
-                        if let Some(cdp) = renderer.take().filter(|_| registered) {
-                            retain_registered_script_session(cdp);
-                        }
-                        if verify_desktop_locale(&client, port, pid, &language).await {
-                            "ok"
-                        } else {
-                            "partial"
-                        }
-                    }
-                    _ => "unavailable",
-                }
-            })
-        };
-        run_codex_zncn_runtime(&requested_language, desktop)
-    })
-    .await
-    .map_err(|_| "Codex 汉化任务未完成".to_string())?
+    let mut registered = false;
+    if language == "zh-CN" {
+        #[cfg(target_os = "linux")]
+        let hook = include_str!("../resources/codex_zh/linux-statsig-hook.js");
+        #[cfg(not(target_os = "linux"))]
+        let hook = "";
+        let bootstrap = format!(
+            "if (location.protocol === 'app:' && ['-', 'codex'].includes(location.host)) {{\n{hook};\n{};\n{}\n}}",
+            include_str!("../resources/codex_zh/i18n-bootstrap.js"),
+            include_str!("../resources/codex_zh/balance-error.js"),
+        );
+        registered = renderer
+            .call(
+                "Page.addScriptToEvaluateOnNewDocument",
+                serde_json::json!({"source":bootstrap}),
+            )
+            .await
+            .is_ok();
+        let current = bootstrap + ";\n" + include_str!("../resources/codex_zh/wait-i18n.js");
+        if renderer.evaluate(&current, true).await.is_err() || !registered {
+            log::warn!("Codex locale: stage=bootstrap incomplete");
+        }
+    }
+    // Reload can interrupt the reply. Verify the new window without a second write.
+    if !renderer
+        .evaluate(&upstream_locale_script(language), true)
+        .await
+        .as_ref()
+        .is_ok_and(script_status)
+    {
+        log::debug!("Codex locale: stage=settings unconfirmed");
+    }
+    if registered {
+        retain_registered_script_session(renderer);
+    }
+    Ok(verify_desktop_locale(&client, port, pid, language).await)
 }
 
 async fn apply_locale_inner(
@@ -913,7 +811,13 @@ async fn apply_locale_inner(
         .redirect(reqwest::redirect::Policy::none())
         .build()
         .map_err(|_| "无法建立增强连接")?;
-    let target = wait_startup_renderer(&client, port, pid).await?;
+    let target = wait_startup_renderer(
+        &client,
+        port,
+        pid,
+        include_str!("../resources/codex_zh/renderer-ready.js"),
+    )
+    .await?;
     let renderer = CdpClient::connect(&target, port).await?;
     let locale = run_codex_zncn(client.clone(), port, pid, language, renderer);
     let Some(inspector) = inspector else {
@@ -922,7 +826,7 @@ async fn apply_locale_inner(
     // As in codex_zncn, the optional native menu and the window language are
     // applied independently. The menu does not determine the window result.
     let menu = async {
-        let target = wait_target(&client, inspector, pid, "node", false).await?;
+        let target = wait_target(&client, inspector, pid, "node", "").await?;
         let mut node = CdpClient::connect(&target, inspector).await?;
         node.evaluate(&menu_script(platform)?, false).await
     };
@@ -944,7 +848,7 @@ async fn close_node_inspector(port: u16, pid: u32) {
             .redirect(reqwest::redirect::Policy::none())
             .build()
             .map_err(|_| ())?;
-        let target = wait_target(&client, port, pid, "node", false)
+        let target = wait_target(&client, port, pid, "node", "")
             .await
             .map_err(|_| ())?;
         let mut node = CdpClient::connect(&target, port).await.map_err(|_| ())?;
@@ -975,15 +879,16 @@ async fn wait_startup_renderer(
     client: &reqwest::Client,
     port: u16,
     pid: u32,
+    probe: &str,
 ) -> Result<String, String> {
     // On Linux an extension worker sometimes starts well before the desktop.
     let attempts = if cfg!(target_os = "linux") { 4 } else { 1 };
-    let mut result = wait_target(client, port, pid, "page", true).await;
+    let mut result = wait_target(client, port, pid, "page", probe).await;
     for _ in 1..attempts {
         if result.is_ok() {
             break;
         }
-        result = wait_target(client, port, pid, "page", true).await;
+        result = wait_target(client, port, pid, "page", probe).await;
     }
     result
 }
@@ -995,7 +900,8 @@ async fn install_renderer_bootstrap(port: u16, pid: u32, source: &str) -> Result
         .redirect(reqwest::redirect::Policy::none())
         .build()
         .map_err(|_| "无法建立增强连接")?;
-    let target = wait_startup_renderer(&client, port, pid).await?;
+    let probe = r#"JSON.stringify({ready:!!(window.electronBridge && typeof window.electronBridge.sendMessageFromView === 'function') && (!!document.querySelector('#root') || (document.body && (document.body.innerText || '').length >= 40))})"#;
+    let target = wait_startup_renderer(&client, port, pid, probe).await?;
     let mut cdp = CdpClient::connect(&target, port).await?;
     cdp.call(
         "Page.addScriptToEvaluateOnNewDocument",
@@ -1071,7 +977,6 @@ fn resolve_plugin_runtime<T>(
 
 #[cfg(target_os = "macos")]
 async fn launch_macos(
-    db: std::sync::Arc<crate::database::Database>,
     language: &str,
     plugins: bool,
     restart: bool,
@@ -1098,7 +1003,7 @@ async fn launch_macos(
     if let Some(result) = installation.check(restart).await? {
         return Ok(result);
     }
-    installation.launch(db, language, plugins, restart).await
+    installation.launch(language, plugins, restart).await
 }
 
 pub(crate) const COMPUTER_USE_PLUGIN_LINK: &str = "codex://plugins/computer-use@openai-bundled";
@@ -1180,6 +1085,8 @@ pub async fn launch_codex_desktop(
     executable_path: Option<String>,
     restart: Option<bool>,
 ) -> Result<LaunchOutcome, String> {
+    #[cfg(not(target_os = "windows"))]
+    let _ = &state;
     #[cfg(not(any(target_os = "macos", target_os = "windows")))]
     let _ = restart;
     let _guard = gate()
@@ -1191,17 +1098,9 @@ pub async fn launch_codex_desktop(
         return Err("不支持的语言设置".into());
     }
     #[cfg(target_os = "macos")]
-    let result = launch_macos(
-        state.db.clone(),
-        &language,
-        plugins,
-        restart.unwrap_or(false),
-    )
-    .await?;
+    let result = launch_macos(&language, plugins, restart.unwrap_or(false)).await?;
     #[cfg(any(target_os = "windows", target_os = "linux"))]
     let result = crate::codex_desktop_platform::launch(
-        #[cfg(target_os = "linux")]
-        state.db.clone(),
         #[cfg(target_os = "windows")]
         state.inner(),
         &language,
@@ -1311,20 +1210,6 @@ mod tests {
     }
 
     #[test]
-    fn startup_language_is_available_before_rendering_and_preserves_other_settings() {
-        use crate::live::patch::LivePatch;
-        let before = b"# retained\n[desktop]\ncontrast = true\nlocaleOverride = \"en-US\" # mine\n";
-        let path = Path::new("config.toml");
-        let patch = desktop_language_patch("zh-CN").unwrap();
-        let written = patch.apply(path, Some(before)).unwrap();
-        let text = std::str::from_utf8(&written).unwrap();
-        assert!(text.contains("localeOverride = \"zh-CN\" # mine"));
-        assert!(text.contains("# retained\n[desktop]\ncontrast = true"));
-        assert_eq!(patch.apply(path, Some(&written)).unwrap(), written);
-        assert!(desktop_language_patch("system").is_none());
-        assert!(patch.apply(path, Some(b"[broken")).is_err());
-    }
-    #[test]
     fn debug_target_cannot_escape_verified_loopback_port() {
         assert!(allowed_ws_url(
             "ws://127.0.0.1:43123/devtools/page/abc",
@@ -1365,31 +1250,15 @@ mod tests {
         assert!(!renderer_ready(&serde_json::json!("not-json")));
     }
     #[test]
-    fn codex_zncn_runtime_uses_the_embedded_upstream_script_and_verifies_after_reload() {
-        let operations = std::sync::Arc::new(Mutex::new(Vec::new()));
-        let record = operations.clone();
-        let verified = run_codex_zncn_runtime("zh-CN", move |operation, script| {
-            let mut record = record.lock().unwrap();
-            record.push(operation);
-            match record.len() {
-                1 => assert!(script.contains("__codexZhI18nState")),
-                2 => assert!(script.contains("patchedClients > 0")),
-                3 => {
-                    assert!(script.contains("module.Bct.settings"));
-                    assert!(script.contains(r#""zh-CN""#));
-                    // The renderer can reload without responding to the write.
-                    return "unavailable";
-                }
-                _ => {}
-            }
-            "ok"
-        })
-        .unwrap();
-        assert!(verified);
-        assert_eq!(
-            *operations.lock().unwrap(),
-            ["register", "evaluate", "evaluate", "verify"]
-        );
+    fn codex_zncn_uses_the_checked_upstream_script() {
+        for locale in ["zh-CN", "en-US"] {
+            let script = upstream_locale_script(locale);
+            assert!(script.contains("module.Bct.settings"));
+            assert!(script.contains(&format!("var locale = \"{locale}\"")));
+            assert!(script.contains("asset.host !== window.location.host"));
+            assert!(!script.contains("__UPSTREAM__"));
+            assert!(!script.contains("__LOCALE_JSON__"));
+        }
     }
 
     #[test]
@@ -1479,34 +1348,102 @@ mod tests {
     }
 
     #[cfg(target_os = "macos")]
-    #[tokio::test]
-    async fn mock_renderer_adapter_uses_verified_local_listener() {
+    async fn mock_renderer_connection(
+        listener: &tokio::net::TcpListener,
+    ) -> tokio_tungstenite::WebSocketStream<tokio::net::TcpStream> {
         use futures::{SinkExt, StreamExt};
         use tokio::io::{AsyncReadExt, AsyncWriteExt};
         use tokio_tungstenite::tungstenite::Message;
 
+        let port = listener.local_addr().unwrap().port();
+        let (mut http, _) = listener.accept().await.unwrap();
+        let mut request = vec![0u8; 4096];
+        let read = http.read(&mut request).await.unwrap();
+        assert!(String::from_utf8_lossy(&request[..read]).starts_with("GET /json/list "));
+        let targets = serde_json::json!([{"type":"page","url":"app://-/index.html","webSocketDebuggerUrl":format!("ws://127.0.0.1:{port}/devtools/page/mock")}]).to_string();
+        let response = format!("HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}", targets.len(), targets);
+        http.write_all(response.as_bytes()).await.unwrap();
+        drop(http);
+        let (stream, _) = listener.accept().await.unwrap();
+        let mut probe = tokio_tungstenite::accept_async(stream).await.unwrap();
+        let message = probe.next().await.unwrap().unwrap().into_text().unwrap();
+        let request: serde_json::Value = serde_json::from_str(&message).unwrap();
+        assert_eq!(request["method"], "Runtime.evaluate");
+        probe.send(Message::Text(serde_json::json!({"id":request["id"],"result":{"result":{"value":"{\"ready\":true}"}}}).to_string().into())).await.unwrap();
+        drop(probe);
+        let (stream, _) = listener.accept().await.unwrap();
+        tokio_tungstenite::accept_async(stream).await.unwrap()
+    }
+
+    #[cfg(target_os = "macos")]
+    #[tokio::test]
+    async fn locale_reload_without_reply_rechecks_new_renderer_without_rewriting() {
+        use futures::{SinkExt, StreamExt};
+        use tokio_tungstenite::tungstenite::Message;
         let listener = tokio::net::TcpListener::bind((std::net::Ipv4Addr::LOCALHOST, 0))
             .await
             .unwrap();
         let port = listener.local_addr().unwrap().port();
         let server = tokio::spawn(async move {
-            let (mut http, _) = listener.accept().await.unwrap();
-            let mut request = vec![0u8; 4096];
-            let read = http.read(&mut request).await.unwrap();
-            assert!(String::from_utf8_lossy(&request[..read]).starts_with("GET /json/list "));
-            let targets = serde_json::json!([{"type":"page","url":"app://-/index.html","webSocketDebuggerUrl":format!("ws://127.0.0.1:{port}/devtools/page/mock")}]).to_string();
-            let response = format!("HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}", targets.len(), targets);
-            http.write_all(response.as_bytes()).await.unwrap();
-            drop(http);
-            let (stream, _) = listener.accept().await.unwrap();
-            let mut probe = tokio_tungstenite::accept_async(stream).await.unwrap();
-            let message = probe.next().await.unwrap().unwrap().into_text().unwrap();
-            let request: serde_json::Value = serde_json::from_str(&message).unwrap();
-            assert_eq!(request["method"], "Runtime.evaluate");
-            probe.send(Message::Text(serde_json::json!({"id":request["id"],"result":{"result":{"value":"{\"ready\":true}"}}}).to_string().into())).await.unwrap();
-            drop(probe);
-            let (stream, _) = listener.accept().await.unwrap();
-            let mut socket = tokio_tungstenite::accept_async(stream).await.unwrap();
+            let mut socket = mock_renderer_connection(&listener).await;
+            for expected in [
+                "Page.addScriptToEvaluateOnNewDocument",
+                "patchedClients > 0",
+                "module.Bct.settings",
+            ] {
+                let message = socket.next().await.unwrap().unwrap().into_text().unwrap();
+                assert!(message.contains(expected));
+                if expected == "module.Bct.settings" {
+                    break;
+                }
+                let request: serde_json::Value = serde_json::from_str(&message).unwrap();
+                socket
+                    .send(Message::Text(
+                        serde_json::json!({"id":request["id"],"result":{}})
+                            .to_string()
+                            .into(),
+                    ))
+                    .await
+                    .unwrap();
+            }
+            drop(socket);
+            let mut fresh = mock_renderer_connection(&listener).await;
+            for value in [
+                serde_json::json!(false),
+                serde_json::json!(r#"{"status":"ok"}"#),
+            ] {
+                let message = fresh.next().await.unwrap().unwrap().into_text().unwrap();
+                assert!(!message.contains("localeOverride"));
+                let request: serde_json::Value = serde_json::from_str(&message).unwrap();
+                fresh
+                    .send(Message::Text(
+                        serde_json::json!({"id":request["id"],"result":{"result":{"value":value}}})
+                            .to_string()
+                            .into(),
+                    ))
+                    .await
+                    .unwrap();
+            }
+        });
+        let localized = apply_locale_inner(port, None, std::process::id(), "zh-CN", "macos");
+        assert!(tokio::time::timeout(Duration::from_secs(10), localized)
+            .await
+            .unwrap()
+            .unwrap());
+        server.await.unwrap();
+    }
+
+    #[cfg(target_os = "macos")]
+    #[tokio::test]
+    async fn mock_renderer_adapter_uses_verified_local_listener() {
+        use futures::{SinkExt, StreamExt};
+        use tokio_tungstenite::tungstenite::Message;
+        let listener = tokio::net::TcpListener::bind((std::net::Ipv4Addr::LOCALHOST, 0))
+            .await
+            .unwrap();
+        let port = listener.local_addr().unwrap().port();
+        let server = tokio::spawn(async move {
+            let mut socket = mock_renderer_connection(&listener).await;
             for method in ["Page.addScriptToEvaluateOnNewDocument", "Runtime.evaluate"] {
                 let message = socket.next().await.unwrap().unwrap().into_text().unwrap();
                 let request: serde_json::Value = serde_json::from_str(&message).unwrap();

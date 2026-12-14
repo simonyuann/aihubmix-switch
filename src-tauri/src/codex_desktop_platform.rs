@@ -221,7 +221,6 @@ pub(crate) fn listener_owned_by(port: u16, pid: u32) -> bool {
 
 #[cfg(target_os = "linux")]
 pub(crate) async fn launch(
-    db: std::sync::Arc<crate::database::Database>,
     language: &str,
     plugins: bool,
     executable_path: Option<&str>,
@@ -270,7 +269,6 @@ pub(crate) async fn launch(
     if let Some(path) = plugin_path {
         command.env("PATH", path);
     }
-    crate::codex_desktop::prepare_language_preference(db, language).await;
     let public_plugins =
         crate::commands::codex_market::desktop_public_plugins_script(plugins).await;
     let (renderer, inspector) = desktop_debug_ports(language, public_plugins.is_some())?;
@@ -359,8 +357,7 @@ mod tests {
 
     #[tokio::test]
     async fn invalid_selection_returns_before_launching_or_writing_preferences() {
-        let db = std::sync::Arc::new(crate::database::Database::memory().unwrap());
-        let result = launch(db, "zh-CN", false, Some("/bin/sh")).await.unwrap();
+        let result = launch("zh-CN", false, Some("/bin/sh")).await.unwrap();
         assert_eq!(result.status, "not_installed");
         assert_eq!(result.locale, "not_requested");
     }
@@ -375,8 +372,7 @@ mod tests {
             std::env::var_os("HOME"),
             "run under an isolated desktop account"
         );
-        let db = std::sync::Arc::new(crate::database::Database::memory().unwrap());
-        let result = launch(db, "zh-CN", false, None).await.unwrap();
+        let result = launch("zh-CN", false, None).await.unwrap();
         assert_eq!(result.status, "started", "{}", result.message);
         assert_eq!(result.locale, "applied");
     }
@@ -885,7 +881,5 @@ pub(crate) async fn launch(
     crate::mode::controller::attach_codex_upload_route(state)
         .await
         .map_err(|_| "无法准备 Codex 上传代理，请检查代理设置后重试。")?;
-    installation
-        .launch(state.db.clone(), language, plugins, restart)
-        .await
+    installation.launch(language, plugins, restart).await
 }

@@ -1,62 +1,52 @@
 // Run with node --experimental-vm-modules --test tests/node/codex-locale.test.mjs
 import assert from "node:assert/strict";
+import { createHash } from "node:crypto";
 import { readFileSync } from "node:fs";
 import test from "node:test";
 import vm from "node:vm";
 
 const resources = new URL("../../src-tauri/resources/codex_zh/", import.meta.url);
-const localeScript = readFileSync(new URL("locale-script.js", resources), "utf8")
-  .replace("__LOCALE_JSON__", '"zh-CN"');
+test("localization assets match codex_zncn f693bb4 ignoring checkout line endings", () => {
+  const hashes = {
+    "upstream-locale-script.js": "c738ae36d72a36e06d352c7e084336fab856fc44ddf783af2ce525dfc1540220",
+    "i18n-bootstrap.js": "aec420212eeb4938e66ae399c8c7afef2765f0fc7b77b4c357b9f248974839b7",
+    "menu-script.js": "160bcb4f46ed2a8451dfe5ede7b58e10d70b61de2b74edc1d40ffe24e3ced9c3",
+    "menu-translations.json": "65e65be6db09b39d1bf09df5f0eb2455d69009ab27620d6260aade0813ff01b7",
+  };
+  for (const [file, hash] of Object.entries(hashes)) {
+    const source = readFileSync(new URL(file, resources), "utf8").replaceAll("\r\n", "\n");
+    assert.equal(createHash("sha256").update(source).digest("hex"), hash, file);
+  }
+});
 
 const upstreamLocaleScript = readFileSync(new URL("upstream-locale-script.js", resources), "utf8")
   .replace("__LOCALE_JSON__", '"zh-CN"');
-const launchLocale = vm.runInNewContext(readFileSync(new URL("launcher-runtime.js", resources), "utf8"));
+const checkedLocale = readFileSync(new URL("checked-locale.js", resources), "utf8")
+  .replace("__UPSTREAM__", upstreamLocaleScript);
 
-test("verifies the reloaded UI even if codex_zncn loses the setting reply", () => {
-  const calls = [];
-  const confirmed = launchLocale("zh-CN", "i18n", "upstream", "compatibility", (action, script) => {
-    calls.push([action, script]);
-    return script.includes("(upstream)") ? "unavailable" : "ok";
-  });
-  assert.equal(confirmed, true);
-  assert.equal(calls.length, 4);
-  assert.deepEqual(calls[0], ["register", "i18n"]);
-  assert.ok(calls[1][1].includes("patchedConfigs"));
-  assert.ok(calls[2][1].includes("(upstream)"));
-  assert.deepEqual(calls[3], ["verify", ""]);
+test("accepts an initialized settings module without waiting for the legacy bridge", () => {
+  const source = readFileSync(new URL("renderer-ready.js", resources), "utf8");
+  const ready = (root, shared, bridge) => JSON.parse(vm.runInNewContext(source, {
+    document: { querySelector: selector => selector === "#root" ? root : shared },
+    window: { electronBridge: bridge },
+  })).ready;
+  const link = { href: "app://-/assets/app-shared-test.js" };
+  assert.equal(ready({}, link), true);
+  assert.equal(ready(null, link), false);
+  assert.equal(ready({}, null), false);
+  assert.equal(ready({}, null, { sendMessageFromView() {} }), true);
 });
 
-test("tries the compatibility script after a rejected write and requires visible confirmation", () => {
-  const calls = [];
-  const confirmed = launchLocale("en-US", "i18n", "upstream", "compatibility", (action, script) => {
-    calls.push([action, script]);
-    return script === "compatibility" ? "ok" : "partial";
-  });
-  assert.equal(confirmed, false);
-  assert.equal(calls.length, 3);
-  assert.ok(calls[0][1].includes("(upstream)"));
-  assert.deepEqual(calls.slice(1), [["evaluate", "compatibility"], ["verify", ""]]);
+test("does not run the upstream preload import against a foreign asset", async () => {
+  for (const href of ["https://example.org/assets/app-shared-demo.js", "app://codex/assets/app-shared-test.js"]) {
+    const actual = await runLocale({ urls: [href] });
+    assert.equal(actual.result.status, "partial");
+    assert.deepEqual(actual.imported, []);
+    assert.equal(actual.bridgeCalls, 0);
+  }
 });
 
-test("does not run the upstream preload import against a foreign asset", () => {
-  let upstreamCalls = 0;
-  const run = (href) => launchLocale("en-US", "", "upstream()", "", (action, script) => {
-    if (action === "verify") return "ok";
-    if (!script) return "partial";
-    return JSON.parse(vm.runInNewContext(script, {
-      document: { querySelector: () => ({ href }) },
-      window: { location: { host: "-" } },
-      URL,
-      upstream() { upstreamCalls++; return '{"status":"ok"}'; },
-    })).status;
-  });
-  assert.equal(run("https://example.org/assets/app-shared-demo.js"), true);
-  assert.equal(upstreamCalls, 0);
-  assert.equal(run("app://-/assets/app-shared-demo.js"), true);
-  assert.equal(upstreamCalls, 1);
-});
-
-async function runLocale({ exports = {}, bridge = "success", urls, importFails = false, source = localeScript } = {}) {
+async function runLocale({ exports = {}, bridge = "success", urls, importFails = false } = {}) {
   let clock = 0;
   let bridgeCalls = 0;
   let reloads = 0;
@@ -65,7 +55,7 @@ async function runLocale({ exports = {}, bridge = "success", urls, importFails =
   const listeners = new Set();
   let timerId = 0;
   const window = {
-    location: { hostname: "-", reload() { reloads++; } },
+    location: { host: "-", hostname: "-", reload() { reloads++; } },
     setTimeout(callback, delay) {
       const id = ++timerId;
       if (delay === 100) callback();
@@ -105,7 +95,7 @@ async function runLocale({ exports = {}, bridge = "success", urls, importFails =
   }, { context });
   await module.link(() => {});
   await module.evaluate();
-  const script = new vm.Script(source, {
+  const script = new vm.Script(checkedLocale, {
     importModuleDynamically(url) {
       imported.push(url);
       if (importFails) throw new Error("private import error");
@@ -137,68 +127,64 @@ function settingsService({ reject = false, effective = "zh-CN" } = {}) {
 
 test("the pinned codex_zncn script writes, reads and refreshes the current renderer", async () => {
   const service = settingsService();
-  const actual = await runLocale({ source: upstreamLocaleScript, exports: { Bct: service } });
+  const actual = await runLocale({ exports: { Bct: service } });
   assert.equal(actual.result.status, "ok");
   assert.equal(actual.bridgeCalls, 0);
   assert.equal(actual.reloads, 1);
   assert.deepEqual(service.writes, [["localeOverride", "zh-CN"]]);
 });
 
-for (const name of ["Bct", "RenamedExport", "appServices"]) {
-  test(`writes locale with settings export ${name}`, async () => {
-    const service = settingsService();
-    const actual = await runLocale({ exports: { [name]: service } });
-    assert.equal(actual.result.status, "ok");
-    assert.equal(actual.bridgeCalls, 0);
-    assert.equal(actual.reloads, 1);
-    assert.deepEqual(service.writes, [["localeOverride", "zh-CN"]]);
-  });
-}
-
-test("finds initialized Rspack appServices without requiring other modules", async () => {
+test("does not try unrelated settings exports", async () => {
   const service = settingsService();
-  const runtime = () => { throw new Error("Must not execute module factories"); };
-  runtime.c = { renamedModule: { exports: { appServices: service } } };
-  const actual = await runLocale({ exports: { __webpack_require__: runtime },
-    urls: ["app://-/assets/348410.current.js"] });
-  assert.equal(actual.result.status, "ok");
+  const actual = await runLocale({ exports: { appServices: service } });
+  assert.equal(actual.result.status, "partial");
   assert.equal(actual.bridgeCalls, 0);
-  assert.equal(service.writes.length, 1);
+  assert.deepEqual(service.writes, []);
 });
 
 for (const [name, options] of [
   ["missing settings export", {}],
   ["module import failure", { importFails: true }],
-  ["settings write failure", { exports: { renamed: settingsService({ reject: true }) } }],
-  ["unconfirmed setting", { exports: { renamed: settingsService({ effective: "en-US" }) } }],
+  ["settings write failure", { exports: { Bct: settingsService({ reject: true }) } }],
+  ["unconfirmed setting", { exports: { Bct: settingsService({ effective: "en-US" }) } }],
 ]) {
-  test(`uses legacy bridge after ${name}`, async () => {
+  test(`does not retry through the bridge after ${name}`, async () => {
     const actual = await runLocale(options);
-    assert.equal(actual.result.status, "ok");
-    assert.equal(actual.bridgeCalls, 1);
+    assert.equal(actual.result.status, "partial");
+    assert.equal(actual.bridgeCalls, 0);
+    assert.equal(actual.reloads, 0);
+    if (options.exports) assert.equal(options.exports.Bct.writes.length, 1);
   });
 }
 
-test("imports only current app assets and deduplicates entries", async () => {
-  const actual = await runLocale({ urls: [
-    "https://example.com/assets/test.js", "file:///assets/test.js",
-    "app://codex/assets/other-app.js", "app://-/other/test.js",
-    "app://-/assets/test.js?query", "app://-/assets/test.js#fragment",
-    "app://-/assets/test.js", "app://-/assets/test.js",
-  ] });
-  assert.deepEqual(actual.imported, ["app://-/assets/test.js"]);
+test("uses the upstream legacy bridge when there is no shared preload", async () => {
+  const actual = await runLocale({ urls: [] });
+  assert.equal(actual.result.status, "ok");
+  assert.equal(actual.bridgeCalls, 1);
+  assert.equal(actual.reloads, 1);
+  assert.deepEqual(actual.imported, []);
 });
 
 for (const bridge of ["error", "throw"]) {
-  test(`reports unconfirmed locale without leaking ${bridge} diagnostics`, async () => {
-    const actual = await runLocale({ bridge });
+  test(`does not reload after a legacy bridge ${bridge}`, async () => {
+    const actual = await runLocale({ urls: [], bridge });
     assert.equal(actual.result.status, "partial");
+    assert.equal(actual.bridgeCalls, 1);
     assert.equal(actual.reloads, 0);
-    assert.ok(!JSON.stringify(actual).includes("private"));
   });
 }
 
-test("patches the language gate before the client's first synchronous read", () => {
+test("the upstream bootstrap enables localization without the Linux hook", () => {
+  const bootstrap = readFileSync(new URL("i18n-bootstrap.js", resources), "utf8");
+  const client = { getLayer() { return { get: (_, fallback) => fallback }; } };
+  vm.runInNewContext(bootstrap, {
+    Navigator: function () {}, __STATSIG__: { firstInstance: client },
+    window: { setInterval() { return 1; } },
+  });
+  assert.equal(client.getLayer("72216192").get("enable_i18n", false), true);
+});
+
+test("Linux patches the language gate before the client's first synchronous read", () => {
   const hook = readFileSync(new URL("linux-statsig-hook.js", resources), "utf8");
   const bootstrap = readFileSync(new URL("i18n-bootstrap.js", resources), "utf8");
   const context = vm.createContext({ Navigator: function () {},

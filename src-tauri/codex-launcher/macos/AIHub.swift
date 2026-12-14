@@ -40,8 +40,16 @@ enum AIHub {
         do {
             let pid = try await AppLauncher(processService: service).launch(
                 install: install, arguments: Array(args.dropFirst(2)))
-            guard let app = NSRunningApplication(processIdentifier: pid) else { return Result("exited") }
+            // AppLauncher already verified the new main executable. For a language
+            // launch the host checks its renderer, even on another Space.
+            if args.dropFirst(2).contains(where: { $0.hasPrefix("--lang=") }) {
+                return Result("started", pid)
+            }
             for _ in 0..<100 {
+                guard let app = NSRunningApplication(processIdentifier: pid) else {
+                    await SystemSleeper().sleep(seconds: 0.15)
+                    continue
+                }
                 guard !app.isTerminated else { return Result("exited") }
                 if app.isFinishedLaunching && hasWindow(pid) {
                     await SystemSleeper().sleep(seconds: 0.35)
