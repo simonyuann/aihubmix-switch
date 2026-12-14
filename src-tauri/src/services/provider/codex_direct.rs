@@ -760,7 +760,7 @@ pub(crate) fn plan(
             .catalog;
             if crate::aihubmix::native_imagegen::supported(provider) {
                 if let Some(menu) = catalog.as_mut() {
-                    crate::aihubmix::normalize_openai_chat_menu(menu);
+                    crate::aihubmix::normalize_openai_chat_menu(menu, &provider.settings_config);
                 }
             }
             catalog

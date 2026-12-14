@@ -942,7 +942,7 @@ impl LivePatch for ChatMenuPatch<'_> {
             return Ok(bytes.to_vec());
         }
         let before = catalog.clone();
-        super::normalize_openai_chat_menu(&mut catalog);
+        super::normalize_openai_chat_menu(&mut catalog, self.0);
         if catalog == before {
             return Ok(bytes.to_vec());
         }

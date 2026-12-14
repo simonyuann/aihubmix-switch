@@ -707,10 +707,15 @@ pub(super) async fn dispatch(
             return Err("此 API Key 无效，请重新选择".into());
         }
         // Populate native catalogs automatically; model choice belongs to the agent.
-        let (status, value) = backend
-            .raw(Method::GET, "/v1/models", None, Some(&key))
-            .await?;
-        let mut models = service::parse_models(&service::unwrap_response(status, value)?);
+        let openai_codex = app == AppType::Codex && super::draft::protocol(&kind) == "openai";
+        let path = if openai_codex {
+            service::AIHUB_MODELS_PATH
+        } else {
+            "/v1/models"
+        };
+        let (status, value) = backend.raw(Method::GET, path, None, Some(&key)).await?;
+        let listing = service::unwrap_response(status, value)?;
+        let mut models = service::parse_models(&listing);
         let mut group_manifest = Value::Null;
         let previous = existing.as_ref().filter(|p| {
             app == AppType::Codex
@@ -723,7 +728,7 @@ pub(super) async fn dispatch(
                 .raw(Method::GET, service::CODEX_MODELS_PATH, None, Some(&key))
                 .await
             {
-                if super::draft::protocol(&kind) == "openai" {
+                if openai_codex {
                     group_manifest = manifest;
                 } else {
                     service::fill_group_windows(&mut models, &manifest);
@@ -751,11 +756,16 @@ pub(super) async fn dispatch(
             return Err("此 API 没有可用模型，请检查 Key 与模型服务".into());
         }
         let mut p = super::draft::catalog(&app_name, &kind, &key, &models, &id)?;
-        if app == AppType::Codex && super::draft::protocol(&kind) == "openai" {
+        if openai_codex {
             service::attach_group_windows(
                 &mut p.settings_config["modelCatalog"],
                 &group_manifest,
                 previous.map(|p| &p.settings_config["modelCatalog"]),
+            );
+            super::draft::apply_model_display(
+                &mut p.settings_config,
+                &listing["aihub_model_display"],
+                previous.map(|p| &p.settings_config),
             );
         }
         p.name = format!("AIHubMix · {}", string(group, "name"));

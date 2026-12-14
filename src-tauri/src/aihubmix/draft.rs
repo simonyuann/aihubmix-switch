@@ -122,8 +122,60 @@ pub(super) fn is_image_model(id: &str) -> bool {
         || matches!(id, "dall-e-2" | "dall-e-3")
 }
 
+// Both the saved catalog and Codex's projected menu use the same stable ordering.
+fn display_rows(rows: &mut [Value], rules: &Value, key: &str, label: &str) {
+    let Some(rules) = rules.as_array() else {
+        return;
+    };
+    let mut order = std::collections::HashMap::new();
+    for (index, rule) in rules.iter().take(200).enumerate() {
+        let (Some(id), Some(name)) = (rule["id"].as_str(), rule["name"].as_str()) else {
+            continue;
+        };
+        if !HIDDEN.contains(&id)
+            && !name.trim().is_empty()
+            && name.chars().count() <= 80
+            && !name.chars().any(char::is_control)
+        {
+            order.entry(id).or_insert((index, name));
+        }
+    }
+    rows.sort_by_key(|row| {
+        order
+            .get(row[key].as_str().unwrap_or_default())
+            .map_or(usize::MAX, |v| v.0)
+    });
+    for row in rows {
+        if let Some((_, name)) = row[key].as_str().and_then(|id| order.get(id)) {
+            row[label] = json!(name);
+        }
+    }
+}
+
+pub(super) fn apply_model_display(settings: &mut Value, rules: &Value, previous: Option<&Value>) {
+    // A missing field allows same-card recovery. An explicit empty list resets to defaults.
+    let rules = rules
+        .as_array()
+        .or_else(|| previous?["aihubModelDisplay"].as_array());
+    let Some(rules) = rules.filter(|r| !r.is_empty() && r.len() <= 200) else {
+        return;
+    };
+    let Some(rows) = settings["modelCatalog"]["models"].as_array_mut() else {
+        return;
+    };
+    let rules = Value::Array(
+        rules
+            .iter()
+            .filter(|r| rows.iter().any(|row| row["model"] == r["id"]))
+            .cloned()
+            .collect(),
+    );
+    display_rows(rows, &rules, "model", "displayName");
+    settings["aihubModelDisplay"] = rules;
+}
+
 /// Keep previously generated Codex menus consistent when an existing card is reused.
-pub(crate) fn normalize_openai_chat_menu(catalog: &mut Value) {
+pub(crate) fn normalize_openai_chat_menu(catalog: &mut Value, settings: &Value) {
     let Some(rows) = catalog["models"].as_array_mut() else {
         return;
     };
@@ -135,7 +187,7 @@ pub(crate) fn normalize_openai_chat_menu(catalog: &mut Value) {
             .position(|(slug, _)| *slug == id)
             .unwrap_or(OPENAI_ORDER.len() + usize::from(HIDDEN.contains(&id)))
     });
-    for (index, row) in rows.iter_mut().enumerate() {
+    for row in rows.iter_mut() {
         let Some(id) = row["slug"].as_str() else {
             continue;
         };
@@ -144,6 +196,9 @@ pub(crate) fn normalize_openai_chat_menu(catalog: &mut Value) {
         } else if HIDDEN.contains(&id) {
             row["visibility"] = json!("hide");
         }
+    }
+    display_rows(rows, &settings["aihubModelDisplay"], "slug", "display_name");
+    for (index, row) in rows.iter_mut().enumerate() {
         row["priority"] = json!(1000 + index);
     }
 }
@@ -379,6 +434,62 @@ mod tests {
             })
             .collect()
     }
+    #[test]
+    fn remote_display_survives_reprojection_without_changing_ids() {
+        let mut settings = json!({"modelCatalog":{"models":[
+            {"model":"gpt-6.2-sol","displayName":"Sol","contextWindow":128000},
+            {"model":"new","displayName":"New"},
+            {"model":"gpt-6.2-astra","displayName":"Old"},
+            {"model":"gpt-reserve","displayName":"Hidden"}
+        ]}});
+        let rules = json!([
+            {"id":"gpt-reserve","name":"Forbidden"},
+            {"id":"absent","name":"Not allowed"},
+            {"id":"gpt-6.2-astra","name":"Astra"},
+            {"id":"gpt-6.2-sol","name":"Sol+"}
+        ]);
+        apply_model_display(&mut settings, &rules, None);
+        let rows = &settings["modelCatalog"]["models"];
+        assert_eq!(rows[0]["model"], "gpt-6.2-astra");
+        assert_eq!(rows[1]["contextWindow"], 128000);
+        assert_eq!(rows[2]["model"], "new");
+        let mut menu = json!({"models":[
+            {"slug":"new"},{"slug":"gpt-reserve"},{"slug":"gpt-6.2-sol"},
+            {"slug":"gpt-image-2"},{"slug":"gpt-6.2-astra"}
+        ]});
+        normalize_openai_chat_menu(&mut menu, &settings);
+        let first = menu.clone();
+        normalize_openai_chat_menu(&mut menu, &settings);
+        assert_eq!(menu, first);
+        let rows = &menu["models"];
+        assert_eq!(rows.as_array().unwrap().len(), 4);
+        assert_eq!(rows[0]["slug"], "gpt-6.2-astra");
+        assert_eq!(rows[0]["display_name"], "Astra");
+        assert_eq!(rows[0]["priority"], 1000);
+        assert_eq!(rows[1]["display_name"], "Sol+");
+        assert_eq!(rows[2]["slug"], "new");
+        assert_eq!(rows[3]["visibility"], "hide");
+    }
+
+    #[test]
+    fn missing_display_reuses_same_card_but_empty_display_resets() {
+        let original = json!({"modelCatalog":{"models":[{"model":"a","displayName":"A"}]}});
+        let previous =
+            json!({"aihubModelDisplay":[{"id":"a","name":"Alias"},{"id":"gone","name":"Old"}]});
+        let mut settings = original.clone();
+        apply_model_display(&mut settings, &Value::Null, Some(&previous));
+        assert_eq!(
+            settings["modelCatalog"]["models"][0]["displayName"],
+            "Alias"
+        );
+        assert_eq!(settings["aihubModelDisplay"].as_array().unwrap().len(), 1);
+        let mut reset = original.clone();
+        apply_model_display(&mut reset, &json!([]), Some(&settings));
+        assert_eq!(reset, original);
+        apply_model_display(&mut reset, &Value::Null, None);
+        assert_eq!(reset, original);
+    }
+
     #[test]
     fn openai_codex_menu_has_requested_defaults_and_order() {
         let ids = [

@@ -161,6 +161,7 @@ pub fn parse_models(value: &Value) -> Vec<Model> {
 
 // Keep the group model list authoritative for IDs, including image models.
 // The Codex manifest supplies the window for this key's mapped upstream.
+pub(super) const AIHUB_MODELS_PATH: &str = "/v1/models?aihub_display=1";
 pub(super) const CODEX_MODELS_PATH: &str = "/v1/models?client_version=0.147.0";
 
 // Keep discovery separate from explicit overrides, which clamp the maximum too.
@@ -626,7 +627,7 @@ impl Backend {
             .send()
             .await
             .map_err(|error| network_stage(&error))?;
-        if path == "/v1/models" && response.status().is_success() {
+        if matches!(path, "/v1/models" | AIHUB_MODELS_PATH) && response.status().is_success() {
             crate::proxy::responses_upload::observe(response.url().as_str(), response.headers());
         }
         let status = response.status().as_u16();

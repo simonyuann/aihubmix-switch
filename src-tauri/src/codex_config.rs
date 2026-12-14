@@ -2839,7 +2839,7 @@ pub(crate) fn codex_stack_third_party_rows(
     }
     let mut catalog = codex_catalog_from_specs_for_row(&specs, row.config_text, row.profile)?;
     if row.platform_chat_menu {
-        crate::aihubmix::normalize_openai_chat_menu(&mut catalog);
+        crate::aihubmix::normalize_openai_chat_menu(&mut catalog, row.settings);
     }
     let mut entries = match catalog {
         Value::Object(mut obj) => match obj.remove("models") {
