@@ -19,6 +19,7 @@ pub fn launch_terminal(
         launch_windows_resume(target, command, cwd)
     }
 
+    #[cfg(not(target_os = "windows"))]
     match target {
         "terminal" => launch_macos_terminal(command, cwd),
         "iTerm" | "iterm" => launch_iterm(command, cwd),
