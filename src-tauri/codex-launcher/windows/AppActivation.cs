@@ -41,8 +41,7 @@ namespace CodexZhLauncher
             if (install == null || !install.IsValid)
                 throw new InvalidOperationException("未检测到可用的 Codex Desktop。 ");
 
-            var alias = Environment.GetEnvironmentVariable("AIHUB_STORE_ALIAS");
-            if (install.IsStorePackage && String.IsNullOrEmpty(alias))
+            if (install.IsStorePackage)
             {
                 var manager = (IApplicationActivationManager)new ApplicationActivationManager();
                 uint processId;
@@ -55,16 +54,13 @@ namespace CodexZhLauncher
                 return processId;
             }
 
-            var start = new ProcessStartInfo
+            var process = Process.Start(new ProcessStartInfo
             {
-                FileName = install.IsStorePackage ? alias : install.ExecutablePath,
+                FileName = install.ExecutablePath,
                 Arguments = arguments,
                 UseShellExecute = false,
                 WorkingDirectory = install.InstallLocation
-            };
-            var path = Environment.GetEnvironmentVariable("AIHUB_PLUGIN_PATH");
-            if (!String.IsNullOrEmpty(path)) start.EnvironmentVariables["PATH"] = path;
-            var process = Process.Start(start);
+            });
             if (process == null) throw new InvalidOperationException("Codex Desktop 启动失败。");
             return unchecked((uint)process.Id);
         }

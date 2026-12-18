@@ -6,8 +6,9 @@ import test from "node:test";
 import vm from "node:vm";
 
 const resources = new URL("../../src-tauri/resources/codex_zh/", import.meta.url);
-test("localization assets match codex_zncn f693bb4 ignoring checkout line endings", () => {
+test("Windows activation and localization assets match codex_zncn f693bb4 ignoring checkout line endings", () => {
   const hashes = {
+    "../../codex-launcher/windows/AppActivation.cs": "61187584aecfcc30543c8b9b6239d19b0a6c38acfbf0ba57448a4a7b2ec4b607",
     "upstream-locale-script.js": "c738ae36d72a36e06d352c7e084336fab856fc44ddf783af2ce525dfc1540220",
     "i18n-bootstrap.js": "aec420212eeb4938e66ae399c8c7afef2765f0fc7b77b4c357b9f248974839b7",
     "menu-script.js": "160bcb4f46ed2a8451dfe5ede7b58e10d70b61de2b74edc1d40ffe24e3ced9c3",

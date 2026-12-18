@@ -62,7 +62,6 @@ const safeLaunchErrors = new Set([
   "无法准备 Codex 上传代理，请检查代理设置后重试。",
   "读取 Codex 模型目录超时，请检查所选程序后重试。",
   "Microsoft Store 版 Codex 使用默认数据目录。请在 AIHub 设置中恢复默认 Codex 目录，或选择独立安装的 Codex Desktop。",
-  "未找到桌面插件启动入口，请在 Windows 设置中启用 ChatGPT 的应用执行别名，或从 AIHub 管理插件",
   "无法读取所选 Codex 的模型目录，请更新完整解压包后重试。",
   "无法读取 Codex 模型目录",
   "无法更新 Codex 模型目录",

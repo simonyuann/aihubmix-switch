@@ -32,22 +32,33 @@ namespace CodexZhLauncher
         {
             object result;
             try { result = Run(args); }
-            catch (Exception) { result = new { status = "failed" }; }
+            catch (Exception error) { result = new { status = "failed", hresult = error.HResult }; }
             Console.Write(new JavaScriptSerializer().Serialize(result));
             Console.Out.Flush();
         }
 
+        internal static CodexInstall ResolveInstall(string path, string appId)
+        {
+            if (String.IsNullOrWhiteSpace(path) || !Path.IsPathRooted(path)) return null;
+            var fullPath = Path.GetFullPath(path);
+            if (!String.IsNullOrWhiteSpace(appId))
+            {
+                if (String.Equals(Path.GetPathRoot(fullPath), fullPath, StringComparison.OrdinalIgnoreCase)) return null;
+                return new CodexInstall { InstallLocation = fullPath, AppUserModelId = appId };
+            }
+            var install = new CodexInstall {
+                ExecutablePath = fullPath,
+                InstallLocation = Path.GetDirectoryName(fullPath)
+            };
+            return install.IsValid && CodexProcessManager.IsPathOwnedByInstall(install, fullPath) ? install : null;
+        }
+
         private static object Run(string[] args)
         {
-            if (args.Length < 2 || (args[0] != "--launch" && args[0] != "--restart" && args[0] != "--check") ||
-                !File.Exists(args[1])) return new { status = "invalid" };
-            var install = new CodexInstall {
-                ExecutablePath = Path.GetFullPath(args[1]),
-                InstallLocation = Path.GetDirectoryName(Path.GetFullPath(args[1])),
-                AppUserModelId = Environment.GetEnvironmentVariable("AIHUB_APP_ID")
-            };
-            if (!CodexProcessManager.IsPathOwnedByInstall(install, install.ExecutablePath))
+            if (args.Length < 2 || (args[0] != "--launch" && args[0] != "--restart" && args[0] != "--check"))
                 return new { status = "invalid" };
+            var install = ResolveInstall(args[1], Environment.GetEnvironmentVariable("AIHUB_APP_ID"));
+            if (install == null) return new { status = "invalid" };
             var scan = CodexProcessManager.Scan(install);
             if (scan.UnverifiedCandidateIds.Count != 0) return new { status = "unverified" };
             if (args[0] == "--check")
@@ -64,18 +75,25 @@ namespace CodexZhLauncher
                 return new { status = "busy" };
 
             IsolateReport();
-            uint requested = AppActivation.Launch(install, String.Join(" ", args.Skip(2)));
+            string pluginPath = Environment.GetEnvironmentVariable("AIHUB_PLUGIN_PATH");
+            if (!install.IsStorePackage && !String.IsNullOrEmpty(pluginPath))
+                Environment.SetEnvironmentVariable("PATH", pluginPath);
+            return Activate(install, args.Skip(2).ToArray(), AppActivation.Launch);
+        }
+
+        internal static object Activate(CodexInstall install, string[] arguments, Func<CodexInstall, string, uint> launch)
+        {
+            uint requested = launch(install, String.Join(" ", arguments));
             if (requested == 0) return new { status = "failed" };
-            bool localize = args.Skip(2).Any(arg => arg.StartsWith("--lang=", StringComparison.Ordinal));
-            bool alias = install.IsStorePackage && !String.IsNullOrEmpty(Environment.GetEnvironmentVariable("AIHUB_STORE_ALIAS"));
+            if (install.IsStorePackage) return new { status = "started", pid = requested };
+            bool localize = arguments.Any(arg => arg.StartsWith("--lang=", StringComparison.Ordinal));
             return WaitForWindow(() => CodexProcessManager.Scan(install), Thread.Sleep,
-                localize && !alias ? requested : 0);
+                localize ? requested : 0);
         }
 
         internal static object WaitForWindow(Func<CodexProcessScan> scan, Action<int> wait, uint requested = 0)
         {
             // A direct launch can start localization before the window appears.
-            // Never use an alias PID or an arbitrary helper as the main process.
             CodexProcessInfo previous = null;
             bool sawProcess = false;
             for (int attempt = 0; attempt < 100; attempt++)

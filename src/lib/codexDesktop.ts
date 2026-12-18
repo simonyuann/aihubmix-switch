@@ -98,7 +98,7 @@ export function setCodexDesktopPreferences(
 
 export const codexDesktop = {
   selectInstallation: (executablePath: string) =>
-    invoke<{ model?: string; contextWindow?: number }>(
+    invoke<{ model?: string; contextWindow?: number; storeActivation?: boolean }>(
       "select_codex_desktop_installation",
       { executablePath },
     ),

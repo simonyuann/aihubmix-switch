@@ -15,8 +15,6 @@ pub(crate) struct Installation {
     pub plugin_path: Option<OsString>,
     #[cfg(windows)]
     pub app_id: String,
-    #[cfg(windows)]
-    pub scoped_alias: Option<String>,
 }
 
 #[derive(Debug, serde::Deserialize)]
@@ -31,7 +29,7 @@ enum Report {
     Exited,
     NoProcess,
     NoWindow,
-    Failed,
+    Failed { hresult: Option<i32> },
 }
 
 const COMPONENT_ERROR: &str = "Codex 启动组件不可用，请重新安装 AIHub。";
@@ -57,16 +55,11 @@ impl Installation {
         cmd.kill_on_drop(true)
             .arg(action)
             .arg(&self.path)
-            .env_remove("AIHUB_STORE_ALIAS")
             .env_remove("AIHUB_APP_ID")
             .env_remove("AIHUB_PLUGIN_PATH")
             .env("CODEX_HOME", &self.profile);
         if let Some(path) = &self.plugin_path {
             cmd.env("AIHUB_PLUGIN_PATH", path);
-            #[cfg(windows)]
-            if let Some(alias) = &self.scoped_alias {
-                cmd.env("AIHUB_STORE_ALIAS", alias);
-            }
         }
         #[cfg(windows)]
         cmd.creation_flags(0x08000000)
@@ -103,10 +96,17 @@ impl Installation {
             return Err(REPORT_ERROR.into());
         }
         report.rewind().map_err(|_| REPORT_ERROR)?;
-        serde_json::from_reader(report.take(4096)).map_err(|e| {
+        let result = serde_json::from_reader(report.take(4096)).map_err(|e| {
             log::warn!("Codex launcher {action}: report error {:?}", e.classify());
-            REPORT_ERROR.into()
-        })
+            REPORT_ERROR.to_owned()
+        })?;
+        if let Report::Failed {
+            hresult: Some(code),
+        } = &result
+        {
+            log::warn!("Codex launcher {action}: HRESULT 0x{code:08X}");
+        }
+        Ok(result)
     }
 
     pub(crate) async fn check(&self, restart: bool) -> Result<Option<LaunchOutcome>, String> {
@@ -163,7 +163,7 @@ impl Installation {
                 return Err("Codex 进程已启动，但未检测到窗口，请检查桌面和托盘。".into())
             }
             Report::Exited => return Err(EXITED.into()),
-            Report::Failed => return Err("无法启动 Codex Desktop".into()),
+            Report::Failed { .. } => return Err("无法启动 Codex Desktop".into()),
         };
         let (locale_result, loaded) = apply_desktop_enhancements(
             renderer,
@@ -179,7 +179,10 @@ impl Installation {
             return super::running_processes(&self.path).map(|pids| pids.contains(&pid));
             #[cfg(windows)]
             return crate::codex_desktop_platform::windows_process_running(
-                &self.path.to_string_lossy(),
+                self.app_id
+                    .is_empty()
+                    .then(|| self.path.to_string_lossy())
+                    .as_deref(),
                 Some(pid),
             );
         })
@@ -212,6 +215,20 @@ impl Installation {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn activation_failure_preserves_windows_code_and_accepts_legacy_reports() {
+        assert!(matches!(
+            serde_json::from_str::<Report>(r#"{"status":"failed","hresult":-2147024891}"#),
+            Ok(Report::Failed {
+                hresult: Some(-2147024891)
+            })
+        ));
+        assert!(matches!(
+            serde_json::from_str::<Report>(r#"{"status":"failed"}"#),
+            Ok(Report::Failed { hresult: None })
+        ));
+    }
+
     #[test]
     fn launcher_requires_a_real_pid_and_known_status() {
         for invalid in [

@@ -231,6 +231,11 @@ namespace CodexZhLauncher
                 !fileName.Equals("ChatGPT.exe", StringComparison.OrdinalIgnoreCase))
                 return false;
 
+            if (install.IsStorePackage)
+                return IsWithinDirectory(fullPath, install.InstallLocation) &&
+                    !IsWithinDirectory(fullPath, Path.Combine(install.InstallLocation, "app", "resources")) &&
+                    !IsWithinDirectory(fullPath, Path.Combine(install.InstallLocation, "resources"));
+
             return String.Equals(fullPath, install.ExecutablePath, StringComparison.OrdinalIgnoreCase);
         }
 
@@ -354,6 +359,21 @@ namespace CodexZhLauncher
         private static string ProcessIdentity(CodexProcessInfo info)
         {
             return info.Id + ":" + info.StartTimeUtcTicks;
+        }
+
+        private static bool IsWithinDirectory(string path, string directory)
+        {
+            if (String.IsNullOrWhiteSpace(path) || String.IsNullOrWhiteSpace(directory)) return false;
+            try
+            {
+                var fullPath = Path.GetFullPath(path);
+                var fullDirectory = Path.GetFullPath(directory).TrimEnd(Path.DirectorySeparatorChar, Path.AltDirectorySeparatorChar) + Path.DirectorySeparatorChar;
+                return fullPath.StartsWith(fullDirectory, StringComparison.OrdinalIgnoreCase);
+            }
+            catch
+            {
+                return false;
+            }
         }
 
         private static void AddUnverifiedFailures(

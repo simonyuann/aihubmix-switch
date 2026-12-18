@@ -423,7 +423,35 @@ pub(crate) fn detected_codex_cli(executable_path: Option<&str>) -> Result<Option
 struct WindowsInstall {
     exe: String,
     app_id: String,
-    scoped_alias: Option<String>,
+    package_root: Option<PathBuf>,
+}
+
+#[cfg(target_os = "windows")]
+impl WindowsInstall {
+    fn launch_path(&self) -> Option<PathBuf> {
+        let path = if self.app_id.is_empty() {
+            PathBuf::from(&self.exe)
+        } else {
+            self.package_root.clone()?
+        };
+        path.is_absolute().then_some(path)
+    }
+
+    fn matches_selection(&self, selected: &std::path::Path) -> bool {
+        if !self.exe.is_empty()
+            && crate::commands::codex_market::paths_match_or_canonicalize(
+                selected,
+                std::path::Path::new(&self.exe),
+            )
+        {
+            return true;
+        }
+        self.package_root.as_ref().is_some_and(|root| {
+            ["app/ChatGPT.exe", "app/Codex.exe", "Codex.exe"]
+                .iter()
+                .any(|name| root.join(name) == selected)
+        })
+    }
 }
 
 #[cfg(target_os = "windows")]
@@ -485,16 +513,16 @@ fn powershell_with_timeout(
 fn windows_install() -> Option<WindowsInstall> {
     let script = r#"
 $p = Get-AppxPackage -Name 'OpenAI.Codex' | Where-Object { $_.Publisher -eq 'CN=50BDFD77-8903-4850-9FFE-6E8522F64D5B' -and $_.SignatureKind -eq 'Store' } | Sort-Object Version -Descending | Select-Object -First 1
-if ($p) {
-  $exe = @('app\ChatGPT.exe','app\Codex.exe','Codex.exe') | ForEach-Object { Join-Path $p.InstallLocation $_ } | Where-Object { Test-Path -LiteralPath $_ -PathType Leaf } | Select-Object -First 1
-  if ($exe) {
-    $id = 'App'
-    try { [xml]$manifest = Get-Content -LiteralPath (Join-Path $p.InstallLocation 'AppxManifest.xml') -Raw; $entry = $manifest.Package.Applications.Application | Select-Object -First 1; if ($entry.Id) { $id = $entry.Id } } catch {}
-    $aliasPath = Join-Path $env:LOCALAPPDATA ("Microsoft\WindowsApps\" + $p.PackageFamilyName + "\chatgpt-desktop.exe")
-    $aliasExe = if (Test-Path -LiteralPath $aliasPath -PathType Leaf) { $aliasPath }
-    @{exe=$exe;app_id=($p.PackageFamilyName + '!' + $id);scoped_alias=$aliasExe} | ConvertTo-Json -Compress
-    exit
-  }
+if ($p -and $p.InstallLocation -and $p.PackageFamilyName) {
+  $id = 'App'
+  try {
+    $manifest = Get-AppxPackageManifest -Package $p.PackageFullName -ErrorAction Stop
+    $entry = $manifest.Package.Applications.Application | Select-Object -First 1
+    if ($entry.Id) { $id = $entry.Id }
+  } catch {}
+  $exe = @('app\ChatGPT.exe','app\Codex.exe','Codex.exe') | ForEach-Object { Join-Path $p.InstallLocation $_ } | Where-Object { Test-Path -LiteralPath $_ -PathType Leaf -ErrorAction SilentlyContinue } | Select-Object -First 1
+  @{exe=[string]$exe;app_id=($p.PackageFamilyName + '!' + $id);package_root=$p.InstallLocation} | ConvertTo-Json -Compress
+  exit 0
 }
 $candidates = @((Join-Path $env:LOCALAPPDATA 'Programs\Codex\Codex.exe'), (Join-Path $env:ProgramFiles 'Codex\Codex.exe'))
 if (${env:ProgramFiles(x86)}) { $candidates += Join-Path ${env:ProgramFiles(x86)} 'Codex\Codex.exe' }
@@ -520,10 +548,7 @@ fn windows_selected_install(path: Option<&str>) -> Option<WindowsInstall> {
     // The settings picker can return the Store executable itself.
     // Keep its package identity so a selected path cannot change launch mode.
     if let Some(installed) = windows_install() {
-        if crate::commands::codex_market::paths_match_or_canonicalize(
-            std::path::Path::new(path),
-            std::path::Path::new(&installed.exe),
-        ) {
+        if installed.matches_selection(std::path::Path::new(path)) {
             return Some(installed);
         }
     }
@@ -554,6 +579,9 @@ pub(crate) fn copy_installation(
 
     let install = windows_selected_install(executable_path)
         .ok_or("未找到可复制的 Codex，请先选择当前安装的程序。")?;
+    if install.exe.is_empty() {
+        return Err("当前无法读取商店版程序文件，请直接从 AIHub 启动 Codex。".into());
+    }
     if windows_running(&install.exe)? {
         return Err("请保存工作并完全退出 Codex，再复制程序。".into());
     }
@@ -580,13 +608,18 @@ pub(crate) fn supports_custom_home(path: Option<&str>) -> bool {
 
 #[cfg(target_os = "windows")]
 fn windows_running(exe: &str) -> Result<bool, String> {
-    windows_process_running(exe, None)
+    windows_process_running(Some(exe), None)
 }
 
 #[cfg(target_os = "windows")]
-pub(crate) fn windows_process_running(exe: &str, pid: Option<u32>) -> Result<bool, String> {
+pub(crate) fn windows_process_running(exe: Option<&str>, pid: Option<u32>) -> Result<bool, String> {
     let script = r#"
 $session = [System.Diagnostics.Process]::GetCurrentProcess().SessionId
+if (!$env:AIHUB_CODEX_EXE) {
+  $activated = Get-Process -Id ([int]$env:AIHUB_CODEX_PID) -ErrorAction SilentlyContinue
+  if ($activated -and $activated.SessionId -eq $session -and $activated.ProcessName -in @('ChatGPT','Codex')) { 'busy' } else { 'idle' }
+  exit 0
+}
 $p = @(Get-CimInstance Win32_Process -Filter "Name='ChatGPT.exe' OR Name='Codex.exe'" -ErrorAction Stop | Where-Object {
   $_.SessionId -eq $session -and $_.ExecutablePath -and
     (!$env:AIHUB_CODEX_PID -or $_.ProcessId -eq [int]$env:AIHUB_CODEX_PID) -and
@@ -598,7 +631,7 @@ if ($p.Count -gt 0) { 'busy' } else { 'idle' }
     let result = powershell_with_timeout(
         script,
         &[
-            ("AIHUB_CODEX_EXE", exe.to_string()),
+            ("AIHUB_CODEX_EXE", exe.unwrap_or_default().to_string()),
             (
                 "AIHUB_CODEX_PID",
                 pid.map(|p| p.to_string()).unwrap_or_default(),
@@ -620,8 +653,8 @@ if ($p.Count -gt 0) { 'busy' } else { 'idle' }
 pub(crate) fn status(executable_path: Option<&str>) -> Result<DesktopStatus, String> {
     let install = windows_selected_install(executable_path);
     let running = match &install {
-        Some(i) => windows_running(&i.exe)?,
-        None => false,
+        Some(install) if !install.exe.is_empty() => windows_running(&install.exe)?,
+        _ => false,
     };
     Ok(DesktopStatus {
         installed: install.is_some(),
@@ -645,6 +678,27 @@ pub(crate) fn detected_codex_cli(executable_path: Option<&str>) -> Result<Option
             Ok(None)
         };
     };
+    cli_for_install(&install, selected.is_some())
+}
+
+#[cfg(windows)]
+pub(crate) fn desktop_selection(
+    executable_path: Option<&str>,
+) -> Result<crate::codex_desktop::DesktopSelection, String> {
+    use crate::codex_desktop::DesktopSelection;
+    let selected = executable_path.filter(|path| !path.trim().is_empty());
+    match windows_selected_install(selected) {
+        Some(install) if !install.app_id.is_empty() => Ok(DesktopSelection::Store),
+        Some(install) => {
+            cli_for_install(&install, selected.is_some()).map(DesktopSelection::Catalog)
+        }
+        None if selected.is_none() => Ok(DesktopSelection::Catalog(None)),
+        None => Err("所选 Codex 路径不可用，请在设置中重新选择程序".into()),
+    }
+}
+
+#[cfg(windows)]
+fn cli_for_install(install: &WindowsInstall, selected: bool) -> Result<Option<PathBuf>, String> {
     let mut candidate = None;
     if let Some(parent) = std::path::Path::new(&install.exe).parent() {
         let cli = parent.join("resources/codex.exe");
@@ -659,7 +713,7 @@ pub(crate) fn detected_codex_cli(executable_path: Option<&str>) -> Result<Option
             _ => {}
         }
     }
-    if selected.is_some() && candidate.is_none() {
+    if selected && candidate.is_none() {
         return Err("所选 Codex 缺少插件管理组件，请重新解压完整安装包或更新 Codex".into());
     }
     Ok(candidate)
@@ -668,6 +722,32 @@ pub(crate) fn detected_codex_cli(executable_path: Option<&str>) -> Result<Option
 #[cfg(all(test, target_os = "windows"))]
 mod plugin_cli_tests {
     use super::*;
+
+    #[test]
+    fn store_activation_needs_only_package_location_and_id() {
+        let store: WindowsInstall = serde_json::from_str(
+            r#"{"exe":"","app_id":"OpenAI.Codex_fixture!App","package_root":"C:/WindowsApps/OpenAI.Codex_fixture"}"#,
+        )
+        .unwrap();
+        let root = store.launch_path().unwrap();
+        assert_eq!(root, PathBuf::from("C:/WindowsApps/OpenAI.Codex_fixture"));
+        assert!(store.matches_selection(&root.join("app/ChatGPT.exe")));
+        assert!(!store.matches_selection(&root.join("app/resources/codex.exe")));
+        assert!(!store.matches_selection(std::path::Path::new("D:/Codex.exe")));
+        assert_eq!(cli_for_install(&store, false).unwrap(), None);
+    }
+
+    #[test]
+    fn portable_launch_keeps_the_selected_executable() {
+        let portable: WindowsInstall =
+            serde_json::from_str(r#"{"exe":"D:/Codex/app/ChatGPT.exe","app_id":""}"#).unwrap();
+        assert_eq!(portable.launch_path(), Some(PathBuf::from(&portable.exe)));
+        let invalid: WindowsInstall = serde_json::from_str(
+            r#"{"exe":"D:/Codex/app/ChatGPT.exe","app_id":"OpenAI.Codex_fixture!App"}"#,
+        )
+        .unwrap();
+        assert!(invalid.launch_path().is_none());
+    }
 
     #[test]
     fn invalid_selected_program_does_not_fall_back_to_another_installation() {
@@ -722,39 +802,6 @@ pub(crate) fn listener_owned_by(port: u16, pid: u32) -> bool {
 }
 
 #[cfg(target_os = "windows")]
-fn spawn_windows_desktop(
-    executable: &str,
-    args: &[String],
-    plugin_path: Option<&str>,
-    profile: &std::path::Path,
-    install_dir: Option<&std::path::Path>,
-) -> Result<u32, String> {
-    use std::os::windows::process::CommandExt;
-    use std::process::{Command, Stdio};
-
-    let mut command = Command::new(executable);
-    command
-        .args(args)
-        .env("CODEX_HOME", profile)
-        .creation_flags(0x08000000) // CREATE_NO_WINDOW
-        .stdin(Stdio::null())
-        .stdout(Stdio::null())
-        .stderr(Stdio::null());
-    if let Some(directory) = install_dir {
-        command.current_dir(directory);
-    }
-    if let Some(path) = plugin_path {
-        command.env("PATH", path);
-    }
-    // The long-running desktop process must never inherit the launcher's
-    // output pipes. An inherited writer kept the PowerShell PID read open.
-    command
-        .spawn()
-        .map(|child| child.id())
-        .map_err(|_| "无法启动 Codex Desktop".into())
-}
-
-#[cfg(target_os = "windows")]
 fn windows_desktop_profile(install: &WindowsInstall) -> Result<PathBuf, String> {
     let profile = crate::codex_config::get_codex_config_dir();
     let default = crate::config::get_home_dir().join(".codex");
@@ -764,60 +811,6 @@ fn windows_desktop_profile(install: &WindowsInstall) -> Result<PathBuf, String> 
         return Err("Microsoft Store 版 Codex 使用默认数据目录。请在 AIHub 设置中恢复默认 Codex 目录，或选择独立安装的 Codex Desktop。".into());
     }
     Ok(profile)
-}
-
-#[cfg(target_os = "windows")]
-fn activate_windows_desktop(
-    install: &WindowsInstall,
-    args: &[String],
-    plugin_path: Option<&str>,
-    profile: &std::path::Path,
-) -> Result<u32, String> {
-    if plugin_path.is_some() || install.app_id.is_empty() {
-        let install_dir = if install.app_id.is_empty() {
-            std::path::Path::new(&install.exe).parent()
-        } else {
-            None
-        };
-        // The package-scoped alias lets the desktop inherit the private npm PATH.
-        let executable = if plugin_path.is_some() {
-            install.scoped_alias.as_deref().unwrap_or(&install.exe)
-        } else {
-            &install.exe
-        };
-        return spawn_windows_desktop(executable, args, plugin_path, profile, install_dir);
-    }
-
-    // The Store activation broker starts the app independently of PowerShell.
-    let script = r#"
-$ErrorActionPreference = 'Stop'
-Add-Type -TypeDefinition @'
-using System;
-using System.Runtime.InteropServices;
-[ComImport, Guid("2e941141-7f97-4756-ba1d-9decde894a3d"), InterfaceType(ComInterfaceType.InterfaceIsIUnknown)]
-interface IApplicationActivationManager { [PreserveSig] int ActivateApplication([MarshalAs(UnmanagedType.LPWStr)] string id, [MarshalAs(UnmanagedType.LPWStr)] string args, uint options, out uint pid); }
-[ComImport, Guid("45BA127D-10A8-46EA-8AB7-56EA9078943C")] class ApplicationActivationManager { }
-public class CodexActivation { public static uint Start(string id, string args) { uint pid; int hr = ((IApplicationActivationManager)new ApplicationActivationManager()).ActivateApplication(id, args, 2, out pid); if (hr < 0) Marshal.ThrowExceptionForHR(hr); return pid; } }
-'@
-[CodexActivation]::Start($env:AIHUB_APP_ID, $env:AIHUB_ARGS)
-"#;
-    let result = powershell_with_timeout(
-        script,
-        &[
-            ("AIHUB_APP_ID", install.app_id.clone()),
-            ("AIHUB_ARGS", args.join(" ")),
-        ],
-        std::time::Duration::from_secs(30),
-    )?;
-    if !result.status.success() {
-        return Err("无法启动 Codex Desktop".into());
-    }
-    String::from_utf8_lossy(&result.stdout)
-        .trim()
-        .parse::<u32>()
-        .ok()
-        .filter(|pid| *pid > 0)
-        .ok_or_else(|| "无法启动 Codex Desktop".into())
 }
 
 #[cfg(target_os = "windows")]
@@ -842,33 +835,28 @@ pub(crate) async fn launch(
         ));
     };
     let profile = windows_desktop_profile(&install)?;
-    let (plugins, plugin_path) = crate::codex_desktop::optional_plugin_path(plugins, || {
-        if !install.app_id.is_empty() && install.scoped_alias.is_none() {
-            return Err("未找到桌面插件启动入口，请在 Windows 设置中启用 ChatGPT 的应用执行别名，或从 AIHub 管理插件".into());
-        }
-        let node = std::path::Path::new(&install.exe)
-            .parent()
-            .ok_or("桌面程序路径无效")?
-            .join("resources/cua_node/bin/node.exe");
-        crate::codex_plugin_runtime::launch_path(&node)?
-            .into_string()
-            .map_err(|_| "桌面插件路径无效".to_string())
-    }).await;
-    let installation = crate::codex_desktop::launcher::Installation {
-        path: install.exe.into(),
+    let mut installation = crate::codex_desktop::launcher::Installation {
+        path: install.launch_path().ok_or("无法检查 Codex Desktop")?,
         profile,
-        plugin_path: plugin_path.map(Into::into),
+        plugin_path: None,
         app_id: install.app_id,
-        scoped_alias: install.scoped_alias,
     };
     if let Some(result) = installation.check(restart).await? {
         return Ok(result);
     }
-    let cli = installation
-        .path
-        .with_file_name("resources")
-        .join("codex.exe");
-    crate::codex_desktop::prepare_launch_catalog(state, cli).await?;
+    let (plugins, plugin_path) = if installation.app_id.is_empty() {
+        crate::codex_desktop::optional_plugin_path(plugins, || {
+            let node = installation
+                .path
+                .with_file_name("resources")
+                .join("cua_node/bin/node.exe");
+            crate::codex_plugin_runtime::launch_path(&node)
+        })
+        .await
+    } else {
+        (plugins, None)
+    };
+    installation.plugin_path = plugin_path;
     crate::mode::controller::attach_codex_upload_route(state)
         .await
         .map_err(|_| "无法准备 Codex 上传代理，请检查代理设置后重试。")?;

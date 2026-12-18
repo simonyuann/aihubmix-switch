@@ -226,6 +226,25 @@ describe("Codex Desktop controls", () => {
     }
   });
 
+  it("restores Store activation without requiring a model catalog from WindowsApps", async () => {
+    const ua = vi.spyOn(navigator, "userAgent", "get").mockReturnValue("Windows NT 10.0");
+    setCodexDesktopPreferences({ executablePath: "D:/Codex/app/ChatGPT.exe" });
+    backend.invoke.mockImplementation((command: string) => {
+      if (command === "codex_desktop_status") return Promise.resolve({ installed: true, running: false, platform: "windows" });
+      if (command === "select_codex_desktop_installation") return Promise.resolve({ storeActivation: true });
+      throw new Error("Unexpected command");
+    });
+    try {
+      render(<CodexDesktopSettings />);
+      fireEvent.click(await screen.findByRole("button", { name: "恢复自动查找" }));
+      expect(await screen.findByText(/已选择 Microsoft Store 版 Codex/)).toBeInTheDocument();
+      expect(getCodexDesktopPreferences().executablePath).toBe("");
+      expect(screen.queryByText(/模型目录已更新/)).toBeNull();
+    } finally {
+      ua.mockRestore();
+    }
+  });
+
   it("keeps the previous program when its model catalog cannot be refreshed", async () => {
     const ua = vi.spyOn(navigator, "userAgent", "get").mockReturnValue("Windows NT 10.0");
     const original = "D:/Codex/app/ChatGPT.exe";

@@ -56,6 +56,12 @@ export function CodexDesktopSettings() {
     try {
       const context = await codexDesktop.selectInstallation(executablePath);
       if (setCodexDesktopPreferences({ executablePath })) {
+        if (context?.storeActivation) {
+          setNotice(
+            "已选择 Microsoft Store 版 Codex。下次启动将由 Windows 直接打开，无需复制程序。",
+          );
+          return;
+        }
         const window =
           context?.model && context.contextWindow
             ? `当前 ${context.model} 的窗口为 ${(context.contextWindow / 1000).toLocaleString()}K。`

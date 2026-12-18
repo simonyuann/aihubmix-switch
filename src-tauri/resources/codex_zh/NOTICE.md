@@ -21,5 +21,11 @@ entry points, session and identity checks, launch environment and window
 confirmation. The host retains its verified DevTools transport for language
 and plugin scripts. No upstream GUI or updater is bundled.
 
+Windows uses the original `src/AppActivation.cs` unchanged. Store packages
+are activated by application identity, independently of executable visibility,
+execution aliases and bundled CLI access. The private npm search path is only
+passed to directly launched portable installations. Process ownership checks
+exclude the bundled CLI and other installations during a restart.
+
 These assets are loaded into the user's running Codex process only when the
 user explicitly selects a language and starts Codex from AIHubMix Switch.

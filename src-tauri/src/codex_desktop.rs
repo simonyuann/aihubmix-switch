@@ -213,13 +213,52 @@ fn any_known_install_running() -> Result<bool, String> {
     Ok(false)
 }
 
+pub(crate) enum DesktopSelection {
+    #[cfg(windows)]
+    Store,
+    Catalog(Option<PathBuf>),
+}
+
 #[tauri::command]
 pub async fn select_codex_desktop_installation(
     state: tauri::State<'_, crate::store::AppState>,
     executable_path: Option<String>,
 ) -> Result<serde_json::Value, String> {
     let _gate = gate().lock().await;
-    refresh_desktop_model_catalog(&state, executable_path).await?;
+    let selection = tokio::task::spawn_blocking(move || {
+        #[cfg(windows)]
+        let selection =
+            crate::codex_desktop_platform::desktop_selection(executable_path.as_deref())?;
+        #[cfg(not(windows))]
+        let selection = DesktopSelection::Catalog(detected_codex_cli(executable_path.as_deref())?);
+        if let DesktopSelection::Catalog(Some(cli)) = &selection {
+            check_desktop_cli(cli)?;
+        }
+        Ok::<_, String>(selection)
+    })
+    .await
+    .map_err(|_| "无法读取 Codex 模型目录".to_string())??;
+    match selection {
+        #[cfg(windows)]
+        DesktopSelection::Store => {
+            let _guard = crate::mode::controller::lock_settled(&state, &crate::AppType::Codex)
+                .await
+                .map_err(|_| "无法确认 Codex 当前配置")?;
+            if crate::settings::get_settings()
+                .codex_desktop_cli_path
+                .is_some()
+            {
+                crate::settings::mutate_settings(|settings| settings.codex_desktop_cli_path = None)
+                    .map_err(|_| "无法保存 Codex 程序位置")?;
+                crate::codex_config::clear_codex_bundled_models_cache();
+            }
+            return Ok(serde_json::json!({"storeActivation": true}));
+        }
+        DesktopSelection::Catalog(cli) => {
+            let path = cli.map(|path| path.to_string_lossy().into_owned());
+            refresh_desktop_model_catalog_from_cli(&state, path).await?;
+        }
+    }
     Ok(match crate::codex_config::current_desktop_context() {
         Some((model, window)) => serde_json::json!({"model":model,"contextWindow":window}),
         None => serde_json::json!({}),
@@ -231,67 +270,6 @@ fn check_desktop_cli(cli: &std::path::Path) -> Result<(), String> {
         crate::codex_config::CodexBundledModelsError::Timeout => error.to_string(),
         _ => "无法读取所选 Codex 的模型目录，请更新完整解压包后重试。".to_string(),
     })
-}
-
-#[cfg(any(windows, test))]
-fn can_reuse_launch_catalog(
-    cli: &std::path::Path,
-    selected: Option<&str>,
-    catalog: &std::path::Path,
-) -> bool {
-    if selected.map(std::path::Path::new) != Some(cli) {
-        return false;
-    }
-    let modified = |path: &std::path::Path| {
-        let meta = path.metadata().ok().filter(|meta| meta.is_file())?;
-        meta.modified().ok()
-    };
-    matches!((modified(cli), modified(catalog)), (Some(binary), Some(index)) if binary <= index)
-}
-
-#[cfg(windows)]
-pub(crate) async fn prepare_launch_catalog(
-    state: &crate::store::AppState,
-    cli: PathBuf,
-) -> Result<(), String> {
-    let app = crate::app_config::AppType::Codex;
-    if !crate::mode::current::is_proxy(&app)
-        && crate::mode::current::provider_in_use(&state.db, &app)
-            .map_err(|_| "无法确认 Codex 当前配置")?
-            .is_none_or(|provider| crate::product_policy::official_provider(&app, &provider))
-    {
-        return Ok(());
-    }
-    let selected = crate::settings::get_settings().codex_desktop_cli_path;
-    if can_reuse_launch_catalog(
-        &cli,
-        selected.as_deref(),
-        &crate::codex_config::get_codex_model_catalog_path(),
-    ) && crate::codex_config::current_desktop_context().is_some_and(|(_, window)| window > 0)
-    {
-        return Ok(());
-    }
-    let path = cli.to_string_lossy().into_owned();
-    tokio::task::spawn_blocking(move || check_desktop_cli(&cli))
-        .await
-        .map_err(|_| "无法读取 Codex 模型目录")??;
-    refresh_desktop_model_catalog_from_cli(state, Some(path)).await
-}
-
-async fn refresh_desktop_model_catalog(
-    state: &crate::store::AppState,
-    executable_path: Option<String>,
-) -> Result<(), String> {
-    let cli = tokio::task::spawn_blocking(move || {
-        let cli = detected_codex_cli(executable_path.as_deref())?;
-        if let Some(cli) = &cli {
-            check_desktop_cli(cli)?;
-        }
-        Ok::<_, String>(cli.map(|path| path.to_string_lossy().into_owned()))
-    })
-    .await
-    .map_err(|_| "无法读取 Codex 模型目录".to_string())??;
-    refresh_desktop_model_catalog_from_cli(state, cli).await
 }
 
 pub(crate) async fn refresh_desktop_model_catalog_from_cli(
@@ -1106,21 +1084,6 @@ mod tests {
             (true, None)
         );
         assert_eq!(resolve_plugin_runtime(Ok(true), || Ok(1)), (true, Some(1)));
-    }
-
-    #[test]
-    fn launch_catalog_requires_same_install_and_fresh_index() {
-        let dir = tempfile::tempdir().unwrap();
-        let cli = dir.path().join("codex.exe");
-        let catalog = dir.path().join("models.json");
-        let file = std::fs::File::create(&cli).unwrap();
-        assert!(!can_reuse_launch_catalog(&cli, cli.to_str(), &catalog));
-        std::fs::write(&catalog, "{}").unwrap();
-        assert!(can_reuse_launch_catalog(&cli, cli.to_str(), &catalog));
-        assert!(!can_reuse_launch_catalog(&cli, Some("other.exe"), &catalog));
-        file.set_modified(std::time::SystemTime::now() + Duration::from_secs(10))
-            .unwrap();
-        assert!(!can_reuse_launch_catalog(&cli, cli.to_str(), &catalog));
     }
 
     #[cfg(unix)]
