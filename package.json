@@ -28,6 +28,7 @@
     "@testing-library/react": "^16.0.1",
     "@testing-library/user-event": "^14.5.2",
     "@types/node": "^20.0.0",
+    "@types/picomatch": "^2.3.4",
     "@types/qrcode": "^1.5.6",
     "@types/react": "^18.2.0",
     "@types/react-dom": "^18.2.0",
@@ -37,6 +38,7 @@
     "cross-fetch": "^4.1.0",
     "jsdom": "^25.0.0",
     "msw": "^2.11.6",
+    "picomatch": "^2.3.1",
     "postcss": "^8.4.49",
     "prettier": "^3.6.2",
     "tailwindcss": "^3.4.17",
@@ -94,6 +96,7 @@
     "smol-toml": "^1.9.1",
     "sonner": "^2.0.7",
     "tailwind-merge": "^3.3.1",
+    "yaml": "^2.8.1",
     "zod": "^4.1.12"
   }
 }

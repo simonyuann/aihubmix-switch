@@ -89,7 +89,6 @@ pub(crate) fn tier_price_multiplier(model: &str, tier: &str) -> Decimal {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::error::AppError;
     use serde_json::json;
 
     #[test]

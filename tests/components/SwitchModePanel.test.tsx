@@ -5,11 +5,13 @@ import { beforeEach, describe, expect, it, vi } from "vitest";
 import { http, HttpResponse } from "msw";
 import { toast } from "sonner";
 import type { Provider } from "@/types";
-import type { ModeAppId } from "@/config/appConfig";
 import type { AppMode } from "@/types/proxy";
+import { resetDismissedCodexStaleRevision } from "@/components/providers/mode/codexStaleDismiss";
 import { SwitchModePanel } from "@/components/providers/mode/SwitchModePanel";
 import { server } from "../msw/server";
+import { getSettings, setSettings } from "../msw/state";
 import { createTestQueryClient } from "../utils/testQueryClient";
+import type { AppIdWith } from "@/config/appSpecs";
 
 vi.mock("sonner", () => ({
   toast: {
@@ -81,7 +83,7 @@ function mockMode(
 }
 
 function renderPanel(
-  app: ModeAppId,
+  app: AppIdWith<"routeMode">,
   providers: Record<string, Provider>,
   onSwitch = vi.fn(),
 ) {
@@ -114,6 +116,7 @@ function renderPanel(
 }
 
 beforeEach(() => {
+  resetDismissedCodexStaleRevision();
   vi.mocked(toast.info).mockClear();
   vi.mocked(toast.success).mockClear();
   // jsdom 没有 scrollIntoView，确认框里的下拉打开时会调
@@ -138,6 +141,12 @@ describe("SwitchModePanel — Stack mode", () => {
           ],
           subagentModels: [
             {
+              id: "gpt-official",
+              providerId: "route",
+              displayName: "GPT Official",
+              efforts: ["high"],
+            },
+            {
               id: "ccs-deepseek/deepseek-v4-flash",
               providerId: "deepseek",
               displayName: "DeepSeek V4 Flash（deepseek）",
@@ -148,7 +157,7 @@ describe("SwitchModePanel — Stack mode", () => {
       ),
     );
     renderPanel("codex", {
-      route: provider("route"),
+      route: { ...provider("route"), category: "official" },
       deepseek: provider("deepseek"),
     });
 
@@ -160,6 +169,21 @@ describe("SwitchModePanel — Stack mode", () => {
         name: "mode.stackSettings.subagentModel",
       }),
     ).toBeInTheDocument();
+    await user.click(
+      screen.getByRole("combobox", {
+        name: "mode.stackSettings.subagentModel",
+      }),
+    );
+    await user.click(
+      await screen.findByRole("option", { name: "GPT Official" }),
+    );
+    await waitFor(() =>
+      expect(
+        screen.getByRole("combobox", {
+          name: "mode.stackSettings.subagentModel",
+        }),
+      ).toHaveTextContent("GPT Official"),
+    );
   });
 
   it("has no aggregation settings for Claude Code", async () => {
@@ -326,6 +350,185 @@ describe("SwitchModePanel — Stack mode", () => {
     ).toBeInTheDocument();
   });
 
+  it("keeps a dismissed Codex stale notice dismissed after leaving and reopening Codex", async () => {
+    let revision = "r1";
+    let acknowledged = 0;
+    mockMode("direct", "route");
+    server.use(
+      http.post(`${TAURI_ENDPOINT}/get_proxy_stack`, () =>
+        HttpResponse.json({
+          active: false,
+          members: [],
+          staleClients: { daemon: false, others: true },
+          staleRevision: revision,
+        }),
+      ),
+      http.post(`${TAURI_ENDPOINT}/acknowledge_codex_stale_clients`, () => {
+        acknowledged += 1;
+        return HttpResponse.json(null);
+      }),
+    );
+    const first = renderPanel("codex", { route: provider("route") });
+    await screen.findByText("proxy.stackMode.codexStale.title");
+    fireEvent.click(screen.getByRole("button", { name: "common.close" }));
+    expect(acknowledged).toBe(0);
+    first.unmount();
+
+    const again = renderPanel("codex", { route: provider("route") });
+    await waitFor(() => {
+      expect(
+        again.queryClient.getQueryData(["providers", "codex", "stack"]),
+      ).toEqual(expect.objectContaining({ staleRevision: "r1" }));
+      expect(
+        screen.queryByText("proxy.stackMode.codexStale.title"),
+      ).not.toBeInTheDocument();
+    });
+
+    revision = "r2";
+    await again.queryClient.invalidateQueries({
+      queryKey: ["providers", "codex"],
+    });
+    expect(
+      await screen.findByText("proxy.stackMode.codexStale.title"),
+    ).toBeInTheDocument();
+    expect(acknowledged).toBe(0);
+  });
+
+  it("keeps a dismissed Codex stale notice dismissed when the mode changes on the same list", async () => {
+    let mode: AppMode = "direct";
+    server.use(
+      http.post(`${TAURI_ENDPOINT}/get_app_mode`, () =>
+        HttpResponse.json({
+          mode,
+          attached: mode !== "direct",
+          routeProviderId: "route",
+          directProviderId: "route",
+        }),
+      ),
+      http.post(`${TAURI_ENDPOINT}/get_proxy_status`, () =>
+        HttpResponse.json({ running: true }),
+      ),
+      http.post(`${TAURI_ENDPOINT}/get_proxy_stack`, () =>
+        HttpResponse.json({
+          active: mode === "stack",
+          members: [],
+          staleClients: { daemon: false, others: true },
+          staleRevision: "r1",
+        }),
+      ),
+    );
+    const { queryClient } = renderPanel("codex", { route: provider("route") });
+    await screen.findByText("proxy.stackMode.codexStale.title");
+    fireEvent.click(screen.getByRole("button", { name: "common.close" }));
+
+    mode = "route";
+    await queryClient.invalidateQueries({ queryKey: ["providers", "codex"] });
+    expect(
+      await screen.findByLabelText(/mode\.status\.routeLead/),
+    ).toBeInTheDocument();
+    expect(
+      screen.queryByText("proxy.stackMode.codexStale.title"),
+    ).not.toBeInTheDocument();
+  });
+
+  it("shows a dismissed Codex stale notice again after a config round trip and restart", async () => {
+    let mode: AppMode = "direct";
+    let revision = "direct-1";
+    let stale = true;
+    let acknowledged = 0;
+    server.use(
+      http.post(`${TAURI_ENDPOINT}/get_app_mode`, () =>
+        HttpResponse.json({
+          mode,
+          attached: mode !== "direct",
+          routeProviderId: "route",
+          directProviderId: "route",
+        }),
+      ),
+      http.post(`${TAURI_ENDPOINT}/get_proxy_status`, () =>
+        HttpResponse.json({ running: true }),
+      ),
+      http.post(`${TAURI_ENDPOINT}/get_proxy_stack`, () =>
+        HttpResponse.json({
+          active: mode === "stack",
+          members: [],
+          ...(stale
+            ? {
+                staleClients: { daemon: true, others: false },
+                staleRevision: revision,
+              }
+            : {}),
+        }),
+      ),
+      http.post(`${TAURI_ENDPOINT}/acknowledge_codex_stale_clients`, () => {
+        acknowledged += 1;
+        return HttpResponse.json(null);
+      }),
+    );
+    const { queryClient } = renderPanel("codex", { route: provider("route") });
+    await screen.findByText("proxy.stackMode.codexStale.title");
+    fireEvent.click(screen.getByRole("button", { name: "common.close" }));
+    expect(
+      screen.queryByText("proxy.stackMode.codexStale.title"),
+    ).not.toBeInTheDocument();
+
+    // 进路由：目录换代，提示又出现。按提示重启之后自己消失，不再点一次 X。
+    mode = "route";
+    revision = "route-1";
+    await queryClient.invalidateQueries({ queryKey: ["providers", "codex"] });
+    expect(
+      await screen.findByText("proxy.stackMode.codexStale.title"),
+    ).toBeInTheDocument();
+    stale = false;
+    await queryClient.invalidateQueries({ queryKey: ["providers", "codex"] });
+    await waitFor(() =>
+      expect(
+        screen.queryByText("proxy.stackMode.codexStale.title"),
+      ).not.toBeInTheDocument(),
+    );
+
+    // 回到直连：守护进程还拿着路由的目录，是新的一代，提示和重启按钮都要回来。
+    mode = "direct";
+    revision = "direct-2";
+    stale = true;
+    await queryClient.invalidateQueries({ queryKey: ["providers", "codex"] });
+    expect(
+      await screen.findByText("proxy.stackMode.codexStale.title"),
+    ).toBeInTheDocument();
+    expect(
+      screen.getByRole("button", {
+        name: "proxy.stackMode.codexStale.restart",
+      }),
+    ).toBeInTheDocument();
+    expect(acknowledged).toBe(0);
+  });
+
+  it("clears the Codex stale notice when the still visible window regains focus", async () => {
+    let stale = true;
+    mockMode("stack", "route");
+    server.use(
+      http.post(`${TAURI_ENDPOINT}/get_proxy_stack`, () =>
+        HttpResponse.json({
+          active: true,
+          members: [],
+          staleClients: { daemon: false, others: stale },
+          staleRevision: "r1",
+        }),
+      ),
+    );
+    renderPanel("codex", { route: provider("route") });
+    await screen.findByText("proxy.stackMode.codexStale.title");
+
+    // 用户退出并重启了 Codex，再切回一直没被隐藏的 AIHub Switch：只有 focus，没有 visibilitychange。
+    stale = false;
+    fireEvent.focus(window);
+    await waitFor(() =>
+      expect(
+        screen.queryByText("proxy.stackMode.codexStale.title"),
+      ).not.toBeInTheDocument(),
+    );
+  });
+
   it.each(["direct", "route", "stack"] as const)(
     "shows a cached account notice in %s mode",
     async (mode) => {
@@ -487,6 +690,53 @@ describe("SwitchModePanel — Claude Desktop", () => {
     expect(
       await screen.findByText("claudeDesktop.statusMissingRouteMappings"),
     ).toBeInTheDocument();
+  });
+});
+
+describe("SwitchModePanel — Antigravity system-wide gateway", () => {
+  const mockAdminGateway = (path: string | null) => {
+    let reads = 0;
+    server.use(
+      http.post(`${TAURI_ENDPOINT}/get_agy_admin_gateway_path`, () => {
+        reads += 1;
+        return HttpResponse.json(path);
+      }),
+    );
+    return () => reads;
+  };
+
+  it("warns that the system-wide file wins", async () => {
+    mockMode("direct", null, "a");
+    mockAdminGateway("/etc/antigravity/admin_settings.json");
+    renderPanel("agy", { a: provider("a") });
+
+    expect(
+      await screen.findByText("mode.notice.agyAdminGateway"),
+    ).toBeInTheDocument();
+  });
+
+  it("stays quiet without one", async () => {
+    mockMode("direct", null, "a");
+    const reads = mockAdminGateway(null);
+    renderPanel("agy", { a: provider("a") });
+
+    await waitFor(() => expect(reads()).toBeGreaterThan(0));
+    await screen.findByLabelText("mode.status.directLead a");
+    expect(
+      screen.queryByText("mode.notice.agyAdminGateway"),
+    ).not.toBeInTheDocument();
+  });
+
+  it("is not checked for other apps", async () => {
+    mockMode("direct", null, "a");
+    const reads = mockAdminGateway("/etc/antigravity/admin_settings.json");
+    renderPanel("gemini", { a: provider("a") });
+
+    await screen.findByLabelText("mode.status.directLead a");
+    expect(reads()).toBe(0);
+    expect(
+      screen.queryByText("mode.notice.agyAdminGateway"),
+    ).not.toBeInTheDocument();
   });
 });
 
@@ -952,5 +1202,58 @@ describe("SwitchModePanel — tray needs-route request", () => {
       await screen.findByText("mode.dialog.needsRouteTitle"),
     ).toBeInTheDocument();
     expect(onHandled).toHaveBeenCalledTimes(1);
+  });
+});
+
+describe("SwitchModePanel — pause the Codex official login", () => {
+  const PAUSED_TITLE = "mode.notice.officialLoginPaused";
+  const TOGGLE = "settings.codexPauseOfficialLogin.title";
+
+  it("keeps a notice up while paused in route mode and resumes from it", async () => {
+    const user = userEvent.setup();
+    setSettings({ codexProxyWithoutOfficialLogin: true });
+    mockMode("route", "route");
+    renderPanel("codex", { route: provider("route") });
+
+    expect(await screen.findByText(PAUSED_TITLE)).toBeInTheDocument();
+    await user.click(
+      screen.getByRole("button", { name: "mode.notice.resumeOfficialLogin" }),
+    );
+
+    await waitFor(() =>
+      expect(screen.queryByText(PAUSED_TITLE)).not.toBeInTheDocument(),
+    );
+    expect(getSettings().codexProxyWithoutOfficialLogin).toBe(false);
+  });
+
+  it("shows no notice in direct mode, where the pause has no effect", async () => {
+    setSettings({ codexProxyWithoutOfficialLogin: true });
+    mockMode("direct", "route");
+    renderPanel("codex", { route: provider("route") });
+
+    await screen.findByTestId("card-route");
+    expect(screen.queryByText(PAUSED_TITLE)).not.toBeInTheDocument();
+  });
+
+  it("offers the switch in the route settings for Codex only", async () => {
+    const user = userEvent.setup();
+    mockMode("route", "route");
+    const codex = renderPanel("codex", { route: provider("route") });
+    await user.click(
+      await screen.findByRole("button", { name: "mode.routeSettings" }),
+    );
+    expect(
+      await screen.findByRole("switch", { name: TOGGLE }),
+    ).toBeInTheDocument();
+    codex.unmount();
+
+    renderPanel("claude", { route: provider("route") });
+    await user.click(
+      await screen.findByRole("button", { name: "mode.routeSettings" }),
+    );
+    await screen.findByText("mode.routeSettingsTitle");
+    expect(
+      screen.queryByRole("switch", { name: TOGGLE }),
+    ).not.toBeInTheDocument();
   });
 });

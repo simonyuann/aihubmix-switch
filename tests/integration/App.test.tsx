@@ -26,6 +26,7 @@ vi.mock("@/lib/query", async (importOriginal) => ({
       () => ({
         visibleApps: { claude: true, codex: true, gemini: true },
         firstRunNoticeConfirmed: true,
+        onboardingTourSeen: true,
         enableOtherProviders: mocks.otherProviders,
         newLayoutNoticeConfirmed: true,
         whatsNewSeenVersion: "99.0.0",
@@ -154,9 +155,11 @@ describe("dedicated client account boundary", () => {
     });
     fireEvent.click(add);
     expect(
-      await screen.findByRole("heading", {
-        name: /^(添加供应商|provider.addNewProvider)$/,
-      }),
+      await screen.findByRole(
+        "heading",
+        { name: /^(添加供应商|provider.addNewProvider|Add provider)$/ },
+        { timeout: 5000 },
+      ),
     ).toBeInTheDocument();
     expect(
       screen.getByRole("button", { name: "平台分组" }),

@@ -179,7 +179,7 @@ pub(crate) fn own_provider_for_account(app: &AppType, p: &Provider, account: i64
 }
 /// Only canonical CC seeds qualify; an arbitrary row marked official cannot bypass policy.
 pub fn official_provider(app: &AppType, p: &Provider) -> bool {
-    crate::database::OFFICIAL_SEEDS.iter().any(|seed| {
+    crate::database::official_seed_for_app(app).is_some_and(|seed| {
         seed.app_type == *app
             && seed.id == p.id
             && p.category.as_deref() == Some("official")
@@ -472,9 +472,7 @@ mod tests {
             true,
             2
         ));
-        let seed = crate::database::OFFICIAL_SEEDS
-            .iter()
-            .find(|seed| seed.app_type == app)
+        let seed = crate::database::official_seed_for_app(&app)
             .expect("Codex official seed");
         let mut official = Provider::with_id(
             seed.id.into(),
@@ -525,7 +523,7 @@ mod tests {
     }
     #[test]
     fn official_exception_accepts_only_cc_seeds() {
-        for seed in crate::database::OFFICIAL_SEEDS {
+        for seed in AppType::all().filter_map(|app| crate::database::official_seed_for_app(&app)) {
             let mut p = Provider::with_id(
                 seed.id.into(),
                 seed.name.into(),

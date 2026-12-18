@@ -137,7 +137,7 @@ describe("AWS Bedrock OpenCode Provider Presets", () => {
 });
 
 describe("OpenCode preset reasoning flags", () => {
-  // OpenCode 只给 reasoning 为真的模型生成思考档位；CC Switch 写的供应商 key
+  // OpenCode 只给 reasoning 为真的模型生成思考档位；AIHub Switch 写的供应商 key
   // 对不上 models.dev，不写就一个档位都没有。
   const models = opencodeProviderPresets.flatMap((preset) =>
     Object.entries(preset.settingsConfig.models ?? {}).map(([id, model]) => ({
@@ -165,6 +165,18 @@ describe("OpenCode preset reasoning flags", () => {
         expect(model.reasoning, `${preset} / ${id}`).not.toBe(true);
       }
     }
+  });
+
+  it("offers only OpenCode Go DeepSeek V4.1 Flash's low / high / max efforts", () => {
+    const goFlash = opencodeProviderPresets.find(
+      (p) => p.name === "OpenCode Go",
+    )?.settingsConfig.models?.["deepseek-v4.1-flash"];
+    expect(goFlash?.variants).toEqual({
+      low: { reasoningEffort: "low" },
+      medium: { disabled: true },
+      high: { reasoningEffort: "high" },
+      max: { reasoningEffort: "max" },
+    });
   });
 });
 

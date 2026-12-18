@@ -1,5 +1,5 @@
 use super::codex_chat_common::{is_empty_value, response_item_call_id};
-use crate::proxy::sse::{append_utf8_safe, strip_sse_field, take_sse_block};
+use crate::proxy::sse::{strip_sse_field, SseBuffer, MAX_SSE_EVENT_BYTES};
 use bytes::Bytes;
 use futures::{Stream, StreamExt};
 use serde_json::Value;
@@ -439,8 +439,7 @@ pub fn record_responses_sse_stream(
     scope: Option<String>,
 ) -> impl Stream<Item = Result<Bytes, std::io::Error>> + Send {
     async_stream::stream! {
-        let mut buffer = String::new();
-        let mut utf8_remainder = Vec::new();
+        let mut sse = SseBuffer::with_max_pending_bytes(MAX_SSE_EVENT_BYTES);
         let mut current_response_id: Option<String> = None;
 
         tokio::pin!(stream);
@@ -448,10 +447,10 @@ pub fn record_responses_sse_stream(
         while let Some(chunk) = stream.next().await {
             match chunk {
                 Ok(bytes) => {
-                    append_utf8_safe(&mut buffer, &mut utf8_remainder, &bytes);
-                    while let Some(block) = take_sse_block(&mut buffer) {
+                    sse.push_bytes(&bytes);
+                    while let Some(block) = sse.next_block() {
                         inspect_sse_block(
-                            &block,
+                            block,
                             &mut current_response_id,
                             history.as_ref(),
                             scope.as_deref(),
@@ -786,24 +785,30 @@ mod tests {
 
     #[tokio::test]
     async fn round_trips_gemini_thought_signature_extra_content() {
+        use super::super::transform_codex_chat::{
+            chat_completion_to_response_with_context, CodexToolContext,
+        };
         // Gemini OpenAI 兼容接口要求下一轮原样带回 tool call 的 thought signature（#8336）。
         let signature = json!({"google": {"thought_signature": "sig-abc"}});
-        let response = super::super::transform_codex_chat::chat_completion_to_response(json!({
-            "id": "chatcmpl_gemini",
-            "model": "gemini-4-argon",
-            "choices": [{
-                "message": {
-                    "role": "assistant",
-                    "tool_calls": [{
-                        "id": "call_1",
-                        "type": "function",
-                        "function": {"name": "exec_command", "arguments": "{\"cmd\":\"ls\"}"},
-                        "extra_content": signature
-                    }]
-                },
-                "finish_reason": "tool_calls"
-            }]
-        }))
+        let response = chat_completion_to_response_with_context(
+            json!({
+                "id": "chatcmpl_gemini",
+                "model": "gemini-4-argon",
+                "choices": [{
+                    "message": {
+                        "role": "assistant",
+                        "tool_calls": [{
+                            "id": "call_1",
+                            "type": "function",
+                            "function": {"name": "exec_command", "arguments": "{\"cmd\":\"ls\"}"},
+                            "extra_content": signature
+                        }]
+                    },
+                    "finish_reason": "tool_calls"
+                }]
+            }),
+            &CodexToolContext::default(),
+        )
         .unwrap();
         let output = response["output"].as_array().unwrap();
         let call = output
@@ -832,7 +837,10 @@ mod tests {
         assert_eq!(history.enrich_request(&mut request, None).await, 1);
 
         let chat =
-            super::super::transform_codex_chat::responses_to_chat_completions(request).unwrap();
+            super::super::transform_codex_chat::responses_to_chat_completions_with_reasoning(
+                request, None, true,
+            )
+            .unwrap();
         let assistant = chat["messages"]
             .as_array()
             .unwrap()
@@ -999,7 +1007,10 @@ mod tests {
 
         history.enrich_request(&mut request, None).await;
         let chat =
-            super::super::transform_codex_chat::responses_to_chat_completions(request).unwrap();
+            super::super::transform_codex_chat::responses_to_chat_completions_with_reasoning(
+                request, None, true,
+            )
+            .unwrap();
         let assistants: Vec<_> = chat["messages"]
             .as_array()
             .unwrap()

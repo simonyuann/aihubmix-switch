@@ -16,6 +16,7 @@ use tempfile::tempdir;
 
 use crate::error::AppError;
 use crate::services::skill::{skill_state_read_guard, skill_state_write_guard};
+use crate::services::sync_crypto;
 
 // Re-export archive functions for use by transport layers.
 pub(crate) use super::webdav_sync::archive::{
@@ -27,8 +28,7 @@ pub(crate) use super::webdav_sync::archive::{
 /// Wire-format identifier stored in remote manifests.
 /// Retains historic "webdav" naming for backward compatibility with existing remotes.
 pub(crate) const PROTOCOL_FORMAT: &str = "cc-switch-webdav-sync";
-pub(crate) const PROTOCOL_VERSION: u32 = 3;
-const PREVIOUS_PROTOCOL_VERSION: u32 = 2;
+pub(crate) const PROTOCOL_VERSION: u32 = 2;
 pub(crate) const DB_COMPAT_VERSION: u32 = 6;
 pub(crate) const LEGACY_DB_COMPAT_VERSION: u32 = 5;
 pub(crate) const REMOTE_DB_SQL: &str = "db.sql";
@@ -37,6 +37,9 @@ pub(crate) const REMOTE_MANIFEST: &str = "manifest.json";
 pub(crate) const MAX_DEVICE_NAME_LEN: usize = 64;
 pub(crate) const MAX_MANIFEST_BYTES: usize = 1024 * 1024;
 pub(crate) const MAX_SYNC_ARTIFACT_BYTES: u64 = 512 * 1024 * 1024;
+/// Download size cap allowing for encryption framing overhead on top of [`MAX_SYNC_ARTIFACT_BYTES`].
+pub(crate) const MAX_SYNC_DOWNLOAD_BYTES: usize =
+    MAX_SYNC_ARTIFACT_BYTES as usize + sync_crypto::ENCRYPTION_OVERHEAD;
 
 // ─── Transfer timeouts ──────────────────────────────────────
 
@@ -56,6 +59,29 @@ pub(crate) const TRANSFER_IDLE_TIMEOUT: Duration = Duration::from_secs(120);
 /// [`TRANSFER_IDLE_TIMEOUT`] where the transport can observe progress.
 pub(crate) fn transfer_timeout(len: u64) -> Duration {
     Duration::from_secs(TRANSFER_BASE_TIMEOUT_SECS.saturating_add(len / TRANSFER_MIN_BYTES_PER_SEC))
+}
+
+/// Describe a WebDAV/S3 transport failure as `(zh, en)`: a short category plus
+/// the reqwest cause chain (URL stripped).
+///
+/// `is_request()` means the request was built but failed while being sent
+/// (connection reset or closed mid-body, TLS / HTTP-2 errors…); only
+/// `is_builder()` is a request build failure. Labelling the former "request
+/// build failed" and dropping the cause left users with nothing to act on (#9559).
+pub(crate) fn transport_failure_reason(err: reqwest::Error) -> (String, String) {
+    let (zh, en) = if err.is_timeout() {
+        ("请求超时", "request timed out")
+    } else if err.is_connect() {
+        ("连接失败", "connection failed")
+    } else if err.is_builder() {
+        ("请求构造失败", "request build failed")
+    } else if err.is_request() {
+        ("发送失败", "failed to send")
+    } else {
+        ("网络请求失败", "network request failed")
+    };
+    let detail = crate::proxy::error::describe_reqwest_error(err);
+    (format!("{zh}: {detail}"), format!("{en}: {detail}"))
 }
 
 // ─── Sync operation lock ────────────────────────────────────
@@ -123,7 +149,192 @@ pub(crate) fn io_context_localized(
     }
 }
 
+// ─── Cloud-data encryption helpers ───────────────────────────
+
+/// Seal an artifact before upload when an encryption key is configured.
+///
+/// Returns `(bytes, content_type)`. Encrypted payloads are opaque binary
+/// (`application/octet-stream`) because the ciphertext no longer matches the
+/// artifact's natural format; when no key is set the plaintext and its
+/// original content type pass through unchanged. Call this in every transport
+/// upload path (WebDAV, S3, ...) so remote copies are encrypted uniformly.
+pub(crate) fn encrypt_artifact_for_upload(
+    plaintext: Vec<u8>,
+    plaintext_content_type: &'static str,
+    key: &str,
+) -> Result<(Vec<u8>, &'static str), AppError> {
+    let key = key.trim();
+    if key.is_empty() {
+        return Ok((plaintext, plaintext_content_type));
+    }
+    let sealed = sync_crypto::encrypt(&plaintext, key)
+        .map_err(|e| AppError::Config(format!("Encryption failed: {e}")))?;
+    Ok((sealed, "application/octet-stream"))
+}
+
+/// Open a downloaded artifact when it is encrypted.
+///
+/// Encrypted artifacts are detected by their header, so plaintext artifacts
+/// from older/other clients are returned unchanged. An encrypted artifact
+/// without a configured key is a hard error rather than a silent mismatch,
+/// since the caller could not verify or apply it anyway.
+pub(crate) fn decrypt_artifact_from_download(
+    bytes: Vec<u8>,
+    key: &str,
+    artifact_name: &str,
+) -> Result<Vec<u8>, AppError> {
+    if !sync_crypto::is_encrypted(&bytes) {
+        return Ok(bytes);
+    }
+    let key = key.trim();
+    if key.is_empty() {
+        return Err(localized(
+            "sync.encryption.missing_key",
+            format!(
+                "远端 artifact {artifact_name} 已加密，但未配置加密密钥。请在同步设置中填写云数据加密密钥。"
+            ),
+            format!(
+                "Remote artifact {artifact_name} is encrypted but no encryption key is configured. Set the cloud data encryption key in sync settings."
+            ),
+        ));
+    }
+    sync_crypto::decrypt(&bytes, key)
+        .map_err(|e| AppError::Config(format!("Decryption of {artifact_name} failed: {e}")))
+}
+
+/// Result of inspecting a remote manifest's encryption metadata against this device's key.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum RemoteEncryptionStatus {
+    Unencrypted,
+    Matched,
+    MissingKey,
+    KeyMismatch,
+    UnsupportedVersion(u32),
+    Malformed,
+}
+
+impl RemoteEncryptionStatus {
+    pub(crate) fn as_str(self) -> &'static str {
+        match self {
+            Self::Unencrypted => "none",
+            Self::Matched => "matched",
+            Self::MissingKey => "missing_key",
+            Self::KeyMismatch => "key_mismatch",
+            Self::UnsupportedVersion(_) => "unsupported_version",
+            Self::Malformed => "malformed",
+        }
+    }
+}
+
+/// Inspect whether the remote manifest is encrypted and whether `local_key` matches it.
+pub(crate) fn inspect_remote_encryption(
+    remote_manifest: Option<&SyncManifest>,
+    local_key: &str,
+) -> RemoteEncryptionStatus {
+    let Some(enc) = remote_manifest.and_then(|m| m.encryption.as_ref()) else {
+        return RemoteEncryptionStatus::Unencrypted;
+    };
+
+    if enc.version != sync_crypto::FORMAT_VERSION {
+        return RemoteEncryptionStatus::UnsupportedVersion(enc.version);
+    }
+
+    let key = local_key.trim();
+    if key.is_empty() {
+        return RemoteEncryptionStatus::MissingKey;
+    }
+
+    match sync_crypto::verify_key_check(key, enc.version, &enc.salt, &enc.key_check) {
+        sync_crypto::KeyCheckResult::Matched => RemoteEncryptionStatus::Matched,
+        sync_crypto::KeyCheckResult::Mismatched => RemoteEncryptionStatus::KeyMismatch,
+        sync_crypto::KeyCheckResult::UnsupportedVersion => {
+            RemoteEncryptionStatus::UnsupportedVersion(enc.version)
+        }
+        sync_crypto::KeyCheckResult::MalformedMetadata => RemoteEncryptionStatus::Malformed,
+    }
+}
+
+/// Guard uploads so a device without the encryption key (or with a mismatched key)
+/// cannot silently overwrite an encrypted remote snapshot.
+///
+/// - Mismatched keys and unsupported/malformed encryption metadata are always refused.
+/// - Downgrading an encrypted remote back to plaintext (`MissingKey`) is only allowed
+///   when `allow_plaintext_overwrite` is explicitly `true` (never in auto-sync).
+pub(crate) fn validate_upload_against_remote_encryption(
+    remote_manifest: Option<&SyncManifest>,
+    local_key: &str,
+    allow_plaintext_overwrite: bool,
+) -> Result<(), AppError> {
+    match inspect_remote_encryption(remote_manifest, local_key) {
+        RemoteEncryptionStatus::Unencrypted | RemoteEncryptionStatus::Matched => Ok(()),
+        RemoteEncryptionStatus::MissingKey => {
+            if allow_plaintext_overwrite {
+                Ok(())
+            } else {
+                Err(localized(
+                    "sync.encryption.remote_encrypted_missing_key",
+                    "远端同步数据已加密，但当前设备未配置加密密钥，已阻止明文覆盖。请填写与其他设备一致的云数据加密密钥后再上传。",
+                    "Remote sync data is encrypted, but this device has no encryption key configured. Enter the same Cloud Data Encryption Key used on your other devices before uploading.",
+                ))
+            }
+        }
+        RemoteEncryptionStatus::KeyMismatch => Err(localized(
+            "sync.encryption.key_mismatch",
+            "当前设备的云数据加密密钥与远端不匹配，已阻止上传。请填写与其他设备一致的云数据加密密钥。",
+            "This device's Cloud Data Encryption Key does not match the encrypted remote snapshot. Enter the same key used on your other devices before uploading.",
+        )),
+        RemoteEncryptionStatus::UnsupportedVersion(version) => Err(localized(
+            "sync.encryption.unsupported_version",
+            format!("远端同步数据使用了不受支持的加密格式 (v{version})，请升级 CC Switch 后重试。"),
+            format!("Remote sync data uses an unsupported encryption format (v{version}). Upgrade CC Switch and try again."),
+        )),
+        RemoteEncryptionStatus::Malformed => Err(localized(
+            "sync.encryption.invalid_metadata",
+            "远端 manifest 中的加密校验信息无效，已阻止上传。",
+            "Remote manifest contains invalid encryption metadata; upload refused.",
+        )),
+    }
+}
+
+/// Fail-fast check on download before fetching potentially large artifacts.
+pub(crate) fn validate_download_against_remote_encryption(
+    remote_manifest: &SyncManifest,
+    local_key: &str,
+) -> Result<(), AppError> {
+    match inspect_remote_encryption(Some(remote_manifest), local_key) {
+        RemoteEncryptionStatus::Unencrypted | RemoteEncryptionStatus::Matched => Ok(()),
+        RemoteEncryptionStatus::MissingKey => Err(localized(
+            "sync.encryption.missing_key",
+            "远端同步数据已加密，但当前设备未配置加密密钥。请在同步设置中填写云数据加密密钥。",
+            "Remote sync data is encrypted, but no encryption key is configured. Set the Cloud Data Encryption Key in sync settings.",
+        )),
+        RemoteEncryptionStatus::KeyMismatch => Err(localized(
+            "sync.encryption.download_key_mismatch",
+            "当前设备的云数据加密密钥与远端不匹配，无法解密。请检查密钥是否与其他设备一致。",
+            "This device's Cloud Data Encryption Key does not match the remote snapshot. Check that it matches your other devices.",
+        )),
+        RemoteEncryptionStatus::UnsupportedVersion(version) => Err(localized(
+            "sync.encryption.unsupported_version",
+            format!("远端同步数据使用了不受支持的加密格式 (v{version})，请升级 CC Switch 后重试。"),
+            format!("Remote sync data uses an unsupported encryption format (v{version}). Upgrade CC Switch and try again."),
+        )),
+        RemoteEncryptionStatus::Malformed => Err(localized(
+            "sync.encryption.invalid_metadata",
+            "远端 manifest 中的加密校验信息无效，无法解密。",
+            "Remote manifest contains invalid encryption metadata.",
+        )),
+    }
+}
+
 // ─── Types ───────────────────────────────────────────────────
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub(crate) struct SyncEncryptionMeta {
+    pub version: u32,
+    pub salt: String,
+    pub key_check: String,
+}
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -136,6 +347,8 @@ pub(crate) struct SyncManifest {
     pub created_at: String,
     pub artifacts: BTreeMap<String, ArtifactMeta>,
     pub snapshot_id: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub encryption: Option<SyncEncryptionMeta>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -145,30 +358,23 @@ pub(crate) struct ArtifactMeta {
 }
 
 pub(crate) struct LocalSnapshot {
-    db_sql: Vec<u8>,
-    skills_zip: Vec<u8>,
-    manifest: SyncManifest,
+    pub db_sql: Vec<u8>,
+    pub skills_zip: Vec<u8>,
+    pub manifest_bytes: Vec<u8>,
+    pub manifest_hash: String,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum RemoteLayout {
     Current,
-    V2Database,
     Legacy,
 }
 
 impl RemoteLayout {
-    pub(crate) fn version(self) -> u32 {
-        match self {
-            Self::Current => PROTOCOL_VERSION,
-            Self::V2Database | Self::Legacy => PREVIOUS_PROTOCOL_VERSION,
-        }
-    }
-
     pub(crate) fn as_str(self) -> &'static str {
         match self {
             Self::Current => "current",
-            Self::V2Database | Self::Legacy => "legacy",
+            Self::Legacy => "legacy",
         }
     }
 }
@@ -177,6 +383,7 @@ impl RemoteLayout {
 
 pub(crate) fn build_local_snapshot(
     db: &crate::database::Database,
+    encryption_key: &str,
 ) -> Result<LocalSnapshot, AppError> {
     // Keep the DB's skill rows and the filesystem SSOT at one logical point in
     // time. Skill writers take the matching write guard around both mutations.
@@ -199,94 +406,58 @@ pub(crate) fn build_local_snapshot(
     zip_skills_ssot(&skills_zip_path)?;
     let skills_zip = fs::read(&skills_zip_path).map_err(|e| AppError::io(&skills_zip_path, e))?;
 
-    Ok(LocalSnapshot::from_artifacts(db_sql, skills_zip))
-}
+    // Build artifact map and compute hashes
+    let mut artifacts = BTreeMap::new();
+    artifacts.insert(
+        REMOTE_DB_SQL.to_string(),
+        ArtifactMeta {
+            sha256: sha256_hex(&db_sql),
+            size: db_sql.len() as u64,
+        },
+    );
+    artifacts.insert(
+        REMOTE_SKILLS_ZIP.to_string(),
+        ArtifactMeta {
+            sha256: sha256_hex(&skills_zip),
+            size: skills_zip.len() as u64,
+        },
+    );
 
-impl LocalSnapshot {
-    fn from_artifacts(db_sql: Vec<u8>, skills_zip: Vec<u8>) -> Self {
-        // Build artifact map and compute hashes
-        let mut artifacts = BTreeMap::new();
-        artifacts.insert(
-            REMOTE_DB_SQL.to_string(),
-            ArtifactMeta {
-                sha256: sha256_hex(&db_sql),
-                size: db_sql.len() as u64,
-            },
-        );
-        artifacts.insert(
-            REMOTE_SKILLS_ZIP.to_string(),
-            ArtifactMeta {
-                sha256: sha256_hex(&skills_zip),
-                size: skills_zip.len() as u64,
-            },
-        );
-
-        let snapshot_id = compute_snapshot_id(&artifacts);
-        let manifest = SyncManifest {
-            format: PROTOCOL_FORMAT.to_string(),
-            version: PROTOCOL_VERSION,
-            db_compat_version: Some(DB_COMPAT_VERSION),
-            device_name: detect_system_device_name()
-                .unwrap_or_else(|| "Unknown Device".to_string()),
-            created_at: Utc::now().to_rfc3339(),
-            artifacts,
-            snapshot_id,
-        };
-        Self {
-            db_sql,
-            skills_zip,
-            manifest,
-        }
-    }
-
-    /// A committed manifest always points at two complete immutable artifacts.
-    /// Concurrent clients can publish independently; only their final pointer competes.
-    pub(crate) async fn publish<F, Fut>(
-        self,
-        manifest_type: &'static str,
-        mut put: F,
-    ) -> Result<String, AppError>
-    where
-        F: FnMut(String, Vec<u8>, &'static str) -> Fut,
-        Fut: Future<Output = Result<(), AppError>>,
-    {
-        let manifest_bytes = serde_json::to_vec_pretty(&self.manifest)
-            .map_err(|e| AppError::JsonSerialize { source: e })?;
-        let manifest_hash = sha256_hex(&manifest_bytes);
-        let (db_object, _) = self.manifest.artifact(REMOTE_DB_SQL)?;
-        let (skills_object, _) = self.manifest.artifact(REMOTE_SKILLS_ZIP)?;
-        put(db_object, self.db_sql, "application/sql").await?;
-        put(skills_object, self.skills_zip, "application/zip").await?;
-        put(REMOTE_MANIFEST.to_string(), manifest_bytes, manifest_type).await?;
-        Ok(manifest_hash)
-    }
-}
-
-impl SyncManifest {
-    pub(crate) fn artifact(&self, name: &str) -> Result<(String, &ArtifactMeta), AppError> {
-        let meta = self.artifacts.get(name).ok_or_else(|| {
-            localized(
-                "sync.manifest_missing_artifact",
-                format!("manifest 中缺少文件 {name}"),
-                format!("Manifest is missing {name}"),
-            )
+    let encryption_key = encryption_key.trim();
+    let encryption = if encryption_key.is_empty() {
+        None
+    } else {
+        let (salt, key_check) = sync_crypto::compute_key_check(encryption_key).map_err(|e| {
+            AppError::Config(format!("Failed to compute encryption key check: {e}"))
         })?;
-        validate_artifact_size_limit(name, meta.size)?;
-        // Only locally selected artifact names and a validated digest enter the remote path.
-        let object = if self.version == PROTOCOL_VERSION {
-            if meta.sha256.len() != 64 || !meta.sha256.bytes().all(|c| c.is_ascii_hexdigit()) {
-                return Err(localized(
-                    "sync.manifest_invalid_digest",
-                    "备份清单中的 SHA-256 无效",
-                    "Invalid SHA-256 in backup manifest",
-                ));
-            }
-            format!("{}-{name}", meta.sha256)
-        } else {
-            name.to_string()
-        };
-        Ok((object, meta))
-    }
+        Some(SyncEncryptionMeta {
+            version: sync_crypto::FORMAT_VERSION,
+            salt,
+            key_check,
+        })
+    };
+
+    let snapshot_id = compute_snapshot_id(&artifacts);
+    let manifest = SyncManifest {
+        format: PROTOCOL_FORMAT.to_string(),
+        version: PROTOCOL_VERSION,
+        db_compat_version: Some(DB_COMPAT_VERSION),
+        device_name: detect_system_device_name().unwrap_or_else(|| "Unknown Device".to_string()),
+        created_at: Utc::now().to_rfc3339(),
+        artifacts,
+        snapshot_id,
+        encryption,
+    };
+    let manifest_bytes =
+        serde_json::to_vec_pretty(&manifest).map_err(|e| AppError::JsonSerialize { source: e })?;
+    let manifest_hash = sha256_hex(&manifest_bytes);
+
+    Ok(LocalSnapshot {
+        db_sql,
+        skills_zip,
+        manifest_bytes,
+        manifest_hash,
+    })
 }
 
 // ─── Manifest handling ───────────────────────────────────────
@@ -325,7 +496,7 @@ pub(crate) fn validate_manifest_compat(
             ),
         ));
     }
-    if manifest.version != layout.version() {
+    if manifest.version != PROTOCOL_VERSION {
         return Err(localized(
             "sync.manifest_version_incompatible",
             format!(
@@ -346,9 +517,7 @@ pub(crate) fn validate_manifest_compat(
         ));
     };
     match layout {
-        RemoteLayout::Current | RemoteLayout::V2Database
-            if db_compat_version != DB_COMPAT_VERSION =>
-        {
+        RemoteLayout::Current if db_compat_version != DB_COMPAT_VERSION => {
             return Err(localized(
                 "sync.manifest_db_version_incompatible",
                 format!(
@@ -481,7 +650,13 @@ pub(crate) fn detect_system_device_name() -> Option<String> {
         return env_name;
     }
 
-    let output = Command::new("hostname").output().ok()?;
+    let mut command = Command::new("hostname");
+    #[cfg(windows)]
+    {
+        use std::os::windows::process::CommandExt;
+        command.creation_flags(0x0800_0000);
+    }
+    let output = command.output().ok()?;
     if !output.status.success() {
         return None;
     }
@@ -542,6 +717,40 @@ where
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[tokio::test]
+    async fn transport_failure_reason_reports_send_failure_with_cause() {
+        // #9559: a server dropping the connection mid-PUT is a send failure, not a
+        // request build failure, and the cause must survive into the message.
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let port = listener.local_addr().unwrap().port();
+        tokio::spawn(async move {
+            if let Ok((socket, _)) = listener.accept().await {
+                drop(socket);
+            }
+        });
+
+        let err = reqwest::Client::builder()
+            .no_proxy()
+            .build()
+            .unwrap()
+            .put(format!(
+                "http://127.0.0.1:{port}/dav/db.sql?token=secret-token"
+            ))
+            .body(vec![0u8; 64 * 1024])
+            .send()
+            .await
+            .expect_err("connection is dropped before a response");
+        assert!(err.is_request() && !err.is_connect() && !err.is_builder());
+
+        let (zh, en) = transport_failure_reason(err);
+        assert!(zh.starts_with("发送失败: error sending request"), "{zh}");
+        assert!(
+            en.starts_with("failed to send: error sending request: "),
+            "{en}"
+        );
+        assert!(!en.contains("secret-token"), "{en}");
+    }
 
     #[test]
     fn transfer_timeout_grows_with_payload_size() {
@@ -606,63 +815,6 @@ mod tests {
                 "{table} should not trigger automatic snapshot upload"
             );
         }
-    }
-
-    #[tokio::test]
-    async fn interrupted_upload_preserves_both_files_of_the_published_backup() {
-        let mut remote = BTreeMap::<String, Vec<u8>>::new();
-        let previous = LocalSnapshot::from_artifacts(b"old db".to_vec(), b"old skills".to_vec());
-        previous
-            .publish("application/json", |name, bytes, _| {
-                remote.insert(name, bytes);
-                std::future::ready(Ok(()))
-            })
-            .await
-            .unwrap();
-        let published = remote[REMOTE_MANIFEST].clone();
-
-        for fail_at in 1..=3 {
-            let mut writes = 0;
-            let replacement =
-                LocalSnapshot::from_artifacts(b"new db".to_vec(), b"new skills".to_vec());
-            let result = replacement
-                .publish("application/json", |name, bytes, _| {
-                    writes += 1;
-                    let result = if writes == fail_at {
-                        Err(AppError::Message("interrupted upload".into()))
-                    } else {
-                        remote.insert(name, bytes);
-                        Ok(())
-                    };
-                    std::future::ready(result)
-                })
-                .await;
-            assert!(result.is_err());
-            assert_eq!(remote[REMOTE_MANIFEST], published);
-            let manifest: SyncManifest = serde_json::from_slice(&published).unwrap();
-            for (name, expected) in [
-                (REMOTE_DB_SQL, &b"old db"[..]),
-                (REMOTE_SKILLS_ZIP, &b"old skills"[..]),
-            ] {
-                let (object, meta) = manifest.artifact(name).unwrap();
-                verify_artifact(&remote[&object], name, meta).unwrap();
-                assert_eq!(remote[&object], expected);
-            }
-        }
-    }
-
-    #[test]
-    fn v2_database_snapshots_keep_fixed_names_and_v3_rejects_invalid_object_names() {
-        let mut legacy = manifest_with(
-            PROTOCOL_FORMAT,
-            PREVIOUS_PROTOCOL_VERSION,
-            Some(DB_COMPAT_VERSION),
-        );
-        validate_manifest_compat(&legacy, RemoteLayout::V2Database).unwrap();
-        assert_eq!(legacy.artifact(REMOTE_DB_SQL).unwrap().0, REMOTE_DB_SQL);
-        legacy.version = PROTOCOL_VERSION;
-        legacy.artifacts.get_mut(REMOTE_DB_SQL).unwrap().sha256 = "../other".into();
-        assert!(legacy.artifact(REMOTE_DB_SQL).is_err());
     }
 
     #[test]
@@ -732,6 +884,7 @@ mod tests {
             created_at: "2026-02-12T00:00:00Z".to_string(),
             artifacts,
             snapshot_id: "snap-1".to_string(),
+            encryption: None,
         }
     }
 
@@ -759,7 +912,7 @@ mod tests {
 
     #[test]
     fn validate_manifest_compat_accepts_legacy_manifest_without_db_compat() {
-        let manifest = manifest_with(PROTOCOL_FORMAT, PREVIOUS_PROTOCOL_VERSION, None);
+        let manifest = manifest_with(PROTOCOL_FORMAT, PROTOCOL_VERSION, None);
         assert!(validate_manifest_compat(&manifest, RemoteLayout::Legacy).is_ok());
     }
 
@@ -777,7 +930,7 @@ mod tests {
     fn validate_manifest_compat_rejects_legacy_manifest_from_newer_db_generation() {
         let manifest = manifest_with(
             PROTOCOL_FORMAT,
-            PREVIOUS_PROTOCOL_VERSION,
+            PROTOCOL_VERSION,
             Some(DB_COMPAT_VERSION + 1),
         );
         assert!(validate_manifest_compat(&manifest, RemoteLayout::Legacy).is_err());
@@ -883,5 +1036,137 @@ mod tests {
             size: data.len() as u64,
         };
         assert!(verify_artifact(data, "test.bin", &meta).is_ok());
+    }
+
+    #[test]
+    fn encrypt_artifact_passthrough_when_key_blank() {
+        let (bytes, mime) =
+            encrypt_artifact_for_upload(b"plain sql".to_vec(), "application/sql", "   ").unwrap();
+        assert_eq!(bytes, b"plain sql");
+        assert_eq!(mime, "application/sql");
+        let opened = decrypt_artifact_from_download(bytes, "", "db.sql").unwrap();
+        assert_eq!(opened, b"plain sql");
+    }
+
+    #[test]
+    fn encrypt_and_decrypt_artifact_roundtrip() {
+        let (bytes, mime) =
+            encrypt_artifact_for_upload(b"secret sql".to_vec(), "application/sql", " my-key ")
+                .unwrap();
+        assert_eq!(mime, "application/octet-stream");
+        assert!(sync_crypto::is_encrypted(&bytes));
+        assert_ne!(bytes, b"secret sql");
+
+        let opened = decrypt_artifact_from_download(bytes, "my-key", "db.sql").unwrap();
+        assert_eq!(opened, b"secret sql");
+    }
+
+    #[test]
+    fn decrypt_artifact_requires_key_when_encrypted() {
+        let (bytes, _) =
+            encrypt_artifact_for_upload(b"secret sql".to_vec(), "application/sql", "my-key")
+                .unwrap();
+        let err = decrypt_artifact_from_download(bytes, "", "db.sql").unwrap_err();
+        assert!(
+            err.to_string().contains("encryption key") || err.to_string().contains("加密密钥"),
+            "unexpected error: {err}"
+        );
+    }
+
+    #[test]
+    fn decrypt_artifact_rejects_wrong_key() {
+        let (bytes, _) =
+            encrypt_artifact_for_upload(b"secret sql".to_vec(), "application/sql", "right-key")
+                .unwrap();
+        assert!(decrypt_artifact_from_download(bytes, "wrong-key", "db.sql").is_err());
+    }
+
+    fn encrypted_manifest(passphrase: &str) -> SyncManifest {
+        let (salt, key_check) = sync_crypto::compute_key_check(passphrase).unwrap();
+        let mut manifest =
+            manifest_with(PROTOCOL_FORMAT, PROTOCOL_VERSION, Some(DB_COMPAT_VERSION));
+        manifest.encryption = Some(SyncEncryptionMeta {
+            version: sync_crypto::FORMAT_VERSION,
+            salt,
+            key_check,
+        });
+        manifest
+    }
+
+    #[test]
+    fn manifest_omits_encryption_field_when_unencrypted() {
+        let plain = manifest_with(PROTOCOL_FORMAT, PROTOCOL_VERSION, Some(DB_COMPAT_VERSION));
+        let val = serde_json::to_value(&plain).unwrap();
+        assert!(val.get("encryption").is_none());
+
+        let enc = encrypted_manifest("my-key");
+        let enc_val = serde_json::to_value(&enc).unwrap();
+        assert_eq!(
+            enc_val
+                .pointer("/encryption/version")
+                .and_then(|v| v.as_u64()),
+            Some(sync_crypto::FORMAT_VERSION as u64)
+        );
+        assert!(enc_val.pointer("/encryption/salt").is_some());
+        assert!(enc_val.pointer("/encryption/keyCheck").is_some());
+    }
+
+    #[test]
+    fn upload_guard_allows_unencrypted_or_empty_remote() {
+        assert!(validate_upload_against_remote_encryption(None, "", false).is_ok());
+        assert!(validate_upload_against_remote_encryption(None, "new-key", false).is_ok());
+
+        let plain = manifest_with(PROTOCOL_FORMAT, PROTOCOL_VERSION, Some(DB_COMPAT_VERSION));
+        assert!(validate_upload_against_remote_encryption(Some(&plain), "", false).is_ok());
+        assert!(validate_upload_against_remote_encryption(Some(&plain), "new-key", false).is_ok());
+    }
+
+    #[test]
+    fn upload_guard_blocks_plaintext_overwrite_unless_explicitly_confirmed() {
+        let remote = encrypted_manifest("shared-key");
+
+        // Auto-sync / unconfirmed upload without key is refused
+        assert!(validate_upload_against_remote_encryption(Some(&remote), "", false).is_err());
+        assert!(validate_upload_against_remote_encryption(Some(&remote), "   ", false).is_err());
+
+        // Explicit manual confirmation allows going back to plaintext
+        assert!(validate_upload_against_remote_encryption(Some(&remote), "", true).is_ok());
+    }
+
+    #[test]
+    fn upload_guard_always_refuses_mismatched_key_even_when_flag_set() {
+        let remote = encrypted_manifest("device-a-key");
+
+        // Matching key passes
+        assert!(
+            validate_upload_against_remote_encryption(Some(&remote), "device-a-key", false).is_ok()
+        );
+        // Mismatched key is ALWAYS refused
+        assert!(
+            validate_upload_against_remote_encryption(Some(&remote), "device-b-key", false)
+                .is_err()
+        );
+        assert!(
+            validate_upload_against_remote_encryption(Some(&remote), "device-b-key", true).is_err()
+        );
+    }
+
+    #[test]
+    fn upload_guard_refuses_unsupported_encryption_version() {
+        let mut remote = encrypted_manifest("shared-key");
+        remote.encryption.as_mut().unwrap().version = sync_crypto::FORMAT_VERSION + 1;
+
+        assert!(
+            validate_upload_against_remote_encryption(Some(&remote), "shared-key", false).is_err()
+        );
+        assert!(validate_upload_against_remote_encryption(Some(&remote), "", true).is_err());
+    }
+
+    #[test]
+    fn download_guard_validates_key_before_fetching_artifacts() {
+        let remote = encrypted_manifest("shared-key");
+        assert!(validate_download_against_remote_encryption(&remote, "shared-key").is_ok());
+        assert!(validate_download_against_remote_encryption(&remote, "").is_err());
+        assert!(validate_download_against_remote_encryption(&remote, "wrong-key").is_err());
     }
 }

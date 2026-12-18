@@ -1,6 +1,8 @@
+import { useEffect } from "react";
 import { useQuery, useMutation, useQueryClient } from "@tanstack/react-query";
 import { proxyApi } from "@/lib/api/proxy";
 import { toast } from "@/lib/toast";
+import { subscribeWindowFocus } from "@/lib/windowActivity";
 import { useTranslation } from "react-i18next";
 import type {
   AppModeView,
@@ -62,19 +64,8 @@ export function useAppMode(appType: string, enabled = true) {
     queryKey: ["providers", appType, "mode"] as const,
     queryFn: () => proxyApi.getAppMode(appType),
     enabled,
+    staleTime: 30_000,
     placeholderData: (previous: AppModeView | undefined) => previous,
-  });
-}
-
-/**
- * 直连供应商（路由模式下退出路由时写回的那家）。
- * 放在 ["providers", appId] 前缀下：切换、编辑供应商时随供应商列表一起失效。
- */
-export function useDirectProviderId(appType: string, enabled: boolean) {
-  return useQuery({
-    queryKey: ["providers", appType, "direct"] as const,
-    queryFn: () => proxyApi.getDirectProvider(appType),
-    enabled,
   });
 }
 
@@ -82,11 +73,21 @@ export function useDirectProviderId(appType: string, enabled: boolean) {
  * Stack 模型名单。放在 ["providers", appId] 前缀下：编辑、删除供应商时随列表一起失效。
  */
 export function useProxyStack(appType: string, enabled: boolean) {
-  return useQuery({
+  const query = useQuery({
     queryKey: ["providers", appType, "stack"] as const,
     queryFn: () => proxyApi.getProxyStack(appType),
     enabled,
   });
+  const { refetch } = query;
+  // Codex 的「仍在用旧配置」随这份结果返回，用户在别的窗口重启 Codex 后要重查才会消失。
+  // refetchOnWindowFocus 只在窗口由隐藏变可见时触发（见 windowActivity），切回一直可见的窗口得自己监听。
+  useEffect(() => {
+    if (!enabled || appType !== "codex") return;
+    return subscribeWindowFocus(() => {
+      void refetch({ cancelRefetch: false });
+    });
+  }, [appType, enabled, refetch]);
+  return query;
 }
 
 function isStackWriteError(error: unknown): error is ProxyStackWriteError {
@@ -100,7 +101,7 @@ function isStackWriteError(error: unknown): error is ProxyStackWriteError {
 /**
  * 把一家加入或移出 Stack 模型。Claude Code 运行中就会读到改过的 settings.json，Codex 只在
  * 启动时读模型目录，成功后提示重启。失败分两种：
- * 什么都没改（弹后端的错误），已部分写入（下次操作或重启 CC Switch 时补完）。两种都按
+ * 什么都没改（弹后端的错误），已部分写入（下次操作或重启 AIHub Switch 时补完）。两种都按
  * 后端的状态重新显示，不在前端假设名单不变。
  */
 export function useSetProxyStackMember() {
@@ -159,7 +160,7 @@ export function useSetProxyStackMember() {
 }
 
 /**
- * Codex 聚合的模型被路由供应商自己的模型目录挡住（routeOwnsCatalog）时，改用 CC Switch
+ * Codex 聚合的模型被路由供应商自己的模型目录挡住（routeOwnsCatalog）时，改用 AIHub Switch
  * 生成的目录。客户端只在启动时读模型目录，成功后提示重启；还剩别的提示照样弹出。
  */
 export function useAdoptCodexStackCatalog() {
@@ -236,32 +237,6 @@ export function useAcknowledgeCodexStaleClients() {
 }
 
 // ========== 代理服务器控制 Hooks ==========
-
-/**
- * 设置应用接管状态
- */
-export function useSetProxyTakeoverForApp() {
-  const queryClient = useQueryClient();
-
-  return useMutation({
-    mutationFn: ({
-      appType,
-      enabled,
-      stack = false,
-    }: {
-      appType: string;
-      enabled: boolean;
-      stack?: boolean;
-    }) => proxyApi.setProxyTakeoverForApp(appType, enabled, stack),
-    onSuccess: (_data, variables) => {
-      queryClient.invalidateQueries({ queryKey: proxyKeys.takeoverStatus });
-      // 进出路由模式会改「当前」显示的供应商（路由模式下是路由到的那家）。
-      queryClient.invalidateQueries({
-        queryKey: ["providers", variables.appType],
-      });
-    },
-  });
-}
 
 // ========== v3+ 全局/应用级配置 Hooks ==========
 

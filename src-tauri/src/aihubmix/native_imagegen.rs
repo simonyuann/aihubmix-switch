@@ -805,7 +805,7 @@ fn clear_detached_pointer(state: &AppState) -> Result<(), AppError> {
 }
 
 fn verify_detached_credentials(state: &AppState, user: i64) -> Result<(), AppError> {
-    let providers = state.db.get_all_providers("codex")?;
+    let providers = state.db.get_all_providers(&crate::app_config::AppType::Codex)?;
     let keys: Vec<String> = providers
         .values()
         .filter(|provider| account_id(&provider.id) == Some(user))

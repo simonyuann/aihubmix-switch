@@ -2,7 +2,7 @@ import { useRef, useState } from "react";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { invoke } from "@tauri-apps/api/core";
 import { ArrowLeftRight, Layers, Plus } from "lucide-react";
-import { APP_IDS } from "@/config/appConfig";
+import { APP_IDS } from "@/config/appSpecs";
 import { AppPageHeader } from "@/components/shell/AppPageHeader";
 import { APP_DISPLAY_NAME, AppGlyph } from "@/components/shell/AppGlyph";
 import { ProviderCard } from "@/components/providers/ProviderCard";
@@ -543,7 +543,6 @@ export function ToolPage({
                   appId={app}
                   fixedService
                   isCurrent={current}
-                  isInConfig={app === "dsh" ? enabled : undefined}
                   presentation={{
                     tone: current || enabled ? "direct" : undefined,
                     status:

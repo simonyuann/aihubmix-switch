@@ -821,15 +821,6 @@ public class CodexActivation { public static uint Start(string id, string args) 
 }
 
 #[cfg(target_os = "windows")]
-pub(crate) fn open_computer_use(executable_path: Option<&str>) -> Result<(), String> {
-    let install = windows_selected_install(executable_path)
-        .ok_or("未找到 Codex Desktop，请在设置中确认程序位置。")?;
-    let profile = windows_desktop_profile(&install)?;
-    let args = [crate::codex_desktop::COMPUTER_USE_PLUGIN_LINK.to_owned()];
-    activate_windows_desktop(&install, &args, None, &profile).map(|_| ())
-}
-
-#[cfg(target_os = "windows")]
 pub(crate) async fn launch(
     state: &crate::store::AppState,
     language: &str,

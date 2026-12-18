@@ -649,6 +649,7 @@ mod tests {
         let Route::Custom {
             mut table,
             auth: RouteAuth::Bearer,
+            ..
         } = projection.route
         else {
             panic!("platform provider must use bearer authentication");

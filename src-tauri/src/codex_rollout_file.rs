@@ -87,18 +87,19 @@ pub fn read_to_string(path: &Path) -> io::Result<String> {
 
 /// 原子写回；压缩路径先编码成 zstd，保持文件原有形态。
 ///
-/// 压缩形态还保留原 mtime：会话列表不解压结尾，压缩会话的最后活跃时间就是 mtime
-/// （Codex 压缩时也保留了它），改写元数据不该让老会话显示成刚刚活跃。
+/// 两种形态都保留原 mtime：`codex resume` 按 mtime 排序，会话列表里压缩会话的最后活跃
+/// 时间也取 mtime（Codex 压缩时也保留了它），改写元数据不该让老会话显示成刚刚活跃。
 pub(crate) fn stage_rollout(path: &Path, bytes: &[u8]) -> Result<StagedWrite, AppError> {
-    if !is_compressed(path) {
-        return stage_write(path, bytes, None, true);
-    }
     let modified = std::fs::metadata(path)
         .and_then(|meta| meta.modified())
         .ok();
-    let encoded =
-        zstd::stream::encode_all(bytes, WRITE_LEVEL).map_err(|error| AppError::io(path, error))?;
-    let staged = stage_write(path, &encoded, None, true)?;
+    let staged = if is_compressed(path) {
+        let encoded = zstd::stream::encode_all(bytes, WRITE_LEVEL)
+            .map_err(|error| AppError::io(path, error))?;
+        stage_write(path, &encoded, None, true)?
+    } else {
+        stage_write(path, bytes, None, true)?
+    };
     if let Some(modified) = modified {
         if let Err(error) = File::options()
             .write(true)
@@ -200,26 +201,60 @@ mod tests {
     }
 
     #[test]
-    fn rewriting_compressed_rollout_keeps_mtime() {
+    fn rewriting_rollout_keeps_mtime() {
         let temp = tempfile::tempdir().expect("tempdir");
-        let zst = temp.path().join("rollout-a.jsonl.zst");
-        write_rollout(&zst, b"{\"a\":1}\n").expect("write");
-        let old = std::time::UNIX_EPOCH + std::time::Duration::from_secs(1_700_000_000);
-        File::options()
-            .write(true)
-            .open(&zst)
-            .expect("open")
-            .set_times(std::fs::FileTimes::new().set_modified(old))
-            .expect("set mtime");
+        for name in ["rollout-a.jsonl.zst", "rollout-b.jsonl"] {
+            let path = temp.path().join(name);
+            write_rollout(&path, b"{\"a\":1}\n").expect("write");
+            let old = std::time::UNIX_EPOCH + std::time::Duration::from_secs(1_700_000_000);
+            File::options()
+                .write(true)
+                .open(&path)
+                .expect("open")
+                .set_times(std::fs::FileTimes::new().set_modified(old))
+                .expect("set mtime");
 
-        write_rollout(&zst, b"{\"a\":2}\n").expect("rewrite");
+            write_rollout(&path, b"{\"a\":2}\n").expect("rewrite");
 
-        let modified = std::fs::metadata(&zst)
-            .expect("meta")
-            .modified()
-            .expect("mtime");
-        assert_eq!(modified, old);
-        assert_eq!(read_to_string(&zst).expect("read"), "{\"a\":2}\n");
+            let modified = std::fs::metadata(&path)
+                .expect("meta")
+                .modified()
+                .expect("mtime");
+            assert_eq!(modified, old, "{name}");
+            assert_eq!(read_to_string(&path).expect("read"), "{\"a\":2}\n");
+        }
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn rewriting_read_only_rollout_keeps_mtime() {
+        use std::os::unix::fs::PermissionsExt;
+        let temp = tempfile::tempdir().expect("tempdir");
+        for name in ["rollout-c.jsonl", "rollout-d.jsonl.zst"] {
+            let path = temp.path().join(name);
+            write_rollout(&path, b"{\"a\":1}\n").expect("write");
+            let old = std::time::UNIX_EPOCH + std::time::Duration::from_secs(1_700_000_000);
+            File::options()
+                .write(true)
+                .open(&path)
+                .expect("open")
+                .set_times(std::fs::FileTimes::new().set_modified(old))
+                .expect("set mtime");
+            std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o444)).expect("chmod");
+
+            write_rollout(&path, b"{\"a\":2}\n").expect("rewrite");
+
+            let modified = std::fs::metadata(&path)
+                .expect("meta")
+                .modified()
+                .expect("mtime");
+            assert_eq!(
+                read_to_string(&path).expect("read"),
+                "{\"a\":2}\n",
+                "{name}"
+            );
+            assert_eq!(modified, old, "{name}");
+        }
     }
 
     #[test]

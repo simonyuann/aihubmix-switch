@@ -26,6 +26,7 @@ vi.mock("@/lib/codexPluginMarket", () => ({
   codexPluginMarket: api,
 }));
 vi.mock("@/lib/updater", () => ({
+  UPDATE_READY_EVENT: "app-update-ready",
   checkForUpdate: async () => ({
     status: "available",
     info: { availableVersion: "2.1.0" },
@@ -33,7 +34,7 @@ vi.mock("@/lib/updater", () => ({
 }));
 vi.mock("@tauri-apps/api/event", () => ({ listen: async () => () => {} }));
 vi.mock("@/lib/api/settings", () => ({
-  settingsApi: { installUpdateAndRestart: api.update },
+  settingsApi: { installUpdateAndRestart: api.update, getAutoUpdateStatus: async () => ({ supported: false, enabled: false, downloading: false, ready: null, routingInUse: false }) },
 }));
 afterEach(() => {
   cleanup();

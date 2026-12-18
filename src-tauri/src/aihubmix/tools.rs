@@ -71,7 +71,7 @@ async fn save_bound_provider(
         let state = state.clone();
         let app = app.clone();
         tauri::async_runtime::spawn_blocking(move || {
-            let previous = state.db.get_provider_by_id(&provider.id, app.as_str())?;
+            let previous = state.db.get_provider_by_id(&provider.id, &app)?;
             if previous.is_some() {
                 ProviderService::update(&state, app, None, provider)?;
             } else {
@@ -249,10 +249,7 @@ fn public_card(app: &AppType, p: &Provider) -> Value {
     card
 }
 fn seed_for(app: &AppType) -> Option<&'static str> {
-    crate::database::OFFICIAL_SEEDS
-        .iter()
-        .find(|s| s.app_type == *app)
-        .map(|s| s.id)
+    crate::database::official_seed_for_app(app).map(|seed| seed.id)
 }
 
 fn live_dsh_card(id: &str) -> Result<bool> {
@@ -276,7 +273,7 @@ async fn remove_local_card(
         if live_dsh_card(id)? && !replacement.map(live_dsh_card).transpose()?.unwrap_or(false) {
             return Err("请选择并启用替代分组".into());
         }
-    } else if !app.is_additive_mode() && app != &AppType::Agy {
+    } else if !app.spec().additive && app != &AppType::Agy {
         let _switch = crate::mode::controller::lock_settled(state, app)
             .await
             .map_err(|e| e.to_string())?;
@@ -295,7 +292,7 @@ async fn remove_local_card(
             let fallback = seed_for(app).ok_or("请先选择一个可直连的备用配置")?;
             let official = state
                 .db
-                .get_provider_by_id(fallback, app.as_str())
+                .get_provider_by_id(fallback, app)
                 .map_err(|e| e.to_string())?;
             if !crate::mode::current::is_proxy(app)
                 || !official.is_some_and(|p| crate::product_policy::official_provider(app, &p))
@@ -308,7 +305,7 @@ async fn remove_local_card(
     }
     let provider = state
         .db
-        .get_provider_by_id(id, app.as_str())
+        .get_provider_by_id(id, app)
         .map_err(|e| e.to_string())?;
 
     let previous = backend.store.settings.clone();
@@ -427,7 +424,7 @@ pub(super) async fn dispatch(
         }
         let saved_providers = state
             .db
-            .get_all_providers(&app_name)
+            .get_all_providers(&app)
             .map_err(|e| e.to_string())?;
         let dsh_live = if app == AppType::Dsh {
             match crate::dsh_config::live_provider_ids() {
@@ -484,7 +481,7 @@ pub(super) async fn dispatch(
         if let Some(seed) = seed_for(&app) {
             if let Some(p) = state
                 .db
-                .get_provider_by_id(seed, &app_name)
+                .get_provider_by_id(seed, &app)
                 .map_err(|e| e.to_string())?
                 .filter(|p| crate::product_policy::official_provider(&app, p))
             {
@@ -541,7 +538,7 @@ pub(super) async fn dispatch(
             }
             let saved = state
                 .db
-                .get_provider_by_id(&id, &app_name)
+                .get_provider_by_id(&id, &app)
                 .map_err(|e| e.to_string())?;
             let mut p = saved
                 .filter(|p| crate::product_policy::own_provider(&app, p))
@@ -614,7 +611,7 @@ pub(super) async fn dispatch(
         }
         let saved = state
             .db
-            .get_provider_by_id(&requested_id, &app_name)
+            .get_provider_by_id(&requested_id, &app)
             .map_err(|e| e.to_string())?;
         if saved
             .as_ref()
@@ -629,7 +626,7 @@ pub(super) async fn dispatch(
         if let Some(next) = replacement {
             let saved = state
                 .db
-                .get_provider_by_id(next, &app_name)
+                .get_provider_by_id(next, &app)
                 .map_err(|e| e.to_string())?;
             let scoped = next.starts_with(&format!(
                 "{}-service-",
@@ -658,7 +655,7 @@ pub(super) async fn dispatch(
     }
     let mut existing = state
         .db
-        .get_provider_by_id(&id, &app_name)
+        .get_provider_by_id(&id, &app)
         .map_err(|e| e.to_string())?;
     let official = existing
         .as_ref()
@@ -1123,7 +1120,7 @@ mod tests {
             )
         };
         let old = row("fixture-old");
-        state.db.save_provider("codex", &old).unwrap();
+        state.db.save_provider(&crate::app_config::AppType::Codex, &old).unwrap();
         store.settings.service_key_ids.insert(id.clone(), 7);
         std::fs::create_dir(dir.path().join("state-v2.json")).unwrap();
         let err = save_bound_provider(&state, &AppType::Codex, &mut store, row("fixture-new"), 8)
@@ -1131,7 +1128,7 @@ mod tests {
             .unwrap_err();
         assert!(err.contains("无法写入"), "{err}");
         assert_eq!(store.settings.service_key_ids.get(&id), Some(&7));
-        let saved = state.db.get_provider_by_id(&id, "codex").unwrap().unwrap();
+        let saved = state.db.get_provider_by_id(&id, &crate::app_config::AppType::Codex).unwrap().unwrap();
         assert_eq!(saved.settings_config["auth"], old.settings_config["auth"]);
     }
 

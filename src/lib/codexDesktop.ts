@@ -109,10 +109,6 @@ export const codexDesktop = {
       executablePath,
       destination,
     }),
-  openComputerUse: () =>
-    invoke<void>("open_codex_computer_use", {
-      executablePath: getCodexDesktopPreferences().executablePath,
-    }),
   launch: (preferences: CodexDesktopPreferences, restart = false) =>
     invoke<CodexDesktopLaunchResult>("launch_codex_desktop", {
       ...(restart ? { restart } : {}),

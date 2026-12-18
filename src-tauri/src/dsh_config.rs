@@ -1102,6 +1102,144 @@ pub(crate) fn initialize_profiles(
     initialize_profiles_and_commit(providers, servers, || Ok(()))
 }
 
+/// Key of the DeepSeek account login written by DSH's `deepseek-account-platform` provider.
+pub(crate) const ACCOUNT_RECORD: &str = "deepseek-account-platform/default";
+const ACCOUNT_DEVICE_RECORD: &str = "deepseek-account-platform/device";
+
+/// The shared DeepSeek account grant (`{version: 1, token, issuer}`), if signed in.
+pub(crate) fn account_grant() -> Result<Option<(String, String)>, AppError> {
+    let document = credential_document(&credentials_path())?;
+    let record = &document["records"][ACCOUNT_RECORD];
+    if record.is_null() {
+        return Ok(None);
+    }
+    let payload = &record["payload"];
+    match (
+        record["kind"].as_str(),
+        payload["token"].as_str(),
+        payload["issuer"].as_str(),
+    ) {
+        (Some("grant"), Some(token), Some(issuer)) if !token.is_empty() => {
+            Ok(Some((token.to_owned(), issuer.to_owned())))
+        }
+        _ => Err(AppError::Config(
+            "Unrecognized DeepSeek account login in .credentials.yaml".into(),
+        )),
+    }
+}
+
+/// DSH's per-install device id (`deepseek-account-platform/device`), created on first login
+/// exactly like DSH does so CC Switch and DSH report the same device to Platform.
+pub(crate) fn account_device_id() -> Result<String, AppError> {
+    let path = credentials_path();
+    let _lock = FileLock::acquire(&path)?;
+    let mut document = credential_document(&path)?;
+    if let Some(id) = document["records"][ACCOUNT_DEVICE_RECORD]["payload"]["id"].as_str() {
+        if uuid::Uuid::parse_str(id).is_ok() {
+            return Ok(id.to_owned());
+        }
+    }
+    let id = uuid::Uuid::new_v4().to_string();
+    set_record(
+        &mut document,
+        ACCOUNT_DEVICE_RECORD,
+        json!({"kind":"grant","payload":{"id":id}}),
+    )?;
+    write_credentials(&path, &document)?;
+    Ok(id)
+}
+
+/// Store a DeepSeek account login for both DSH Web and Desktop (DSH reloads the file).
+pub(crate) fn store_account_grant(token: &str, issuer: &str) -> Result<(), AppError> {
+    let path = credentials_path();
+    let _lock = FileLock::acquire(&path)?;
+    let mut document = credential_document(&path)?;
+    set_record(
+        &mut document,
+        ACCOUNT_RECORD,
+        json!({"kind":"grant","payload":{"version":1,"token":token,"issuer":issuer}}),
+    )?;
+    write_credentials(&path, &document)
+}
+
+fn set_record(document: &mut Yaml, key: &str, record: Value) -> Result<(), AppError> {
+    if !document["records"].is_mapping() {
+        document["records"] = Yaml::Mapping(Default::default());
+    }
+    document["records"][key] =
+        serde_yaml::to_value(record).map_err(|error| AppError::Config(error.to_string()))?;
+    Ok(())
+}
+
+fn write_credentials(path: &Path, document: &Yaml) -> Result<(), AppError> {
+    let yaml =
+        serde_yaml::to_string(document).map_err(|error| AppError::Config(error.to_string()))?;
+    atomic_write_private(path, yaml.as_bytes())
+}
+
+/// Sign out locally for Web and Desktop alike, under DSH's credentials lock. Returns the
+/// removed grant so the caller can revoke it remotely, as DSH does.
+pub(crate) fn remove_account_grant() -> Result<Option<(String, String)>, AppError> {
+    let path = credentials_path();
+    let _lock = FileLock::acquire(&path)?;
+    let grant = account_grant()?;
+    if grant.is_none() {
+        return Ok(None);
+    }
+    let mut document = credential_document(&path)?;
+    if let Some(records) = document["records"].as_mapping_mut() {
+        records.remove(Yaml::from(ACCOUNT_RECORD));
+    }
+    write_credentials(&path, &document)?;
+    Ok(grant)
+}
+
+/// Providers as shown in CC Switch: every initialized profile ([`read_paths`]), authoritative
+/// profile first, first occurrence of a key winning.
+/// Whether some target profile has not been seeded yet. Lets a caller that can't build the full
+/// seed (an unreadable managed row) defer only when there is a profile it would actually miss.
+pub(crate) fn has_uninitialized_profiles() -> Result<bool, AppError> {
+    let initialized = parse_profile_receipt(&read_text(&profile_receipt_path())?)?;
+    Ok(target_paths()
+        .iter()
+        .any(|path| !initialized.contains(&profile_name(path))))
+}
+
+fn profile_receipt_path() -> PathBuf {
+    data_dir().join(".cc-switch-profile-sync.json")
+}
+
+fn parse_profile_receipt(text: &str) -> Result<Vec<String>, AppError> {
+    if text.trim().is_empty() {
+        Ok(vec![])
+    } else {
+        serde_json::from_str(text)
+            .map_err(|_| AppError::Config("Invalid DeepSeek Harness profile sync receipt".into()))
+    }
+}
+
+/// DeepSeek Harness 桌面应用的本机安装状态（仅本机检测，不联网）。
+pub fn desktop_status() -> crate::desktop_app::DesktopAppStatus {
+    #[cfg(any(target_os = "macos", windows))]
+    let detected = crate::desktop_app::detect("DeepSeek Harness", "DeepSeek Harness");
+    #[cfg(not(any(target_os = "macos", windows)))]
+    let detected = desktop_appimage(
+        &std::env::var_os("XDG_DATA_HOME")
+            .map(PathBuf::from)
+            .filter(|dir| dir.is_absolute())
+            .unwrap_or_else(|| get_home_dir().join(".local/share")),
+    );
+    crate::desktop_app::DesktopAppStatus::from_detected(detected)
+}
+
+/// Linux 桌面版只有 AppImage，放在哪由用户定；它每次启动都把 `deepseek-harness/launch`
+/// 链接指向自己。AppImage 没有版本文件可读，版本留空。
+#[cfg(all(unix, any(not(target_os = "macos"), test)))]
+fn desktop_appimage(data_home: &Path) -> Option<crate::desktop_app::DetectedApp> {
+    let image = fs::canonicalize(data_home.join("deepseek-harness/launch")).ok()?;
+    image.is_file().then_some((image, None))
+}
+
 fn initialize_profiles_and_commit<T>(
     providers: &IndexMap<String, Value>,
     servers: &IndexMap<String, Value>,
@@ -1111,17 +1249,8 @@ fn initialize_profiles_and_commit<T>(
         return commit();
     }
     let profiles = target_paths();
-    let receipt = data_dir().join(".cc-switch-profile-sync.json");
-    let parse_receipt = |text: &str| -> Result<Vec<String>, AppError> {
-        if text.trim().is_empty() {
-            Ok(vec![])
-        } else {
-            serde_json::from_str(text).map_err(|_| {
-                AppError::Config("Invalid DeepSeek Harness profile sync receipt".into())
-            })
-        }
-    };
-    let initialized = parse_receipt(&read_text(&receipt)?)?;
+    let receipt = profile_receipt_path();
+    let initialized = parse_profile_receipt(&read_text(&receipt)?)?;
     if profiles
         .iter()
         .all(|path| initialized.contains(&profile_name(path)))
@@ -1139,7 +1268,7 @@ fn initialize_profiles_and_commit<T>(
             if !providers.is_empty() {
                 ensure_home_patch_safe(&texts[profiles.len() + 2])?;
             }
-            let mut initialized = parse_receipt(&texts[profiles.len() + 1])?;
+            let mut initialized = parse_profile_receipt(&texts[profiles.len() + 1])?;
             let mut next = texts.to_vec();
             for (index, path) in profiles.iter().enumerate() {
                 let name = profile_name(path);
@@ -2246,12 +2375,12 @@ mod tests {
             live_config_managed: Some(true),
             ..Default::default()
         });
-        db.save_provider("dsh", &provider).unwrap();
+        db.save_provider(&crate::app_config::AppType::Dsh, &provider).unwrap();
         assert!(db
             .detach_dsh_platform_providers(&[id.into(), "missing".into()])
             .is_err());
         assert_eq!(
-            db.get_provider_by_id(id, "dsh")
+            db.get_provider_by_id(id, &crate::app_config::AppType::Dsh)
                 .unwrap()
                 .unwrap()
                 .meta
@@ -2261,7 +2390,7 @@ mod tests {
         );
         db.detach_dsh_platform_providers(&[id.into()]).unwrap();
         assert_eq!(
-            db.get_provider_by_id(id, "dsh")
+            db.get_provider_by_id(id, &crate::app_config::AppType::Dsh)
                 .unwrap()
                 .unwrap()
                 .meta
@@ -3035,7 +3164,7 @@ mod tests {
                 live_config_managed: Some(managed),
                 ..Default::default()
             });
-            state.db.save_provider("dsh", &provider).unwrap();
+            state.db.save_provider(&crate::app_config::AppType::Dsh, &provider).unwrap();
         }
         for (id, enabled) in [("fetch", true), ("disabled", false)] {
             state

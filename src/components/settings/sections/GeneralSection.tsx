@@ -1,6 +1,7 @@
 import { useTranslation } from "react-i18next";
 import { ChevronRight, Monitor, Moon, Sun } from "lucide-react";
 import type { SettingsFormState } from "@/hooks/useSettings";
+import { LANGUAGES, type Language } from "@/i18n/languages";
 import { useTheme } from "@/components/theme-provider";
 import { SegmentedControl } from "@/components/ui/segmented-control";
 import {
@@ -11,7 +12,15 @@ import {
   SelectValue,
 } from "@/components/ui/select";
 import { Button } from "@/components/ui/button";
-import { isLinux } from "@/lib/platform";
+import { isLinux, isMac } from "@/lib/platform";
+import {
+  setDensity,
+  setZoom,
+  useInterfacePrefs,
+  ZOOM_LEVELS,
+  type Density,
+  type ZoomLevel,
+} from "@/lib/interfacePrefs";
 import { TerminalSelect } from "@/components/settings/TerminalSettings";
 import { CodexDesktopSettings } from "@/components/settings/CodexDesktopSettings";
 import { ClaudeDesktopSettings } from "@/components/settings/ClaudeDesktopSettings";
@@ -25,16 +34,6 @@ import {
   SettingsRow,
   SettingsSwitchRow,
 } from "@/components/settings/SettingsLayout";
-
-type Language = SettingsFormState["language"];
-
-const LANGUAGES: { value: Language; labelKey: string }[] = [
-  { value: "zh", labelKey: "settings.languageOptionChinese" },
-  { value: "zh-TW", labelKey: "settings.languageOptionTraditionalChinese" },
-  { value: "en", labelKey: "settings.languageOptionEnglish" },
-  { value: "ja", labelKey: "settings.languageOptionJapanese" },
-  { value: "tr", labelKey: "settings.languageOptionTurkish" },
-];
 
 interface GeneralSectionProps {
   dedicatedClient?: boolean;
@@ -52,6 +51,7 @@ export function GeneralSection({
   const { t } = useTranslation();
   const { theme, setTheme } = useTheme();
   const advancedInterface = useAdvancedInterface();
+  const { density, zoom } = useInterfacePrefs();
 
   return (
     <>
@@ -67,14 +67,14 @@ export function GeneralSection({
                 }
               >
                 <SelectTrigger
-                  className="h-8 w-[160px]"
+                  className="w-[160px]"
                   aria-label={t("settings.language")}
                 >
                   <SelectValue />
                 </SelectTrigger>
                 <SelectContent>
                   {LANGUAGES.map((language) => (
-                    <SelectItem key={language.value} value={language.value}>
+                    <SelectItem key={language.id} value={language.id}>
                       {t(language.labelKey)}
                     </SelectItem>
                   ))}
@@ -110,35 +110,119 @@ export function GeneralSection({
               />
             }
           />
-          {!dedicatedClient && (
-            <SettingsRow
-              label={t("settings.general.quotaDisplay")}
-              help={{
-                title: t("settings.general.quotaDisplay"),
-                body: t("settings.general.quotaDisplayHelp"),
-              }}
-              control={
-                <SegmentedControl
-                  size="sm"
-                  aria-label={t("settings.general.quotaDisplay")}
-                  value={settings.quotaDisplay ?? "left"}
-                  onValueChange={(value) =>
-                    void onAutoSave({ quotaDisplay: value })
-                  }
-                  items={[
-                    {
-                      value: "left",
-                      label: t("settings.general.quotaDisplayLeft"),
-                    },
-                    {
-                      value: "used",
-                      label: t("settings.general.quotaDisplayUsed"),
-                    },
-                  ]}
-                />
-              }
-            />
-          )}
+          <SettingsRow
+            label={t("settings.general.quotaDisplay")}
+            help={{
+              title: t("settings.general.quotaDisplay"),
+              body: t("settings.general.quotaDisplayHelp"),
+            }}
+            control={
+              <SegmentedControl
+                size="sm"
+                aria-label={t("settings.general.quotaDisplay")}
+                value={settings.quotaDisplay ?? "left"}
+                onValueChange={(value) =>
+                  void onAutoSave({ quotaDisplay: value })
+                }
+                items={[
+                  {
+                    value: "left",
+                    label: t("settings.general.quotaDisplayLeft"),
+                  },
+                  {
+                    value: "used",
+                    label: t("settings.general.quotaDisplayUsed"),
+                  },
+                ]}
+              />
+            }
+          />
+          <SettingsRow
+            label={t("settings.general.quotaPaceDisplay")}
+            help={{
+              title: t("settings.general.quotaPaceDisplay"),
+              body: t("settings.general.quotaPaceDisplayHelp"),
+            }}
+            control={
+              <Select
+                value={settings.quotaPaceDisplay ?? "all"}
+                onValueChange={(value) =>
+                  void onAutoSave({
+                    quotaPaceDisplay: value as NonNullable<
+                      SettingsFormState["quotaPaceDisplay"]
+                    >,
+                  })
+                }
+              >
+                <SelectTrigger
+                  className="w-[160px]"
+                  aria-label={t("settings.general.quotaPaceDisplay")}
+                >
+                  <SelectValue />
+                </SelectTrigger>
+                <SelectContent>
+                  <SelectItem value="all">
+                    {t("settings.general.quotaPaceDisplayAll")}
+                  </SelectItem>
+                  <SelectItem value="tray">
+                    {t("settings.general.quotaPaceDisplayTray")}
+                  </SelectItem>
+                  <SelectItem value="main">
+                    {t("settings.general.quotaPaceDisplayMain")}
+                  </SelectItem>
+                  <SelectItem value="off">
+                    {t("settings.general.quotaPaceDisplayOff")}
+                  </SelectItem>
+                </SelectContent>
+              </Select>
+            }
+          />
+          <SettingsRow
+            label={t("settings.general.density")}
+            help={{
+              title: t("settings.general.density"),
+              body: t("settings.general.densityHelp"),
+            }}
+            control={
+              <SegmentedControl<Density>
+                size="sm"
+                aria-label={t("settings.general.density")}
+                value={density}
+                onValueChange={setDensity}
+                items={[
+                  {
+                    value: "compact",
+                    label: t("settings.general.densityCompact"),
+                  },
+                  {
+                    value: "comfortable",
+                    label: t("settings.general.densityComfortable"),
+                  },
+                ]}
+              />
+            }
+          />
+          <SettingsRow
+            label={t("settings.general.zoom")}
+            help={{
+              title: t("settings.general.zoom"),
+              body: t("settings.general.zoomHelp", {
+                shortcut: isMac() ? "⌘" : "Ctrl",
+              }),
+            }}
+            control={
+              <SegmentedControl<`${ZoomLevel}`>
+                size="sm"
+                aria-label={t("settings.general.zoom")}
+                value={`${zoom}`}
+                onValueChange={(value) => setZoom(Number(value) as ZoomLevel)}
+                items={ZOOM_LEVELS.map((level) => ({
+                  value: `${level}` as const,
+                  label: `${Math.round(level * 100)}%`,
+                }))}
+              />
+            }
+          />
         </SettingsCard>
       </SettingsBlock>
 
