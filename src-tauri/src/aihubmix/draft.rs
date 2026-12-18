@@ -101,19 +101,41 @@ pub(super) fn protocol(platform: &str) -> &str {
 }
 
 /// Build all native model declarations automatically. The desktop never pins a user-selected model.
-const OPENAI_ORDER: [(&str, &str); 10] = [
-    ("gpt-6.2-sol", "GPT-6.2 Sol"),
+const OPENAI_ORDER: [(&str, &str); 9] = [
+    ("gpt-6.3-astra", "GPT-6.3 Astra"),
     ("gpt-6.2-astra", "GPT-6.2 Astra"),
+    ("gpt-6.2-sol", "GPT-6.2 Sol"),
     ("gpt-6.1-terra", "GPT-6.1 Terra"),
     ("gpt-6.1-sol", "GPT-6.1 Sol"),
     ("gpt-6-astra", "GPT-6 Astra"),
     ("gpt-6-sol", "GPT-6 Sol"),
     ("gpt-6-luna", "GPT-6 Luna"),
-    ("gpt-5.6-sol", "GPT-5.6 Sol"),
-    ("gpt-5.6-terra", "GPT-5.6 Terra"),
     ("gpt-5.6-luna", "GPT-5.6 Luna"),
 ];
-const HIDDEN: [&str; 2] = ["gpt-reserve", "codex-auto-review"];
+const HIDDEN: [&str; 4] = [
+    "gpt-5.6-sol",
+    "gpt-5.6-terra",
+    "gpt-reserve",
+    "codex-auto-review",
+];
+
+fn normalize_openai_rows(rows: &mut [Value], key: &str, label: &str) {
+    rows.sort_by_key(|row| {
+        let id = row[key].as_str().unwrap_or_default();
+        OPENAI_ORDER
+            .iter()
+            .position(|(slug, _)| *slug == id)
+            .unwrap_or(OPENAI_ORDER.len() + usize::from(HIDDEN.contains(&id)))
+    });
+    for row in rows {
+        if let Some((_, name)) = row[key]
+            .as_str()
+            .and_then(|id| OPENAI_ORDER.iter().find(|(slug, _)| *slug == id))
+        {
+            row[label] = json!(name);
+        }
+    }
+}
 
 pub(super) fn is_image_model(id: &str) -> bool {
     let id = id.rsplit('/').next().unwrap_or(id);
@@ -157,21 +179,27 @@ pub(super) fn apply_model_display(settings: &mut Value, rules: &Value, previous:
     let rules = rules
         .as_array()
         .or_else(|| previous?["aihubModelDisplay"].as_array());
-    let Some(rules) = rules.filter(|r| !r.is_empty() && r.len() <= 200) else {
-        return;
-    };
     let Some(rows) = settings["modelCatalog"]["models"].as_array_mut() else {
         return;
     };
-    let rules = Value::Array(
-        rules
-            .iter()
-            .filter(|r| rows.iter().any(|row| row["model"] == r["id"]))
-            .cloned()
-            .collect(),
-    );
-    display_rows(rows, &rules, "model", "displayName");
-    settings["aihubModelDisplay"] = rules;
+    let rules = rules
+        .filter(|r| !r.is_empty() && r.len() <= 200)
+        .map(|rules| {
+            Value::Array(
+                rules
+                    .iter()
+                    .filter(|r| rows.iter().any(|row| row["model"] == r["id"]))
+                    .cloned()
+                    .collect(),
+            )
+        });
+    if let Some(rules) = &rules {
+        display_rows(rows, rules, "model", "displayName");
+    }
+    normalize_openai_rows(rows, "model", "displayName");
+    if let Some(rules) = rules {
+        settings["aihubModelDisplay"] = rules;
+    }
 }
 
 /// Keep previously generated Codex menus consistent when an existing card is reused.
@@ -180,24 +208,16 @@ pub(crate) fn normalize_openai_chat_menu(catalog: &mut Value, settings: &Value) 
         return;
     };
     rows.retain(|r| !r["slug"].as_str().is_some_and(is_image_model));
-    rows.sort_by_key(|r| {
-        let id = r["slug"].as_str().unwrap_or_default();
-        OPENAI_ORDER
-            .iter()
-            .position(|(slug, _)| *slug == id)
-            .unwrap_or(OPENAI_ORDER.len() + usize::from(HIDDEN.contains(&id)))
-    });
+    display_rows(rows, &settings["aihubModelDisplay"], "slug", "display_name");
+    normalize_openai_rows(rows, "slug", "display_name");
     for row in rows.iter_mut() {
         let Some(id) = row["slug"].as_str() else {
             continue;
         };
-        if let Some((_, name)) = OPENAI_ORDER.iter().find(|(slug, _)| *slug == id) {
-            row["display_name"] = json!(name);
-        } else if HIDDEN.contains(&id) {
+        if HIDDEN.contains(&id) {
             row["visibility"] = json!("hide");
         }
     }
-    display_rows(rows, &settings["aihubModelDisplay"], "slug", "display_name");
     for (index, row) in rows.iter_mut().enumerate() {
         row["priority"] = json!(1000 + index);
     }
@@ -302,7 +322,7 @@ pub fn catalog(
             p.settings_config["config"] =
                 json!(toml::to_string(&config).map_err(|_| "无法生成 Codex 配置")?);
             // CC generates the agent's /model menu from this catalog, including protocol conversion routes.
-            let mut menu_models: Vec<_> = models
+            let menu_models: Vec<_> = models
                 .iter()
                 .filter(|m| !is_image_model(&m.id))
                 .filter(|m| platform != "grok" || !m.id.starts_with("grok-imagine-"))
@@ -313,22 +333,8 @@ pub fn catalog(
             {
                 return Err("此分组没有可用于对话的模型".into());
             }
-            if openai_group {
-                menu_models.sort_by_key(|m| {
-                    OPENAI_ORDER
-                        .iter()
-                        .position(|(id, _)| *id == m.id)
-                        .unwrap_or(
-                            OPENAI_ORDER.len() + usize::from(HIDDEN.contains(&m.id.as_str())),
-                        )
-                });
-            }
             p.settings_config["modelCatalog"] = json!({"models": menu_models.iter().map(|m| {
-                let display_name = if openai_group {
-                    OPENAI_ORDER.iter().find_map(|(id, name)| (*id == m.id).then_some(*name))
-                        .unwrap_or(m.name.as_str())
-                } else { m.name.as_str() };
-                let mut row = json!({"model":m.id,"displayName":display_name});
+                let mut row = json!({"model":m.id,"displayName":m.name});
                 if let Some(window) = m.context_window {row["contextWindow"] = json!(window);}
                 if !m.reasoning_levels.is_empty() {row["reasoningLevels"] = json!(m.reasoning_levels);}
                 if openai_group && m.id == "gpt-6.1-terra" {
@@ -340,6 +346,13 @@ pub fn catalog(
                 row
             }).collect::<Vec<_>>()});
             if openai_group {
+                normalize_openai_rows(
+                    p.settings_config["modelCatalog"]["models"]
+                        .as_array_mut()
+                        .unwrap(),
+                    "model",
+                    "displayName",
+                );
                 p.settings_config["modelCatalog"]["hiddenModels"] = json!(HIDDEN);
             }
         }
@@ -435,7 +448,7 @@ mod tests {
             .collect()
     }
     #[test]
-    fn remote_display_survives_reprojection_without_changing_ids() {
+    fn openai_display_preserves_requested_names_and_custom_model_labels() {
         let mut settings = json!({"modelCatalog":{"models":[
             {"model":"gpt-6.2-sol","displayName":"Sol","contextWindow":128000},
             {"model":"new","displayName":"New"},
@@ -445,14 +458,18 @@ mod tests {
         let rules = json!([
             {"id":"gpt-reserve","name":"Forbidden"},
             {"id":"absent","name":"Not allowed"},
-            {"id":"gpt-6.2-astra","name":"Astra"},
-            {"id":"gpt-6.2-sol","name":"Sol+"}
+            {"id":"gpt-6.2-sol","name":"Sol+"},
+            {"id":"new","name":"Custom"},
+            {"id":"gpt-6.2-astra","name":"Astra"}
         ]);
         apply_model_display(&mut settings, &rules, None);
         let rows = &settings["modelCatalog"]["models"];
         assert_eq!(rows[0]["model"], "gpt-6.2-astra");
+        assert_eq!(rows[0]["displayName"], "GPT-6.2 Astra");
+        assert_eq!(rows[1]["displayName"], "GPT-6.2 Sol");
         assert_eq!(rows[1]["contextWindow"], 128000);
         assert_eq!(rows[2]["model"], "new");
+        assert_eq!(rows[2]["displayName"], "Custom");
         let mut menu = json!({"models":[
             {"slug":"new"},{"slug":"gpt-reserve"},{"slug":"gpt-6.2-sol"},
             {"slug":"gpt-image-2"},{"slug":"gpt-6.2-astra"}
@@ -464,10 +481,11 @@ mod tests {
         let rows = &menu["models"];
         assert_eq!(rows.as_array().unwrap().len(), 4);
         assert_eq!(rows[0]["slug"], "gpt-6.2-astra");
-        assert_eq!(rows[0]["display_name"], "Astra");
+        assert_eq!(rows[0]["display_name"], "GPT-6.2 Astra");
         assert_eq!(rows[0]["priority"], 1000);
-        assert_eq!(rows[1]["display_name"], "Sol+");
+        assert_eq!(rows[1]["display_name"], "GPT-6.2 Sol");
         assert_eq!(rows[2]["slug"], "new");
+        assert_eq!(rows[2]["display_name"], "Custom");
         assert_eq!(rows[3]["visibility"], "hide");
     }
 
@@ -507,6 +525,7 @@ mod tests {
             "future-model",
             "gpt-6.2-astra",
             "gpt-6.2-sol",
+            "gpt-6.3-astra",
             "gpt-reserve",
             "codex-auto-review",
         ];
@@ -541,23 +560,42 @@ mod tests {
         assert_eq!(
             actual,
             [
-                "gpt-6.2-sol",
+                "gpt-6.3-astra",
                 "gpt-6.2-astra",
+                "gpt-6.2-sol",
                 "gpt-6.1-terra",
                 "gpt-6.1-sol",
                 "gpt-6-astra",
                 "gpt-6-sol",
                 "gpt-6-luna",
-                "gpt-5.6-sol",
-                "gpt-5.6-terra",
                 "gpt-5.6-luna",
                 "future-model",
+                "gpt-5.6-terra",
+                "gpt-5.6-sol",
                 "gpt-reserve",
                 "codex-auto-review",
             ]
         );
-        assert_eq!(rows[2]["defaultReasoningLevel"], "medium");
-        assert_eq!(rows[2]["displayName"], "GPT-6.1 Terra");
+        let names: Vec<_> = rows[..9]
+            .iter()
+            .map(|row| row["displayName"].as_str().unwrap())
+            .collect();
+        assert_eq!(
+            names,
+            [
+                "GPT-6.3 Astra",
+                "GPT-6.2 Astra",
+                "GPT-6.2 Sol",
+                "GPT-6.1 Terra",
+                "GPT-6.1 Sol",
+                "GPT-6 Astra",
+                "GPT-6 Sol",
+                "GPT-6 Luna",
+                "GPT-5.6 Luna",
+            ]
+        );
+        assert_eq!(rows[3]["defaultReasoningLevel"], "medium");
+        assert_eq!(rows[3]["displayName"], "GPT-6.1 Terra");
         let native = crate::codex_config::plan_codex_model_catalog(
             &p.settings_config,
             p.settings_config["config"].as_str().unwrap(),
@@ -571,9 +609,9 @@ mod tests {
             assert_eq!(row["slug"], rows[index]["model"]);
             assert_eq!(row["display_name"], rows[index]["displayName"]);
             assert_eq!(row["priority"], json!(1000 + index));
-            assert_eq!(row["visibility"], if index >= 11 { "hide" } else { "list" });
+            assert_eq!(row["visibility"], if index >= 10 { "hide" } else { "list" });
         }
-        assert_eq!(native_rows[2]["default_reasoning_level"], "medium");
+        assert_eq!(native_rows[3]["default_reasoning_level"], "medium");
         assert!(crate::aihubmix::native_imagegen::supported(&p));
         let other = catalog("codex", "deepseek", "fixture-key", &models, "aihubmix-test").unwrap();
         assert_eq!(
@@ -591,6 +629,12 @@ mod tests {
         let config: toml::Value =
             toml::from_str(missing.settings_config["config"].as_str().unwrap()).unwrap();
         assert!(config.get("model").is_none());
+        assert_eq!(
+            missing.settings_config["modelCatalog"]["models"],
+            json!([
+                {"model":"gpt-5.6-luna","displayName":"GPT-5.6 Luna"}
+            ])
+        );
         assert!(catalog(
             "codex",
             "openai",
@@ -599,6 +643,83 @@ mod tests {
             "aihubmix-test"
         )
         .is_err());
+    }
+
+    #[test]
+    fn saved_openai_menu_uses_requested_order_and_preserves_capabilities() {
+        let models = [
+            ("gpt-6.3-astra", "GPT-6.3 Astra"),
+            ("gpt-6.2-astra", "GPT-6.2 Astra"),
+            ("gpt-6.2-sol", "GPT-6.2 Sol"),
+            ("gpt-6.1-terra", "GPT-6.1 Terra"),
+            ("gpt-6.1-sol", "GPT-6.1 Sol"),
+            ("gpt-6-astra", "GPT-6 Astra"),
+            ("gpt-6-sol", "GPT-6 Sol"),
+            ("gpt-6-luna", "GPT-6 Luna"),
+            ("gpt-5.6-luna", "GPT-5.6 Luna"),
+        ];
+        let mut rows: Vec<_> = models
+            .iter()
+            .rev()
+            .map(|(id, _)| {
+                json!({
+                    "slug": id,
+                    "display_name": "Old name",
+                    "visibility": "list",
+                    "priority": 1,
+                    "context_window": 128000,
+                    "input_modalities": ["image", "text"],
+                    "tools": ["image_generation"]
+                })
+            })
+            .collect();
+        rows.extend([
+            json!({"slug":"gpt-5.6-sol","visibility":"list"}),
+            json!({"slug":"gpt-5.6-terra","visibility":"list"}),
+            json!({"slug":"gpt-reserve","visibility":"list"}),
+            json!({"slug":"codex-auto-review","visibility":"list"}),
+            json!({"slug":"gpt-image-2"}),
+        ]);
+        let previous = json!({"aihubModelDisplay": models.iter().rev().map(|(id, _)| {
+            json!({"id":id,"name":"Old alias"})
+        }).collect::<Vec<_>>()});
+        let mut settings = json!({"modelCatalog":{"models": rows.iter().map(|row| {
+            json!({"model":row["slug"],"displayName":row["display_name"]})
+        }).collect::<Vec<_>>()}});
+        apply_model_display(&mut settings, &Value::Null, Some(&previous));
+        for (index, (id, name)) in models.iter().enumerate() {
+            assert_eq!(settings["modelCatalog"]["models"][index]["model"], *id);
+            assert_eq!(
+                settings["modelCatalog"]["models"][index]["displayName"],
+                *name
+            );
+        }
+        let mut menu = json!({"models":rows});
+        normalize_openai_chat_menu(&mut menu, &settings);
+        let normalized = menu.clone();
+        normalize_openai_chat_menu(&mut menu, &settings);
+        assert_eq!(menu, normalized);
+        let rows = menu["models"].as_array().unwrap();
+        assert_eq!(rows.len(), 13);
+        for (index, (id, name)) in models.iter().enumerate() {
+            assert_eq!(rows[index]["slug"], *id);
+            assert_eq!(rows[index]["display_name"], *name);
+            assert_eq!(rows[index]["visibility"], "list");
+            assert_eq!(rows[index]["priority"], 1000 + index);
+            assert_eq!(rows[index]["context_window"], 128000);
+            assert_eq!(rows[index]["input_modalities"], json!(["image", "text"]));
+            assert_eq!(rows[index]["tools"], json!(["image_generation"]));
+        }
+        assert!(rows[9..].iter().all(|row| row["visibility"] == "hide"));
+        let hidden: Vec<_> = HIDDEN
+            .iter()
+            .map(|id| super::super::types::Model {
+                id: (*id).into(),
+                name: (*id).into(),
+                ..Default::default()
+            })
+            .collect();
+        assert!(catalog("codex", "openai", "fixture-key", &hidden, "fixture").is_err());
     }
     #[test]
     fn codex_antigravity_keeps_the_relay_responses_route_and_gemini_model() {

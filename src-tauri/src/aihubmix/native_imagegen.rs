@@ -1062,20 +1062,42 @@ mod tests {
     #[test]
     fn updates_owned_chat_menu_preserving_tools_and_foreign_catalogs() {
         use serde_json::{json, Value};
-        let settings = json!({"modelCatalog":{"models":[{"model":"gpt-6.1-sol"},{"model":"gpt-image-2.5-sunburst"},{"model":"gpt-6.2-astra"}]}});
+        let settings = json!({
+            "modelCatalog":{"models":[
+                {"model":"gpt-6.1-sol"},
+                {"model":"gpt-image-2.5-sunburst"},
+                {"model":"gpt-6.2-astra"},
+                {"model":"gpt-6.3-astra"},
+                {"model":"gpt-5.6-sol"}
+            ]},
+            "aihubModelDisplay":[
+                {"id":"gpt-6.1-sol","name":"Old first model"},
+                {"id":"gpt-6.2-astra","name":"Old Astra"}
+            ]
+        });
         let patch = ChatMenuPatch(&settings);
-        let old = json!({"models":[{"slug":"gpt-6.1-sol","input_modalities":["image","text"]},{"slug":"gpt-image-2.5-sunburst"},{"slug":"gpt-6.2-astra","tools":["image_generation"]}]});
+        let old = json!({"models":[
+            {"slug":"gpt-6.1-sol","input_modalities":["image","text"]},
+            {"slug":"gpt-image-2.5-sunburst"},
+            {"slug":"gpt-6.2-astra","tools":["image_generation"]},
+            {"slug":"gpt-6.3-astra","display_name":"Old name","context_window":256000},
+            {"slug":"gpt-5.6-sol","visibility":"list"}
+        ]});
         let input = serde_json::to_vec(&old).unwrap();
         let path = Path::new("cc-switch-model-catalog.json");
         let output = patch.apply(path, Some(&input)).unwrap();
         let menu: Value = serde_json::from_slice(&output).unwrap();
-        assert_eq!(menu["models"].as_array().unwrap().len(), 2);
-        assert_eq!(menu["models"][0]["display_name"], "GPT-6.2 Astra");
-        assert_eq!(menu["models"][0]["tools"], json!(["image_generation"]));
+        assert_eq!(menu["models"].as_array().unwrap().len(), 4);
+        assert_eq!(menu["models"][0]["display_name"], "GPT-6.3 Astra");
+        assert_eq!(menu["models"][0]["context_window"], 256000);
+        assert_eq!(menu["models"][1]["display_name"], "GPT-6.2 Astra");
+        assert_eq!(menu["models"][1]["tools"], json!(["image_generation"]));
         assert_eq!(
-            menu["models"][1]["input_modalities"],
+            menu["models"][2]["input_modalities"],
             json!(["image", "text"])
         );
+        assert_eq!(menu["models"][3]["slug"], "gpt-5.6-sol");
+        assert_eq!(menu["models"][3]["visibility"], "hide");
         assert_eq!(patch.apply(path, Some(&output)).unwrap(), output);
         let foreign =
             br#"{"models":[{"slug":"another-provider"},{"slug":"gpt-image-2.5-sunburst"}]}"#;
