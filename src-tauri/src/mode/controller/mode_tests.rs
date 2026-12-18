@@ -7181,6 +7181,38 @@ fn native_image_card(group: i64) -> Provider {
     own
 }
 
+#[tokio::test]
+#[serial]
+async fn aihub_openai_menu_survives_bundled_catalog_refresh() {
+    let _home = Home::new();
+    seed_codex("", None);
+    let mut own = native_image_card(5);
+    own.settings_config["modelCatalog"] = json!({"models":[
+        {"model":"gpt-6.2-sol"}, {"model":"gpt-image-2"},
+        {"model":"gpt-6.3-astra","displayName":"gpt-6.3-astra"},
+        {"model":"gpt-5.6-terra"}
+    ],"hiddenModels":["gpt-6.3-astra"]});
+    let state = state_with(
+        AppType::Codex,
+        &[own.clone(), codex_gpt_relay("other")],
+        "other",
+    )
+    .await;
+    let _fake = install_codex(Some(NEW_CODEX));
+    ProviderService::switch(&state, AppType::Codex, &own.id).unwrap();
+    let config = codex_text();
+    recheck_codex(&state).await;
+    let menu = codex_catalog();
+    let rows = menu["models"].as_array().unwrap();
+    assert_eq!(rows.len(), 3);
+    assert_eq!(rows[0]["display_name"], "GPT-6.3 Astra");
+    assert_eq!(rows[0]["visibility"], "list");
+    assert_eq!(rows[0]["supported_in_api"], true);
+    assert_eq!(rows[1]["display_name"], "GPT-6.2 Sol");
+    assert_eq!(rows[2]["visibility"], "hide");
+    assert_eq!(codex_text(), config);
+}
+
 #[tokio::test(flavor = "multi_thread")]
 #[serial]
 async fn home_image_choice_follows_the_group_and_restores_direct_mode() {

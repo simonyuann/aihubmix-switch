@@ -101,7 +101,7 @@ pub(super) fn protocol(platform: &str) -> &str {
 }
 
 /// Build all native model declarations automatically. The desktop never pins a user-selected model.
-const OPENAI_ORDER: [(&str, &str); 9] = [
+pub(super) const OPENAI_ORDER: [(&str, &str); 9] = [
     ("gpt-6.3-astra", "GPT-6.3 Astra"),
     ("gpt-6.2-astra", "GPT-6.2 Astra"),
     ("gpt-6.2-sol", "GPT-6.2 Sol"),
@@ -202,6 +202,55 @@ pub(super) fn apply_model_display(settings: &mut Value, rules: &Value, previous:
     }
 }
 
+pub(super) fn missing_openai_models(settings: &Value) -> Vec<&'static str> {
+    let Some(saved) = settings["modelCatalog"]["models"].as_array() else {
+        return Vec::new();
+    };
+    OPENAI_ORDER
+        .iter()
+        .map(|(id, _)| *id)
+        .filter(|id| !saved.iter().any(|row| row["model"] == *id))
+        .collect()
+}
+
+pub(super) fn add_openai_models(settings: &mut Value, listing: &Value) -> bool {
+    let missing = missing_openai_models(settings);
+    let additions: Vec<_> = super::service::parse_models(listing)
+        .iter()
+        .filter(|model| missing.contains(&model.id.as_str()))
+        .map(|model| codex_model_row(model, true))
+        .collect();
+    if additions.is_empty() {
+        return false;
+    }
+    let Some(rows) = settings["modelCatalog"]["models"].as_array_mut() else {
+        return false;
+    };
+    rows.extend(additions);
+    normalize_openai_rows(rows, "model", "displayName");
+    true
+}
+
+fn codex_model_row(model: &super::types::Model, openai_group: bool) -> Value {
+    let mut row = json!({"model":model.id,"displayName":model.name});
+    if let Some(window) = model.context_window {
+        row["contextWindow"] = json!(window);
+    }
+    if !model.reasoning_levels.is_empty() {
+        row["reasoningLevels"] = json!(model.reasoning_levels);
+    }
+    if openai_group && model.id == "gpt-6.1-terra" {
+        row["reasoningLevels"] = json!(["low", "medium", "high", "xhigh", "max", "ultra"]);
+        row["defaultReasoningLevel"] = json!("medium");
+    } else if let Some(level) = &model.default_reasoning_level {
+        row["defaultReasoningLevel"] = json!(level);
+    }
+    if !model.input.is_empty() {
+        row["inputModalities"] = json!(model.input);
+    }
+    row
+}
+
 /// Keep previously generated Codex menus consistent when an existing card is reused.
 pub(crate) fn normalize_openai_chat_menu(catalog: &mut Value, settings: &Value) {
     let Some(rows) = catalog["models"].as_array_mut() else {
@@ -210,15 +259,16 @@ pub(crate) fn normalize_openai_chat_menu(catalog: &mut Value, settings: &Value) 
     rows.retain(|r| !r["slug"].as_str().is_some_and(is_image_model));
     display_rows(rows, &settings["aihubModelDisplay"], "slug", "display_name");
     normalize_openai_rows(rows, "slug", "display_name");
-    for row in rows.iter_mut() {
+    for (index, row) in rows.iter_mut().enumerate() {
         let Some(id) = row["slug"].as_str() else {
             continue;
         };
-        if HIDDEN.contains(&id) {
+        if OPENAI_ORDER.iter().any(|(slug, _)| *slug == id) {
+            row["visibility"] = json!("list");
+            row["supported_in_api"] = json!(true);
+        } else if HIDDEN.contains(&id) {
             row["visibility"] = json!("hide");
         }
-    }
-    for (index, row) in rows.iter_mut().enumerate() {
         row["priority"] = json!(1000 + index);
     }
 }
@@ -333,18 +383,8 @@ pub fn catalog(
             {
                 return Err("此分组没有可用于对话的模型".into());
             }
-            p.settings_config["modelCatalog"] = json!({"models": menu_models.iter().map(|m| {
-                let mut row = json!({"model":m.id,"displayName":m.name});
-                if let Some(window) = m.context_window {row["contextWindow"] = json!(window);}
-                if !m.reasoning_levels.is_empty() {row["reasoningLevels"] = json!(m.reasoning_levels);}
-                if openai_group && m.id == "gpt-6.1-terra" {
-                    row["reasoningLevels"] = json!(["low", "medium", "high", "xhigh", "max", "ultra"]);
-                    row["defaultReasoningLevel"] = json!("medium");
-                }
-                else if let Some(level) = &m.default_reasoning_level {row["defaultReasoningLevel"] = json!(level);}
-                if !m.input.is_empty() {row["inputModalities"] = json!(m.input);}
-                row
-            }).collect::<Vec<_>>()});
+            p.settings_config["modelCatalog"] = json!({"models": menu_models.iter()
+                .map(|model| codex_model_row(model, openai_group)).collect::<Vec<_>>()});
             if openai_group {
                 normalize_openai_rows(
                     p.settings_config["modelCatalog"]["models"]
@@ -447,6 +487,32 @@ mod tests {
             })
             .collect()
     }
+    #[test]
+    fn refresh_adds_only_missing_menu_models_returned_for_this_key() {
+        let mut saved = json!({"modelCatalog":{"models":[
+            {"model":"gpt-6.1-terra","contextWindow":256000},
+            {"model":"custom","displayName":"My model"}
+        ]}});
+        let listing = json!({"data":[
+            {"id":"gpt-image-2"}, {"id":"unrelated"}, {"id":"gpt-reserve"},
+            {"id":"gpt-6.1-terra","context_window":64000},
+            {"id":"gpt-6.3-astra","context_window":272000},
+            {"id":"gpt-6.3-astra"}, {"id":"gpt-6-luna"}
+        ]});
+        assert!(add_openai_models(&mut saved, &listing));
+        let rows = saved["modelCatalog"]["models"].as_array().unwrap();
+        assert_eq!(rows.len(), 4);
+        assert_eq!(rows[0]["displayName"], "GPT-6.3 Astra");
+        assert_eq!(rows[0]["contextWindow"], 272000);
+        assert_eq!(rows[1]["contextWindow"], 256000);
+        assert_eq!(rows[2]["displayName"], "GPT-6 Luna");
+        assert_eq!(rows[3]["displayName"], "My model");
+        let refreshed = saved.clone();
+        assert!(!add_openai_models(&mut saved, &listing));
+        assert!(!add_openai_models(&mut saved, &Value::Null));
+        assert_eq!(saved, refreshed);
+    }
+
     #[test]
     fn openai_display_preserves_requested_names_and_custom_model_labels() {
         let mut settings = json!({"modelCatalog":{"models":[

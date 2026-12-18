@@ -834,18 +834,7 @@ pub(crate) fn plan(
             Some(catalog)
         }
         (None, Some(provider), Some(projection)) => {
-            let mut catalog = plan_codex_model_catalog(
-                &provider.settings_config,
-                &projection.catalog_input_text(),
-                crate::proxy::providers::resolve_codex_catalog_tool_profile(provider),
-            )?
-            .catalog;
-            if crate::aihubmix::native_imagegen::supported(provider) {
-                if let Some(menu) = catalog.as_mut() {
-                    crate::aihubmix::normalize_openai_chat_menu(menu, &provider.settings_config);
-                }
-            }
-            catalog
+            provider_catalog(provider, &projection.catalog_input_text())?
         }
         _ => None,
     };
@@ -1552,6 +1541,24 @@ pub(crate) fn write_direct(
     run(db, op, planned, &prepared, pending)
 }
 
+pub(super) fn provider_catalog(
+    provider: &Provider,
+    config_text: &str,
+) -> Result<Option<Value>, AppError> {
+    let mut catalog = plan_codex_model_catalog(
+        &provider.settings_config,
+        config_text,
+        crate::proxy::providers::resolve_codex_catalog_tool_profile(provider),
+    )?
+    .catalog;
+    if crate::aihubmix::native_imagegen::supported(provider) {
+        if let Some(menu) = catalog.as_mut() {
+            crate::aihubmix::normalize_openai_chat_menu(menu, &provider.settings_config);
+        }
+    }
+    Ok(catalog)
+}
+
 /// 直连的当前供应商：按现在的官方列表重算模型目录，和盘上的不同就只换目录文件，返回换了
 /// 没有。不走 [`write_direct`]：顶层 `model` 会被换回行里的，冲掉用户在 Codex 里选的模型。
 /// 客户端没指向 CC Switch 的目录，或者还没读到过 Codex 的列表（照写会退回通用模板）时不动。
@@ -1561,13 +1568,7 @@ pub(crate) fn refresh_catalog(db: &Database, provider: &Provider) -> Result<bool
         return Ok(false);
     }
     let projection = project(provider)?;
-    let Some(catalog) = plan_codex_model_catalog(
-        &provider.settings_config,
-        &projection.catalog_input_text(),
-        crate::proxy::providers::resolve_codex_catalog_tool_profile(provider),
-    )?
-    .catalog
-    else {
+    let Some(catalog) = provider_catalog(provider, &projection.catalog_input_text())? else {
         return Ok(false);
     };
     let patch = WholeFile::Write(sorted_json_bytes(&catalog)?);

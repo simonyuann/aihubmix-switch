@@ -254,15 +254,21 @@ pub async fn aihubmix_dispatch(
         account["logoutNotice"] = serde_json::json!(format!("{warning}已解绑 Gemini CLI 的平台 Key。若有已打开的 Gemini 会话，请关闭后再使用新账号。"));
     }
     if result.is_ok() && matches!(command.as_str(), "login" | "register" | "session") {
-        if let Some(user) = guard.as_ref().and_then(|b| {
-            b.store
-                .settings
+        if let Some(backend) = guard.as_ref() {
+            let settings = &backend.store.settings;
+            if let Some(user) = settings
                 .account
-                .logged_in
-                .then_some(b.store.settings.account.user_id)
-                .flatten()
-        }) {
-            migrate_codex_image_for_user(app_state.inner().clone(), user);
+                .user_id
+                .filter(|_| settings.account.logged_in)
+            {
+                let online = result
+                    .as_ref()
+                    .is_ok_and(|value| value["sessionOffline"] != true);
+                let client = (online
+                    && crate::product_policy::is_platform_origin(&settings.relay_base_url))
+                .then(|| backend.client.clone());
+                migrate_codex_for_user(app_state.inner().clone(), user, client);
+            }
         }
     }
     if command == "logout" {
@@ -489,12 +495,23 @@ fn cleanup_dsh_account(
     })
 }
 
-fn migrate_codex_image_for_user(state: crate::store::AppState, user: i64) {
-    tauri::async_runtime::spawn_blocking(move || {
-        if native_imagegen::migrate_current(&state, user).is_err() {
-            // The error can originate from private config; never log its content.
-            log::warn!("Codex image configuration migration was skipped");
-        }
+fn migrate_codex_for_user(
+    state: crate::store::AppState,
+    user: i64,
+    client: Option<reqwest::Client>,
+) {
+    tauri::async_runtime::spawn(async move {
+        let refresh = match client {
+            Some(client) => native_imagegen::fetch_menu_update(&state, user, &client).await,
+            None => None,
+        };
+        tauri::async_runtime::spawn_blocking(move || {
+            if crate::product_policy::signed_in_as(user)
+                && native_imagegen::migrate_with_menu(&state, user, refresh).is_err()
+            {
+                log::warn!("Codex configuration migration was skipped");
+            }
+        });
     });
 }
 

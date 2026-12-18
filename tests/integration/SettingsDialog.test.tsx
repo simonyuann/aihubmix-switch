@@ -4,6 +4,7 @@ import { render, screen, waitFor, fireEvent } from "@testing-library/react";
 import { describe, it, expect, vi, beforeEach, afterEach } from "vitest";
 import { http, HttpResponse } from "msw";
 import type { Settings } from "@/types";
+import { setAdvancedInterface } from "@/lib/interfaceMode";
 import { SettingsPage } from "@/components/settings/SettingsPage";
 import {
   resetProviderState,
@@ -26,6 +27,7 @@ vi.mock("sonner", () => ({
 vi.mock("@/components/ui/dialog", () => ({
   Dialog: ({ open, children }: any) =>
     open ? <div data-testid="dialog-root">{children}</div> : null,
+  DialogTrigger: ({ children }: React.PropsWithChildren) => <>{children}</>,
   DialogContent: ({ children }: any) => <div>{children}</div>,
   DialogHeader: ({ children }: any) => <div>{children}</div>,
   DialogFooter: ({ children }: any) => <div>{children}</div>,
@@ -106,6 +108,23 @@ afterEach(() => {
 });
 
 describe("SettingsPage integration", () => {
+  it.each([undefined, "/custom/codex"])(
+    "shows the effective Codex directory on first opening basic settings with override %s",
+    async (override) => {
+      setAdvancedInterface(false);
+      setSettings({ codexConfigDir: override });
+      renderDialog({ section: "general" });
+
+      const directory = await screen.findByPlaceholderText(
+        "settings.browsePlaceholderCodex",
+      );
+      await waitFor(() =>
+        expect(directory).toHaveValue(override ?? "/default/codex"),
+      );
+      expect(getSettings().codexConfigDir).toBe(override);
+    },
+  );
+
   it("loads default settings from MSW", async () => {
     renderDialog();
 

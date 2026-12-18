@@ -103,6 +103,7 @@ export function SettingsPage({
 }: SettingsPageProps) {
   const { t, i18n } = useTranslation();
   const advancedInterface = useAdvancedInterface();
+  const showInlineCodexConfig = section === "general" && !advancedInterface;
   const {
     settings,
     isLoading,
@@ -123,7 +124,8 @@ export function SettingsPage({
     requiresRestart,
     acknowledgeRestart,
   } = useSettings({
-    loadDirectories: section === "appConfig" || section === "data",
+    loadDirectories:
+      showInlineCodexConfig || section === "appConfig" || section === "data",
     loadMetadata: section === "about",
   });
   const { data: savedSettings } = useSettingsQuery();
@@ -533,7 +535,7 @@ export function SettingsPage({
               onAutoSave={handleAutoSave}
               onOpenApps={onOpenApps}
             />
-            {!advancedInterface && (
+            {showInlineCodexConfig && (
               <AppConfigSection
                 apps={["codex"]}
                 settings={settings}

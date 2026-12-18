@@ -912,6 +912,48 @@ fn unresolved_platform_auth(config: Option<&[u8]>, auth: Option<&[u8]>) -> bool 
         })
 }
 
+pub(super) struct MenuUpdate {
+    provider_id: String,
+    previous: serde_json::Value,
+    listing: serde_json::Value,
+}
+
+pub(super) async fn fetch_menu_update(
+    state: &AppState,
+    user: i64,
+    client: &reqwest::Client,
+) -> Option<MenuUpdate> {
+    let app = AppType::Codex;
+    let provider = crate::mode::current::provider_in_use(&state.db, &app).ok()??;
+    if !crate::product_policy::signed_in_as(user)
+        || !crate::product_policy::own_provider_for_account(&app, &provider, user)
+        || !supported(&provider)
+        || super::draft::missing_openai_models(&provider.settings_config).is_empty()
+        || (crate::mode::current::is_proxy(&app) && crate::mode::stack::stack_mode_now(&app))
+    {
+        return None;
+    }
+    let key = crate::codex_config::extract_codex_auth_api_key(&provider.settings_config["auth"])?;
+    let response = client
+        .get(format!(
+            "{}{}",
+            super::DEFAULT_BASE,
+            super::service::AIHUB_MODELS_PATH
+        ))
+        .bearer_auth(key)
+        .timeout(std::time::Duration::from_secs(6))
+        .send()
+        .await
+        .ok()?;
+    let status = response.status().as_u16();
+    let listing = super::service::unwrap_response(status, response.json().await.ok()?).ok()?;
+    Some(MenuUpdate {
+        provider_id: provider.id,
+        previous: provider.settings_config,
+        listing,
+    })
+}
+
 /// Upgrade the menu already projected by this card. External catalogs and rows
 /// belonging to another provider must survive an application update untouched.
 struct ChatMenuPatch<'a>(&'a serde_json::Value);
@@ -922,7 +964,11 @@ impl LivePatch for ChatMenuPatch<'_> {
         let Ok(mut catalog) = serde_json::from_slice::<serde_json::Value>(bytes) else {
             return Ok(bytes.to_vec());
         };
-        let Some(rows) = catalog["models"].as_array() else {
+        let before = catalog.clone();
+        let Some(rows) = catalog
+            .get_mut("models")
+            .and_then(|value| value.as_array_mut())
+        else {
             return Ok(bytes.to_vec());
         };
         let Some(saved) = self
@@ -941,7 +987,28 @@ impl LivePatch for ChatMenuPatch<'_> {
         {
             return Ok(bytes.to_vec());
         }
-        let before = catalog.clone();
+        let missing: Vec<_> = super::draft::OPENAI_ORDER
+            .iter()
+            .map(|(id, _)| *id)
+            .filter(|id| owned.contains(id) && !rows.iter().any(|row| row["slug"] == *id))
+            .collect();
+        if !missing.is_empty() {
+            let planned = crate::codex_config::plan_codex_model_catalog(
+                self.0,
+                self.0["config"].as_str().unwrap_or_default(),
+                crate::codex_config::CodexCatalogToolProfile::NativeResponses,
+            );
+            if let Some(menu) = planned.ok().and_then(|plan| plan.catalog) {
+                for entry in menu["models"].as_array().into_iter().flatten() {
+                    if entry["slug"]
+                        .as_str()
+                        .is_some_and(|id| missing.contains(&id))
+                    {
+                        rows.push(entry.clone());
+                    }
+                }
+            }
+        }
         super::normalize_openai_chat_menu(&mut catalog, self.0);
         if catalog == before {
             return Ok(bytes.to_vec());
@@ -958,9 +1025,17 @@ impl LivePatch for ChatMenuPatch<'_> {
     }
 }
 pub(crate) fn migrate_current(state: &AppState, user: i64) -> Result<(), AppError> {
+    migrate_with_menu(state, user, None)
+}
+
+pub(super) fn migrate_with_menu(
+    state: &AppState,
+    user: i64,
+    refresh: Option<MenuUpdate>,
+) -> Result<(), AppError> {
     let app = AppType::Codex;
     let _switch_guard = crate::mode::controller::lock_settled_blocking(state, &app)?;
-    let Some(provider) = crate::mode::current::provider_in_use(&state.db, &app)? else {
+    let Some(mut provider) = crate::mode::current::provider_in_use(&state.db, &app)? else {
         return Ok(());
     };
     // Older versions removed the credentials but left the previous direct
@@ -1030,7 +1105,8 @@ pub(crate) fn migrate_current(state: &AppState, user: i64) -> Result<(), AppErro
         return Ok(());
     }
     let write = crate::mode::operation::AppWrite::begin(&state.db, app.as_str())?;
-    let menu_patch = ChatMenuPatch(&provider.settings_config);
+    let menu_patch;
+    let mut updated = false;
     let mut changes = vec![crate::mode::operation::FileChange {
         file: crate::live::engine::LiveFile::private(crate::codex_config::get_codex_config_path()),
         patch: &patch as &dyn LivePatch,
@@ -1042,6 +1118,15 @@ pub(crate) fn migrate_current(state: &AppState, user: i64) -> Result<(), AppErro
         &crate::codex_config::get_codex_config_dir(),
     );
     if referenced_catalog.is_some() && referenced_catalog == owned_catalog {
+        if let Some(update) = refresh.filter(|update| {
+            crate::product_policy::signed_in_as(user)
+                && update.provider_id == provider.id
+                && update.previous == provider.settings_config
+        }) {
+            updated =
+                super::draft::add_openai_models(&mut provider.settings_config, &update.listing);
+        }
+        menu_patch = ChatMenuPatch(&provider.settings_config);
         changes.push(crate::mode::operation::FileChange {
             file: crate::live::engine::LiveFile::shared(catalog_path),
             patch: &menu_patch,
@@ -1052,12 +1137,57 @@ pub(crate) fn migrate_current(state: &AppState, user: i64) -> Result<(), AppErro
         &changes,
         crate::mode::state::PendingTarget::default(),
     )?;
+    if updated {
+        state
+            .db
+            .update_provider_settings_config(&app, &provider.id, &provider.settings_config)?;
+    }
     Ok(())
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn restores_only_saved_openai_models_missing_or_hidden_in_the_chat_menu() {
+        let settings = json!({
+            "config":"model_provider = 'custom'\n[model_providers.custom]\nbase_url = 'https://csmy.fun/v1'\n",
+            "modelCatalog":{"models":[
+                {"model":"gpt-6.2-sol"},
+                {"model":"gpt-6.3-astra","contextWindow":272000},
+                {"model":"gpt-6.2-astra"},
+                {"model":"gpt-image-2"},
+                {"model":"custom"}
+            ],"hiddenModels":["gpt-6.3-astra"]}
+        });
+        let patch = ChatMenuPatch(&settings);
+        let path = Path::new("cc-switch-model-catalog.json");
+        let old = json!({"models":[
+            {"slug":"gpt-6.2-sol","supported_in_api":false,"context_window":64000},
+            {"slug":"gpt-6.2-astra","visibility":"hide","tools":["image_generation"]}
+        ]});
+        let output = patch
+            .apply(path, Some(&serde_json::to_vec(&old).unwrap()))
+            .unwrap();
+        let menu: serde_json::Value = serde_json::from_slice(&output).unwrap();
+        let rows = menu["models"].as_array().unwrap();
+        assert_eq!(rows.len(), 3);
+        for (index, name) in ["GPT-6.3 Astra", "GPT-6.2 Astra", "GPT-6.2 Sol"]
+            .iter()
+            .enumerate()
+        {
+            assert_eq!(rows[index]["display_name"], *name);
+            assert_eq!(rows[index]["visibility"], "list");
+            assert_eq!(rows[index]["supported_in_api"], true);
+            assert_eq!(rows[index]["priority"], 1000 + index);
+        }
+        assert_eq!(rows[0]["context_window"], 272000);
+        assert!(rows[0]["supported_reasoning_levels"].is_array());
+        assert_eq!(rows[1]["tools"], json!(["image_generation"]));
+        assert_eq!(rows[2]["context_window"], 64000);
+        assert_eq!(patch.apply(path, Some(&output)).unwrap(), output);
+    }
 
     #[test]
     fn updates_owned_chat_menu_preserving_tools_and_foreign_catalogs() {

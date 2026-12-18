@@ -20,9 +20,7 @@ use serde_json::Value;
 use toml_edit::{DocumentMut, Item, Table, TableLike, Value as TomlValue};
 
 use crate::app_config::AppType;
-use crate::codex_config::{
-    codex_single_model_catalog, get_codex_config_dir, plan_codex_model_catalog,
-};
+use crate::codex_config::{codex_single_model_catalog, get_codex_config_dir};
 use crate::database::Database;
 use crate::error::AppError;
 use crate::live::floor::{CODEX_EXCLUSIVE_TOP, CODEX_FLOOR_NESTED, CODEX_FLOOR_TOP};
@@ -218,13 +216,12 @@ fn build(provider: &Provider, live_text: &str) -> Result<CodexTerminalLaunch, Ap
 
     if row_catalog_pointer(&projection.top).is_none() {
         let config_text = projection.catalog_input_text();
-        let profile = crate::proxy::providers::resolve_codex_catalog_tool_profile(provider);
-        let mut catalog =
-            plan_codex_model_catalog(&provider.settings_config, &config_text, profile)?.catalog;
+        let mut catalog = codex_direct::provider_catalog(provider, &config_text)?;
         // 切换时没有目录的卡会删掉 `model_catalog_json`，`-c` 删不掉：上一家留着指针就给这张卡
         // 的模型生成一份目录盖过去，否则 Codex 只认上一家的模型。
         if catalog.is_none() && live.get("model_catalog_json").is_some() {
             if let Some(model) = model.as_deref() {
+                let profile = crate::proxy::providers::resolve_codex_catalog_tool_profile(provider);
                 catalog = Some(codex_single_model_catalog(model, &config_text, profile)?);
             }
         }
