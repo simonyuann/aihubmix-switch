@@ -394,7 +394,8 @@ pub(crate) fn desktop_debug_ports(
     Ok((Some(port(&renderer)?), inspector))
 }
 
-#[cfg(target_os = "macos")]
+// The native launcher constructs this argument in production.
+#[cfg(all(test, target_os = "macos"))]
 fn codex_home_env_argument(home: &Path) -> std::ffi::OsString {
     let mut value = std::ffi::OsString::from("CODEX_HOME=");
     value.push(home.as_os_str());
