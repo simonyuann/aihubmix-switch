@@ -1,3 +1,4 @@
+import { useTranslation } from "react-i18next";
 import { Button } from "@/components/ui/button";
 import { copyText } from "@/lib/clipboard";
 
@@ -8,10 +9,11 @@ export function DiagnosticReport({
   report: string;
   onNotice: (message: string) => void;
 }) {
+  const { t } = useTranslation();
   return (
     <div>
       <textarea
-        aria-label="网络诊断结果"
+        aria-label={t("simple.support.network")}
         readOnly
         rows={5}
         className="w-full select-text rounded border p-2 text-start text-sm"
@@ -27,7 +29,7 @@ export function DiagnosticReport({
           )
         }
       >
-        复制诊断结果
+        {t("simple.support.copy")}
       </Button>
     </div>
   );

@@ -1,3 +1,4 @@
+import { useTranslation } from "react-i18next";
 import { useCallback, useEffect, useRef, useState } from "react";
 import { KeyRound, Plus } from "lucide-react";
 import { AppPageHeader } from "@/components/shell/AppPageHeader";
@@ -8,6 +9,7 @@ import { ApplyApiDialog } from "./ApplyApiDialog";
 import { ConfirmDialog } from "@/components/ConfirmDialog";
 import { friendlyError } from "./friendlyError";
 export function AccountPage() {
+  const { t } = useTranslation();
   const { state } = useAccount();
   const [keys, setKeys] = useState<KeyInfo[]>([]);
   const [error, setError] = useState("");
@@ -86,12 +88,12 @@ export function AccountPage() {
   return (
     <>
       <AppPageHeader
-        title="API 管理"
+        title={t("simple.keys.title")}
         icon={<KeyRound className="h-5 w-5" />}
         actions={
           <Button disabled={busy} onClick={() => setApply(true)}>
             <Plus className="me-2 h-4 w-4" />
-            申请 API
+            {t("simple.applyApi")}
           </Button>
         }
       />
@@ -102,7 +104,9 @@ export function AccountPage() {
         <div className="max-w-4xl space-y-6">
           <section className="flex items-center justify-between gap-4 rounded-panel border border-border p-5">
             <div>
-              <p className="text-caption text-fg-3">当前账号</p>
+              <p className="text-caption text-fg-3">
+                {t("simple.currentAccount")}
+              </p>
               <p className="mt-1 text-strong font-medium">
                 {state?.account.email}
               </p>
@@ -110,13 +114,13 @@ export function AccountPage() {
           </section>
           <section className="rounded-panel border border-border">
             <div className="flex items-center justify-between border-b border-border p-4">
-              <h2 className="font-semibold">我的 API Keys</h2>
+              <h2 className="font-semibold">{t("simple.keys.mine")}</h2>
               <Button
                 variant="ghost"
                 disabled={busy}
                 onClick={() => void load()}
               >
-                刷新
+                {t("simple.refresh")}
               </Button>
             </div>
             {error && (
@@ -136,7 +140,7 @@ export function AccountPage() {
                 </p>
                 {!busy && (
                   <Button className="mt-4" onClick={() => setApply(true)}>
-                    申请 API
+                    {t("simple.applyApi")}
                   </Button>
                 )}
               </div>
@@ -164,7 +168,7 @@ export function AccountPage() {
                     aria-label={`复制 ${k.name}`}
                     onClick={() => void copyKey(k)}
                   >
-                    复制 Key
+                    {t("simple.keys.copy")}
                   </Button>
                   <Button
                     variant="destructive"
@@ -172,24 +176,23 @@ export function AccountPage() {
                     aria-label={`删除 ${k.name}`}
                     onClick={() => setDeleting(k)}
                   >
-                    删除
+                    {t("simple.keys.delete")}
                   </Button>
                 </div>
               </div>
             ))}
           </section>
           <p className="text-caption leading-6 text-fg-3">
-            在首页选择工具并添加模型分组，AIHub 会自动绑定可用的 API Key。模型可在
-            Agent 中通过 /model 切换。
+            {t("simple.keys.hint")}
           </p>
         </div>
       </main>
       <ConfirmDialog
         isOpen={deleting !== null}
-        title="删除 API Key"
+        title={t("simple.keys.deleteTitle")}
         message={`确定删除「${deleting?.name ?? ""}」？删除后，使用此 Key 的工具将无法继续调用 API，此操作无法撤销。`}
-        confirmText="确认删除"
-        cancelText="取消"
+        confirmText={t("simple.keys.confirmDelete")}
+        cancelText={t("simple.cancel")}
         pending={busy}
         onConfirm={() => void deleteKey()}
         onCancel={() => setDeleting(null)}

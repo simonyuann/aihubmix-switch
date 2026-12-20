@@ -103,7 +103,7 @@ export function ClaudeDesktopControls({
       {steps.length > 1 && (
         <ol
           className="space-y-1.5 text-caption text-fg-3"
-          aria-label="处理步骤"
+          aria-label={t("simple.claudeProgress.steps")}
         >
           {steps.slice(-5, -1).map((step, index) => (
             <li key={`${step}-${index}`} className="flex items-center gap-2">
@@ -119,7 +119,10 @@ export function ClaudeDesktopControls({
           {phaseLabel}
         </span>
         <span className="shrink-0 tabular-nums text-fg-3">
-          已用 {Math.floor(elapsed / 60)}分{elapsed % 60}秒
+          {t("simple.claudeProgress.elapsed", {
+            minutes: Math.floor(elapsed / 60),
+            seconds: elapsed % 60,
+          })}
         </span>
       </div>
       <div
@@ -137,8 +140,12 @@ export function ClaudeDesktopControls({
       </div>
       {counted && (
         <p className="text-caption tabular-nums text-fg-2">
-          {phase === "signing" ? "已签名" : "已处理"} {status.completed} /{" "}
-          {status.total} 项 · 当前阶段 {percent}%
+          {t(
+            phase === "signing"
+              ? "simple.claudeProgress.signed"
+              : "simple.claudeProgress.count",
+            { done: status.completed, total: status.total, percent },
+          )}
         </p>
       )}
       <p className="text-caption text-fg-3" aria-live="polite">
@@ -156,7 +163,7 @@ export function ClaudeDesktopControls({
       </p>
       {busy && phase !== "authorizing" && (
         <p className="text-caption tabular-nums text-fg-3">
-          任务运行中 · 距上次进展 {idleSeconds} 秒
+          {t("simple.claudeProgress.running", { seconds: idleSeconds })}
         </p>
       )}
       {busy && (
@@ -329,11 +336,7 @@ export function ClaudeDesktopControls({
                     ? "macOS 补丁会修改应用资源并重新进行本地签名，替换原有开发者签名。"
                     : "Linux 补丁会修改 Claude Desktop 的应用资源，需要系统管理员授权。目前支持官方 deb 安装版。"}
               </p>
-              <p>
-                Claude
-                更新后可能需要重新汉化。官方账号界面已有原生中文；本补丁主要用于第三方
-                API 模式。
-              </p>
+              <p>{t("simple.claudeProgress.hint")}</p>
             </div>
           )}
           {!busy && (
@@ -343,7 +346,7 @@ export function ClaudeDesktopControls({
                 disabled={busy}
                 onClick={() => setPending(null)}
               >
-                取消
+                {t("simple.cancel")}
               </Button>
               <Button
                 disabled={busy}

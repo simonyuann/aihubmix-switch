@@ -1,3 +1,4 @@
+import { useTranslation } from "react-i18next";
 import type { CodexMarketProgress as Progress } from "@/lib/codexPluginMarket";
 
 export function CodexMarketProgress({
@@ -5,6 +6,7 @@ export function CodexMarketProgress({
 }: {
   progress: Progress | null;
 }) {
+  const { t } = useTranslation();
   const downloading = progress?.phase === "downloading" && progress.total > 0;
   const percent = downloading
     ? Math.min(
@@ -36,7 +38,7 @@ export function CodexMarketProgress({
       <p>{label}</p>
       {downloading && (
         <progress
-          aria-label="插件下载进度"
+          aria-label={t("simple.pluginDialog.progress")}
           value={progress.downloaded}
           max={progress.total}
           className="h-2 w-full accent-primary"

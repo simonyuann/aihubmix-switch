@@ -1,3 +1,4 @@
+import { useTranslation } from "react-i18next";
 import { useCallback, useEffect, useRef, useState } from "react";
 import { friendlyError } from "./friendlyError";
 import QRCode from "qrcode";
@@ -25,15 +26,6 @@ import {
 } from "@/lib/api/aihubmix";
 const pending = (order: RechargeOrder) =>
   ["PENDING", "PAID", "RECHARGING"].includes(order.status);
-const orderStatus: Record<string, string> = {
-  PENDING: "待付款",
-  PAID: "已付款",
-  RECHARGING: "充值中",
-  COMPLETED: "已完成",
-  CANCELLED: "已取消",
-  EXPIRED: "已过期",
-  FAILED: "失败",
-};
 function orderDate(value: string) {
   const date = new Date(value);
   return Number.isNaN(date.getTime())
@@ -66,6 +58,17 @@ export function RechargeDialog({
   onPaid: () => void;
   paymentLinks?: PaymentLinks;
 }) {
+  const { t } = useTranslation();
+  const orderStatus: Record<string, string> = {
+    PENDING: t("simple.wallet.PENDING"),
+    PAID: t("simple.wallet.PAID"),
+    RECHARGING: t("simple.wallet.RECHARGING"),
+    COMPLETED: t("simple.wallet.COMPLETED"),
+    CANCELLED: t("simple.wallet.CANCELLED"),
+    EXPIRED: t("simple.wallet.EXPIRED"),
+    FAILED: t("simple.wallet.FAILED"),
+  };
+
   const [overview, setOverview] = useState<RechargeOverview | null>(null),
     [amount, setAmount] = useState("20"),
     [method, setMethod] = useState(""),
@@ -284,10 +287,8 @@ export function RechargeDialog({
     >
       <DialogContent className="max-h-[calc(100dvh-2rem)] w-[calc(100vw-2rem)] overflow-hidden">
         <DialogHeader>
-          <DialogTitle>账户充值</DialogTitle>
-          <DialogDescription>
-            钱包余额与 Key 配额分别计算。创建订单后扫码付款。
-          </DialogDescription>
+          <DialogTitle>{t("simple.wallet.title")}</DialogTitle>
+          <DialogDescription>{t("simple.wallet.hint")}</DialogDescription>
         </DialogHeader>
         <div
           ref={bodyRef}
@@ -297,14 +298,15 @@ export function RechargeDialog({
             <p className="min-w-0 break-all text-fg-3">{overview?.email}</p>
             <div className="flex shrink-0 items-center gap-1">
               <p className="tabular-nums">
-                钱包余额：{overview?.currency ?? ""}{" "}
-                {overview?.balance?.toFixed(2) ?? "—"}
+                {t("simple.wallet.balance", {
+                  balance: `${overview?.currency ?? ""} ${overview?.balance?.toFixed(2) ?? "—"}`,
+                })}
               </p>
               <Button
                 variant="ghost"
                 size="icon-compact"
-                aria-label="刷新余额与充值记录"
-                title="刷新余额与充值记录"
+                aria-label={t("simple.wallet.refresh")}
+                title={t("simple.wallet.refresh")}
                 disabled={busy || loading}
                 onClick={() => void refresh()}
               >
@@ -320,15 +322,11 @@ export function RechargeDialog({
               {error}
             </p>
           )}
-          {uncertain && (
-            <p role="alert">
-              提交结果不确定。请成功刷新订单记录后再创建，避免重复付款。
-            </p>
-          )}
+          {uncertain && <p role="alert">{t("simple.wallet.uncertain")}</p>}
           {!order && (
             <div className="space-y-3 rounded-panel border border-border p-4">
               <label>
-                充值金额
+                {t("simple.wallet.amount")}
                 <Input
                   value={amount}
                   inputMode="decimal"
@@ -336,7 +334,10 @@ export function RechargeDialog({
                   disabled={busy}
                 />
               </label>
-              <div className="flex flex-wrap gap-2" aria-label="快捷充值金额">
+              <div
+                className="flex flex-wrap gap-2"
+                aria-label={t("simple.wallet.presets")}
+              >
                 {[20, 50, 100].map((value) => (
                   <Button
                     key={value}
@@ -346,16 +347,21 @@ export function RechargeDialog({
                     disabled={busy || value < minimum || value > maximum}
                     onClick={() => setAmount(String(value))}
                   >
-                    {value} 元
+                    {t("simple.wallet.yuan", { amount: value })}
                   </Button>
                 ))}
               </div>
               <p className="text-fg-3">
-                范围：{minimum}–{Number.isFinite(maximum) ? maximum : "不限"}
-                ；手续费：{selected?.feeRate ?? 0}
+                {t("simple.wallet.limits", {
+                  min: minimum,
+                  max: Number.isFinite(maximum)
+                    ? maximum
+                    : t("simple.wallet.unlimited"),
+                  fee: selected?.feeRate ?? 0,
+                })}
               </p>
               <label>
-                支付方式
+                {t("simple.wallet.method")}
                 <select
                   className="w-full rounded-control border border-border bg-surface p-2"
                   value={method}
@@ -375,7 +381,7 @@ export function RechargeDialog({
                   void operate("payment-create", { amount, method }, true)
                 }
               >
-                创建充值订单
+                {t("simple.wallet.create")}
               </Button>
               {blockReason && (
                 <p role="status" className="text-caption text-fg-2">
@@ -390,7 +396,7 @@ export function RechargeDialog({
                     void operate("payment-order", { id: outstanding.id })
                   }
                 >
-                  查看未完成的充值
+                  {t("simple.wallet.pending")}
                 </Button>
               )}
             </div>
@@ -398,23 +404,27 @@ export function RechargeDialog({
           {order && (
             <section className="space-y-3 rounded-panel border border-border p-3">
               <div className="flex flex-wrap items-center justify-between gap-x-3 gap-y-1">
-                <p className="font-semibold">充值订单</p>
+                <p className="font-semibold">{t("simple.wallet.order")}</p>
                 <p className="text-fg-3">
                   {orderStatus[order.status] ?? order.status}
                 </p>
               </div>
               <div className="flex flex-wrap items-center justify-between gap-x-3 gap-y-1">
                 <p className="tabular-nums">
-                  支付金额：{order.currency} {order.payAmount ?? "—"}
+                  {t("simple.wallet.payAmount", {
+                    amount: `${order.currency} ${order.payAmount ?? "—"}`,
+                  })}
                 </p>
                 {order.status === "PENDING" && (
-                  <p className="text-fg-3 tabular-nums">剩余 {remaining} 秒</p>
+                  <p className="text-fg-3 tabular-nums">
+                    {t("simple.wallet.remaining", { seconds: remaining })}
+                  </p>
                 )}
               </div>
               {qr && order.status === "PENDING" && remaining > 0 && (
                 <img
                   src={qr}
-                  alt="订单付款二维码"
+                  alt={t("simple.wallet.qr")}
                   width={260}
                   height={260}
                   className="mx-auto aspect-square h-auto w-[clamp(9rem,32dvh,14rem)] max-w-full rounded-control bg-white object-contain"
@@ -424,9 +434,7 @@ export function RechargeDialog({
                 remaining > 0 &&
                 !qr &&
                 !order.payUrl && (
-                  <p className="text-fg-3">
-                    付款信息暂不可用，可取消此订单后重新创建。
-                  </p>
+                  <p className="text-fg-3">{t("simple.wallet.noPayment")}</p>
                 )}
               <div className="flex flex-wrap justify-center gap-2">
                 {order.payUrl &&
@@ -448,7 +456,7 @@ export function RechargeDialog({
                           )
                       }
                     >
-                      打开支付页面
+                      {t("simple.wallet.open")}
                     </Button>
                   )}
                 {order.status === "PENDING" && (
@@ -459,7 +467,7 @@ export function RechargeDialog({
                       void operate("payment-verify", { id: order.id })
                     }
                   >
-                    我已付款，核验
+                    {t("simple.wallet.verify")}
                   </Button>
                 )}
                 {(order.status === "PAID" || order.status === "RECHARGING") && (
@@ -470,7 +478,7 @@ export function RechargeDialog({
                       void operate("payment-order", { id: order.id })
                     }
                   >
-                    刷新充值状态
+                    {t("simple.wallet.status")}
                   </Button>
                 )}
                 {order.status === "PENDING" && (
@@ -482,12 +490,12 @@ export function RechargeDialog({
                       void operate("payment-cancel", { id: order.id })
                     }
                   >
-                    取消订单
+                    {t("simple.wallet.cancel")}
                   </Button>
                 )}
                 {!pending(order) && (
                   <Button disabled={busy} onClick={() => setOrder(null)}>
-                    返回充值
+                    {t("simple.wallet.back")}
                   </Button>
                 )}
               </div>
@@ -497,7 +505,7 @@ export function RechargeDialog({
             <CollapsibleTrigger asChild>
               <button className="flex w-full items-center justify-between gap-2 rounded-control py-2 text-start text-fg-2 hover:text-fg-1 focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-ring">
                 <span>
-                  充值记录
+                  {t("simple.wallet.history")}
                   {overview && (
                     <span className="ms-2 text-fg-3">
                       {overview.orders.length}
@@ -521,24 +529,24 @@ export function RechargeDialog({
                   <span>
                     {orderDate(o.createdAt)} ·{" "}
                     {o.method === "wxpay"
-                      ? "微信"
+                      ? t("simple.wallet.wechat")
                       : o.method === "alipay"
-                        ? "支付宝"
-                        : "充值"}{" "}
+                        ? t("simple.wallet.alipay")
+                        : t("simple.recharge")}{" "}
                     · {o.currency} {o.amount ?? "—"}
                   </span>
                   <span>{orderStatus[o.status] ?? o.status}</span>
                 </button>
               ))}
               {overview && !overview.orders.length && (
-                <p className="text-fg-3">暂无充值记录</p>
+                <p className="text-fg-3">{t("simple.wallet.empty")}</p>
               )}
             </CollapsibleContent>
           </Collapsible>
         </div>
         <DialogFooter>
           <Button variant="outline" disabled={busy} onClick={onClose}>
-            关闭
+            {t("simple.wallet.close")}
           </Button>
         </DialogFooter>
       </DialogContent>

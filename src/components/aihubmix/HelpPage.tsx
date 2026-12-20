@@ -1,3 +1,4 @@
+import { useTranslation } from "react-i18next";
 import { useState } from "react";
 import { DiagnosticReport } from "./DiagnosticReport";
 import { CircleHelp, Copy, MessageCircle } from "lucide-react";
@@ -27,6 +28,7 @@ const questions = [
 ];
 
 export function HelpPage() {
+  const { t } = useTranslation();
   const [notice, setNotice] = useState("");
   const diagnostics = useQuery({
     queryKey: ["help-network-diagnostics"],
@@ -44,7 +46,7 @@ export function HelpPage() {
   return (
     <>
       <AppPageHeader
-        title="帮助与答疑"
+        title={t("simple.help")}
         icon={<CircleHelp className="h-5 w-5" />}
       />
       <main
@@ -53,7 +55,9 @@ export function HelpPage() {
       >
         <div className="max-w-4xl space-y-8">
           <section>
-            <h2 className="mb-3 text-lg font-semibold">联系方式</h2>
+            <h2 className="mb-3 text-lg font-semibold">
+              {t("simple.support.contact")}
+            </h2>
             <div className="overflow-hidden rounded-panel border border-border bg-surface">
               <div className="flex flex-wrap items-center justify-between gap-x-6 gap-y-4 px-5 py-4">
                 <div className="min-w-0">
@@ -62,13 +66,15 @@ export function HelpPage() {
                       className="h-5 w-5 text-fg-2"
                       aria-hidden="true"
                     />
-                    AIHubMix 交流群
+                    {t("simple.support.group")}
                   </h3>
                   <p className="mt-2 text-body text-fg-2">
-                    打开手机 QQ，扫一扫加入群聊。
+                    {t("simple.support.scan")}
                   </p>
                   <div className="mt-4 flex items-center gap-2 text-body">
-                    <span className="text-fg-3">群号</span>
+                    <span className="text-fg-3">
+                      {t("simple.support.groupId")}
+                    </span>
                     <span className="select-text font-medium tabular-nums text-fg-1">
                       {groupNumber}
                     </span>
@@ -76,8 +82,8 @@ export function HelpPage() {
                       variant="ghost"
                       size="icon"
                       className="h-7 w-7 text-fg-3"
-                      aria-label="复制群号"
-                      title="复制群号"
+                      aria-label={t("simple.support.copyId")}
+                      title={t("simple.support.copyId")}
                       onClick={() =>
                         void copyText(groupNumber).then(
                           () => toast.success("群号已复制"),
@@ -91,7 +97,7 @@ export function HelpPage() {
                 </div>
                 <img
                   src={groupQr}
-                  alt="AIHubMix QQ 交流群二维码"
+                  alt={t("simple.support.qrCode")}
                   width={168}
                   height={168}
                   className="h-auto w-[168px] max-w-full rounded-lg"
@@ -110,17 +116,17 @@ export function HelpPage() {
                       role="alert"
                       className="flex flex-wrap items-center gap-2 text-body text-fg-3"
                     >
-                      <span>其他联系方式暂时无法加载。</span>
+                      <span>{t("simple.support.unavailable")}</span>
                       <Button
                         variant="outline"
                         onClick={() => void contact.refetch()}
                       >
-                        重试
+                        {t("simple.retry")}
                       </Button>
                     </div>
                   ) : (
                     <p role="status" className="text-body text-fg-3">
-                      正在获取其他联系方式…
+                      {t("simple.support.loading")}
                     </p>
                   )}
                 </div>
@@ -138,7 +144,9 @@ export function HelpPage() {
             >
               {diagnostics.isFetching ? "正在检查账号和模型接口…" : "网络诊断"}
             </Button>
-            {diagnostics.isError && <p role="alert">诊断未完成，请重试。</p>}
+            {diagnostics.isError && (
+              <p role="alert">{t("simple.support.failed")}</p>
+            )}
             {diagnostics.data && (
               <DiagnosticReport
                 report={diagnostics.data}
@@ -148,7 +156,9 @@ export function HelpPage() {
             {notice && <p role="status">{notice}</p>}
           </section>
           <section>
-            <h2 className="mb-3 text-lg font-semibold">常见问题</h2>
+            <h2 className="mb-3 text-lg font-semibold">
+              {t("simple.support.faq")}
+            </h2>
             <div className="divide-y divide-border rounded-panel border border-border px-4">
               {questions.map(([question, answer]) => (
                 <details key={question} className="py-4">
@@ -160,7 +170,7 @@ export function HelpPage() {
               ))}
             </div>
             <p className="mt-4 text-caption text-fg-3">
-              请勿向他人发送 API Key。
+              {t("simple.support.private")}
             </p>
           </section>
         </div>

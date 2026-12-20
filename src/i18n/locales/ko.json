@@ -306,7 +306,8 @@
         "contextRequired": "agy에서 이 모델의 컨텍스트 창 크기를 확인할 수 없습니다. 대화를 시작하기 전에 크기를 입력하세요.",
         "caCertPath": "CA 인증서(선택)",
         "caCertPathHelp": "엔드포인트가 자체 서명 인증서나 사내 인증서를 사용하면 PEM 파일 경로를 입력하세요.",
-        "caCertDirectOnly": "설정하면 이 카드는 직접 연결만 가능하며 라우트로 쓰거나 통합에 넣을 수 없습니다."
+        "caCertDirectOnly": "설정하면 이 카드는 직접 연결만 가능하며 라우트로 쓰거나 통합에 넣을 수 없습니다.",
+        "envFileHint": "카드에서 ‘터미널 열기’로 agy를 시작하면 AIHub Switch가 해당 agy 프로세스에만 API 키와 엔드포인트를 전달합니다. 파일에는 기록하지 않으며 다른 환경 변수는 적용되지 않습니다."
       },
       "gemini": {
         "model": "모델",
@@ -719,7 +720,10 @@
       "deleteSuccess": "백업이 삭제되었습니다.",
       "deleteFailed": "삭제 실패",
       "deleteConfirmTitle": "삭제 확인",
-      "deleteConfirmMessage": "이 백업은 영구적으로 삭제됩니다. 이 작업은 취소할 수 없습니다."
+      "deleteConfirmMessage": "이 백업은 영구적으로 삭제됩니다. 이 작업은 취소할 수 없습니다.",
+      "restorePartial": "데이터베이스를 복원했으나 일부 설정을 로컬 도구에 적용하지 못했습니다.",
+      "retrySync": "설정 적용 재시도",
+      "syncComplete": "로컬 설정 동기화 완료"
     },
     "backupStorage": {
       "title": "기타 백업",
@@ -2013,7 +2017,10 @@
       "openmodel": "OpenModel은 지원되는 모델 전반에 걸쳐 Codex의 경우 최대 90%, Claude Code의 경우 최대 60%의 클라이언트별 할인을 제공합니다. 이 링크를 통해 등록하고 프로모션 코드 \"cc-switch\"를 사용하는 AIHub Switch 사용자는 첫 충전 시 10% 할인을 받습니다!",
       "grooroute": "GrooRoute Pro는 OpenAI, Claude, DeepSeek 등 주요 모델을 지원하는 안정적인 AI API 중계 플랫폼으로, 종량제와 구독 요금제를 제공합니다. AIHub Switch 사용자는 이 링크로 가입하면 체험 크레딧 5위안을 무료로 받을 수 있습니다!",
       "buytoken": "BuyToken은 Claude Code, Codex, DeepSeek 등의 중계 서비스를 제공하며 기업용 동시 처리와 빠른 세금계산서 발행을 지원합니다. 안정적이고 장기적인 서비스 운영을 지향합니다. AIHub Switch 사용자는 이 링크로 가입하면 체험 크레딧 3위안과 첫 충전 10% 할인을 받을 수 있습니다!",
-      "ospreyai": "ACS OspreyAI는 개발자와 기업을 위한 통합 멀티 모델 API 서비스 플랫폼입니다. API 키 하나로 Claude, Gemini, GPT, GLM, Kimi, Qwen, DeepSeek, Tencent Hunyuan 등 중국과 그 밖의 국가에서 제공하는 주요 모델을 사용할 수 있습니다. OpenAI, Anthropic 등 주요 API 프로토콜과 호환되며, Claude Code, Codex, OpenCode, Pi, Hermes 등 널리 쓰이는 AI 도구에서도 사용할 수 있습니다. 공식 가격 대비 중국 외 국가의 모델은 20~40%, 중국 모델은 30~50% 저렴하게 이용할 수 있습니다. 충전과 청구를 통합 관리하고, 사용량을 조회하며, 모델을 유연하게 전환할 수 있어 AI 앱 개발, 콘텐츠 제작 및 워크플로 자동화에 적합합니다. 이 링크로 계정을 만들면 할인 혜택을 받고 중국과 그 밖의 국가에서 제공하는 주요 모델을 빠르게 이용할 수 있습니다."
+      "ospreyai": "ACS OspreyAI는 개발자와 기업을 위한 통합 멀티 모델 API 서비스 플랫폼입니다. API 키 하나로 Claude, Gemini, GPT, GLM, Kimi, Qwen, DeepSeek, Tencent Hunyuan 등 중국과 그 밖의 국가에서 제공하는 주요 모델을 사용할 수 있습니다. OpenAI, Anthropic 등 주요 API 프로토콜과 호환되며, Claude Code, Codex, OpenCode, Pi, Hermes 등 널리 쓰이는 AI 도구에서도 사용할 수 있습니다. 공식 가격 대비 중국 외 국가의 모델은 20~40%, 중국 모델은 30~50% 저렴하게 이용할 수 있습니다. 충전과 청구를 통합 관리하고, 사용량을 조회하며, 모델을 유연하게 전환할 수 있어 AI 앱 개발, 콘텐츠 제작 및 워크플로 자동화에 적합합니다. 이 링크로 계정을 만들면 할인 혜택을 받고 중국과 그 밖의 국가에서 제공하는 주요 모델을 빠르게 이용할 수 있습니다.",
+      "rightcode": "RightCode는 AIHub Switch의 공식 파트너입니다. 이 링크로 가입하면 충전할 때마다 5%의 보너스를 받습니다.",
+      "dit": "DIT.ai는 OpenAI 호환 API 하나로 GPT, Claude, Gemini, DeepSeek, Grok, Llama 등 50여 개 모델을 제공하는 토큰 거래소입니다. 공급자가 160여 개 경로에서 경쟁하며 보통 공식 가격보다 30~70% 저렴합니다. AIHub Switch 사용자가 이 링크로 가입하고 코드 “ccswitch”를 입력하면 5달러 환영 쿠폰을 받을 수 있습니다.",
+      "vapi": "V-API는 3년간 개인, 개발자 및 기업에 빠르고 안정적인 보안 LLM API 서비스와 정식 계약 및 일반·특별 부가세 계산서를 제공해 왔습니다. AIHub Switch 사용자가 이 링크로 가입하면 2위안 할인과 첫 주문 10% 할인을 받습니다."
     },
     "presets": {
       "ucloud": "Compshare",
@@ -3175,7 +3182,8 @@
         "openclaw": "OpenClaw",
         "hermes": "Hermes",
         "mcode": "MiniMax Code"
-      }
+      },
+      "noImportFound": "가져올 MCP 서버가 없습니다. 모든 서버를 이미 AIHub Switch에서 관리합니다."
     },
     "userLevelPath": "사용자 수준 MCP 설정 경로",
     "serverList": "서버 목록",
@@ -3206,7 +3214,8 @@
       "tagsPlaceholder": "stdio, time, utility",
       "homepage": "홈페이지",
       "docs": "문서",
-      "tomlConfig": "전체 TOML 설정"
+      "tomlConfig": "전체 TOML 설정",
+      "willOverwriteWarning": "{{target}}에서 이름이 같은 설정을 덮어씁니다."
     },
     "wizard": {
       "title": "MCP 설정 마법사",
@@ -6179,6 +6188,133 @@
     "selectAgain": "사용 가능한 그룹을 다시 선택하세요.",
     "manualPackage": "설치 프로그램 직접 다운로드",
     "light": "라이트",
-    "dark": "다크"
+    "dark": "다크",
+    "auth": {
+      "check": "로그인 확인 중…",
+      "offline": "오프라인 상태에서 로컬 세션을 복원했습니다. 다시 연결되면 자동으로 인증하며 그때까지 잔액 등 온라인 기능을 사용할 수 없습니다.",
+      "back": "로그인으로 돌아가기",
+      "challenge": "이 앱은 플랫폼에서 요구하는 보안 인증을 지원하지 않습니다. 관리자에게 문의하세요.",
+      "email": "이메일",
+      "password": "비밀번호",
+      "confirm": "비밀번호 확인",
+      "emailCode": "이메일 인증 코드",
+      "invite": "초대 코드",
+      "remember": "로그인 상태 유지",
+      "forgot": "비밀번호를 잊으셨나요?",
+      "agree": "위 약관을 읽었으며 동의합니다",
+      "reconnect": "플랫폼에 다시 연결",
+      "signOutLocal": "이전 로컬 계정에서 로그아웃",
+      "noAccount": "계정이 없으신가요?",
+      "signup": "회원 가입",
+      "loginTitle": "계정에 로그인",
+      "registerTitle": "계정 만들기",
+      "resetTitle": "비밀번호 재설정",
+      "loginHint": "로그인하면 도구를 설정하고 API를 신청하거나 잔액을 충전할 수 있습니다.",
+      "registerHint": "이메일로 가입하고 API 서비스를 시작하세요.",
+      "resetHint": "가입한 이메일 주소를 입력하면 비밀번호 재설정 링크를 보내 드립니다.",
+      "saved": "비밀번호 저장됨",
+      "seconds": "{{seconds}}초",
+      "sending": "전송 중…",
+      "sendCode": "코드 전송",
+      "sendReset": "재설정 이메일 전송",
+      "register": "가입 및 로그인",
+      "login": "로그인",
+      "mismatch": "비밀번호가 일치하지 않습니다",
+      "sent": "코드를 보냈습니다. 이메일을 확인하세요."
+    },
+    "keys": {
+      "title": "API 관리",
+      "mine": "내 API 키",
+      "copy": "키 복사",
+      "delete": "삭제",
+      "hint": "홈에서 도구를 선택하고 모델 그룹을 추가하면 AIHub가 사용 가능한 API 키를 자동으로 연결합니다. 에이전트에서 /model로 모델을 변경하세요.",
+      "deleteTitle": "API 키 삭제",
+      "confirmDelete": "삭제 확인",
+      "requestHint": "현재 계정의 키를 신청한 후 해당 그룹 카드에서 선택하세요.",
+      "name": "이름",
+      "apiName": "API 이름",
+      "example": "내 개발 도구",
+      "service": "모델 서비스",
+      "unavailable": "신청 가능한 모델 서비스가 없습니다. 고객 지원에 문의하세요."
+    },
+    "claudeProgress": {
+      "steps": "처리 단계",
+      "elapsed": "경과 시간 {{minutes}}분 {{seconds}}초",
+      "count": "{{done}} / {{total}}개 처리됨 · 현재 단계 {{percent}}%",
+      "signed": "{{done}} / {{total}}개 서명됨 · 현재 단계 {{percent}}%",
+      "running": "작업 중 · 마지막 진행 후 {{seconds}}초",
+      "hint": "Claude 업데이트 후 중국어 패치를 다시 적용해야 할 수 있습니다. 공식 계정은 중국어를 기본 지원합니다. 이 패치는 주로 타사 API 모드용입니다."
+    },
+    "pluginDialog": {
+      "progress": "플러그인 다운로드 진행률",
+      "title": "Codex 플러그인",
+      "close": "플러그인 관리 닫기",
+      "restart": "설치 후 새 세션을 시작하거나 Codex를 다시 시작하세요. 일부 플러그인은 별도 로그인이 필요합니다.",
+      "safety": "플러그인은 로컬 파일을 읽거나 코드를 실행할 수 있습니다. 설치 전에 출처를 확인하세요.",
+      "search": "플러그인 검색",
+      "searchHint": "이름이나 용도로 검색",
+      "category": "플러그인 분류",
+      "all": "모든 분류",
+      "loading": "플러그인 목록 불러오는 중…",
+      "preferencesFailed": "설정을 저장하지 못했습니다. Codex 시작 시 플러그인이 로드되지 않을 수 있습니다.",
+      "retrySave": "저장 재시도",
+      "refresh": "목록 새로고침",
+      "found": "플러그인 {{total}}개 찾음",
+      "showing": "플러그인 {{total}}개 중 {{shown}}개 표시",
+      "noResults": "일치하는 플러그인이 없습니다.",
+      "more": "플러그인 더 불러오기"
+    },
+    "support": {
+      "network": "네트워크 진단 결과",
+      "copy": "진단 결과 복사",
+      "contact": "연락처",
+      "group": "AIHubMix 커뮤니티",
+      "scan": "휴대폰 QQ에서 코드를 스캔해 참여하세요.",
+      "groupId": "그룹 ID",
+      "copyId": "그룹 ID 복사",
+      "qrCode": "AIHubMix QQ 그룹 QR 코드",
+      "unavailable": "다른 연락처를 불러올 수 없습니다.",
+      "loading": "다른 연락처 불러오는 중…",
+      "failed": "진단이 완료되지 않았습니다. 다시 시도하세요.",
+      "faq": "자주 묻는 질문",
+      "private": "API 키를 다른 사람에게 보내지 마세요."
+    },
+    "wallet": {
+      "title": "계정 충전",
+      "hint": "지갑 잔액과 키 한도는 별도로 계산됩니다. 주문을 만든 후 코드를 스캔하여 결제하세요.",
+      "balance": "지갑 잔액 {{balance}}",
+      "refresh": "잔액 및 충전 내역 새로고침",
+      "uncertain": "주문 결과를 확인할 수 없습니다. 중복 결제를 방지하려면 주문 내역을 새로고침한 뒤 다시 주문하세요.",
+      "amount": "충전 금액",
+      "presets": "빠른 충전 금액",
+      "yuan": "{{amount}}위안",
+      "limits": "범위 {{min}}–{{max}} · 수수료 {{fee}}",
+      "unlimited": "무제한",
+      "method": "결제 수단",
+      "create": "충전 주문 만들기",
+      "pending": "미완료 충전 보기",
+      "order": "충전 주문",
+      "payAmount": "결제 금액 {{amount}}",
+      "remaining": "{{seconds}}초 남음",
+      "qr": "결제 QR 코드",
+      "noPayment": "결제 정보를 사용할 수 없습니다. 이 주문을 취소한 후 새로 만들 수 있습니다.",
+      "open": "결제 페이지 열기",
+      "verify": "결제 완료, 확인하기",
+      "status": "충전 상태 새로고침",
+      "cancel": "주문 취소",
+      "back": "충전으로 돌아가기",
+      "history": "충전 내역",
+      "empty": "충전 내역이 없습니다",
+      "close": "닫기",
+      "PENDING": "결제 대기",
+      "PAID": "결제 완료",
+      "RECHARGING": "충전 중",
+      "COMPLETED": "완료",
+      "CANCELLED": "취소됨",
+      "EXPIRED": "만료됨",
+      "FAILED": "실패",
+      "wechat": "위챗페이",
+      "alipay": "알리페이"
+    }
   }
 }

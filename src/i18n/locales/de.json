@@ -308,7 +308,8 @@
         "contextRequired": "agy kennt dieses Modell nicht: Gib ein Kontextfenster an, sonst schlägt jede agy-Runde fehl",
         "caCertPath": "CA-Zertifikat (optional)",
         "caCertPathHelp": "Wenn der Endpunkt ein selbstsigniertes oder internes Zertifikat verwendet, geben Sie den Pfad zur PEM-Datei an.",
-        "caCertDirectOnly": "Mit einem CA-Zertifikat kann diese Karte nur direkt verbinden; sie kann weder als Route dienen noch an der Aggregation teilnehmen."
+        "caCertDirectOnly": "Mit einem CA-Zertifikat kann diese Karte nur direkt verbinden; sie kann weder als Route dienen noch an der Aggregation teilnehmen.",
+        "envFileHint": "Wenn du agy über „Terminal öffnen“ auf der Karte startest, übergibt AIHub Switch den API-Schlüssel und den Endpunkt nur an diesen agy-Prozess. Sie werden nicht in eine Datei geschrieben. Andere Umgebungsvariablen werden nicht übernommen."
       },
       "gemini": {
         "model": "Modell",
@@ -719,7 +720,10 @@
       "deleteSuccess": "Sicherung gelöscht",
       "deleteFailed": "Löschen fehlgeschlagen",
       "deleteConfirmTitle": "Löschen bestätigen",
-      "deleteConfirmMessage": "Diese Sicherung wird endgültig gelöscht. Dies kann nicht rückgängig gemacht werden."
+      "deleteConfirmMessage": "Diese Sicherung wird endgültig gelöscht. Dies kann nicht rückgängig gemacht werden.",
+      "restorePartial": "Datenbank wiederhergestellt. Einige Einstellungen konnten nicht auf lokale Werkzeuge angewendet werden.",
+      "retrySync": "Einstellungen erneut anwenden",
+      "syncComplete": "Lokale Einstellungen synchronisiert"
     },
     "backupStorage": {
       "title": "Weitere Sicherungen",
@@ -2013,7 +2017,10 @@
       "openmodel": "OpenModel bietet clientspezifische Rabatte von bis zu 90 % für Codex und 60 % für Claude Code auf unterstützte Modelle. CC-Switch-Nutzer, die sich über diesen Link registrieren und den Promo-Code „cc-switch“ verwenden, erhalten 10 % Rabatt auf ihre erste Aufladung!",
       "grooroute": "GrooRoute Pro ist ein zuverlässiger KI-API-Relay mit Zugang zu OpenAI, Claude, DeepSeek und weiteren gängigen Modellen, mit nutzungsbasierten Tarifen und Abonnements. CC-Switch-Nutzer erhalten bei der Registrierung über diesen Link ¥5 Testguthaben gratis!",
       "buytoken": "BuyToken bietet Relay-Zugang für Claude Code, Codex, DeepSeek und mehr, mit Nebenläufigkeit auf Unternehmensniveau und schneller Rechnungsstellung – gebaut als stabiler Dauerdienst. CC-Switch-Nutzer, die sich über diesen Link registrieren, erhalten ¥3 Testguthaben und 10 % Rabatt auf ihre erste Aufladung!",
-      "ospreyai": "ACS OspreyAI ist eine Multimodell-API-Plattform aus einer Hand für Entwickler und Unternehmen. Mit einem einzigen API-Schlüssel greifen Sie auf führende chinesische und internationale Modelle zu, darunter Claude, Gemini, GPT, GLM, Kimi, Qwen, DeepSeek und Tencent Hunyuan. Die Plattform ist kompatibel mit OpenAI, Anthropic und weiteren gängigen API-Protokollen und funktioniert mit beliebten KI-Tools wie Claude Code, Codex, OpenCode, Pi und Hermes. Internationale Modelle kosten 20–40 % weniger als die offiziellen Preise, chinesische Modelle 30–50 % weniger. Einheitliche Aufladung, einheitliche Abrechnung, Nutzungsverfolgung und flexibles Modellwechseln eignen sich für die Entwicklung von KI-Anwendungen, Content-Produktion und automatisierte Workflows. Erstellen Sie über diesen Link ein Konto, um einen Rabatt zu erhalten und schnell Zugang zu führenden Modellen aus China und dem Ausland zu bekommen."
+      "ospreyai": "ACS OspreyAI ist eine Multimodell-API-Plattform aus einer Hand für Entwickler und Unternehmen. Mit einem einzigen API-Schlüssel greifen Sie auf führende chinesische und internationale Modelle zu, darunter Claude, Gemini, GPT, GLM, Kimi, Qwen, DeepSeek und Tencent Hunyuan. Die Plattform ist kompatibel mit OpenAI, Anthropic und weiteren gängigen API-Protokollen und funktioniert mit beliebten KI-Tools wie Claude Code, Codex, OpenCode, Pi und Hermes. Internationale Modelle kosten 20–40 % weniger als die offiziellen Preise, chinesische Modelle 30–50 % weniger. Einheitliche Aufladung, einheitliche Abrechnung, Nutzungsverfolgung und flexibles Modellwechseln eignen sich für die Entwicklung von KI-Anwendungen, Content-Produktion und automatisierte Workflows. Erstellen Sie über diesen Link ein Konto, um einen Rabatt zu erhalten und schnell Zugang zu führenden Modellen aus China und dem Ausland zu bekommen.",
+      "rightcode": "RightCode ist offizieller Partner von AIHub Switch. Eine Anmeldung über diesen Link bringt 5 % Bonus bei jeder Aufladung.",
+      "dit": "DIT.ai bietet über eine OpenAI-kompatible API mehr als 50 Modelle wie GPT, Claude, Gemini, DeepSeek, Grok und Llama an. Anbieter konkurrieren auf über 160 Routen. Die Preise liegen meist 30–70 % unter den offiziellen Preisen. Nutzer von AIHub Switch erhalten bei der Registrierung über diesen Link mit dem Code „ccswitch“ einen Willkommensgutschein über 5 US-Dollar.",
+      "vapi": "V-API bietet seit drei Jahren schnelle, stabile und sichere LLM-APIs für Privatkunden, Entwickler und Unternehmen mit Verträgen und regulären oder speziellen Mehrwertsteuerrechnungen. Bei der Registrierung über diesen Link erhalten Nutzer von AIHub Switch 2 ¥ und 10 % Rabatt auf die erste Bestellung."
     },
     "presets": {
       "ucloud": "Compshare",
@@ -3175,7 +3182,8 @@
         "openclaw": "OpenClaw",
         "hermes": "Hermes",
         "mcode": "MiniMax Code"
-      }
+      },
+      "noImportFound": "Keine MCP-Server zum Importieren gefunden. AIHub Switch verwaltet bereits alle Server."
     },
     "userLevelPath": "Pfad der MCP-Konfiguration auf Benutzerebene",
     "serverList": "Server",
@@ -3206,7 +3214,8 @@
       "tagsPlaceholder": "stdio, time, utility",
       "homepage": "Startseite",
       "docs": "Doku",
-      "tomlConfig": "Vollständige TOML-Konfiguration"
+      "tomlConfig": "Vollständige TOML-Konfiguration",
+      "willOverwriteWarning": "Die gleichnamige Konfiguration in {{target}} wird überschrieben."
     },
     "wizard": {
       "title": "MCP-Konfigurationsassistent",
@@ -6179,6 +6188,133 @@
     "selectAgain": "Bitte eine verfügbare Gruppe auswählen.",
     "manualPackage": "Installationsprogramm manuell herunterladen",
     "light": "Hell",
-    "dark": "Dunkel"
+    "dark": "Dunkel",
+    "auth": {
+      "check": "Anmeldung wird geprüft…",
+      "offline": "Offline. Deine lokale Sitzung wurde wiederhergestellt. Guthaben und andere Onlinefunktionen sind nach der automatischen Prüfung bei erneuter Verbindung verfügbar.",
+      "back": "Zurück zur Anmeldung",
+      "challenge": "Diese App unterstützt die Sicherheitsprüfung der Plattform noch nicht. Wende dich an die Administration.",
+      "email": "E-Mail",
+      "password": "Passwort",
+      "confirm": "Passwort bestätigen",
+      "emailCode": "Bestätigungscode per E-Mail",
+      "invite": "Einladungscode",
+      "remember": "Angemeldet bleiben",
+      "forgot": "Passwort vergessen?",
+      "agree": "Ich habe die obigen Bedingungen gelesen und stimme ihnen zu",
+      "reconnect": "Erneut mit der Plattform verbinden",
+      "signOutLocal": "Vorheriges lokales Konto abmelden",
+      "noAccount": "Noch kein Konto?",
+      "signup": "Registrieren",
+      "loginTitle": "Bei deinem Konto anmelden",
+      "registerTitle": "Konto erstellen",
+      "resetTitle": "Passwort zurücksetzen",
+      "loginHint": "Melde dich an, um Werkzeuge einzurichten, API-Zugriff anzufordern und Guthaben aufzuladen.",
+      "registerHint": "Registriere dich per E-Mail, um die API zu verwenden.",
+      "resetHint": "Gib deine registrierte E-Mail-Adresse ein, um einen Link zum Zurücksetzen zu erhalten.",
+      "saved": "Passwort gespeichert",
+      "seconds": "{{seconds}} Sek.",
+      "sending": "Wird gesendet…",
+      "sendCode": "Code senden",
+      "sendReset": "E-Mail senden",
+      "register": "Registrieren und anmelden",
+      "login": "Anmelden",
+      "mismatch": "Passwörter stimmen nicht überein",
+      "sent": "Code gesendet. Prüfe deine E-Mails."
+    },
+    "keys": {
+      "title": "API-Verwaltung",
+      "mine": "Meine API-Schlüssel",
+      "copy": "Schlüssel kopieren",
+      "delete": "Löschen",
+      "hint": "Wähle auf der Startseite ein Werkzeug und füge eine Modellgruppe hinzu. AIHub verknüpft automatisch einen verfügbaren API-Schlüssel. Mit /model wechselst du im Agenten das Modell.",
+      "deleteTitle": "API-Schlüssel löschen",
+      "confirmDelete": "Löschen bestätigen",
+      "requestHint": "Fordere einen Schlüssel für dieses Konto an und wähle ihn auf der passenden Gruppenkarte aus.",
+      "name": "Name",
+      "apiName": "API-Name",
+      "example": "Meine Entwicklerwerkzeuge",
+      "service": "Modelldienst",
+      "unavailable": "Keine Modelldienste verfügbar. Wende dich an den Support."
+    },
+    "claudeProgress": {
+      "steps": "Schritte",
+      "elapsed": "Vergangen {{minutes}} Min. {{seconds}} Sek.",
+      "count": "{{done}} / {{total}} bearbeitet · Aktueller Schritt {{percent}} %",
+      "signed": "{{done}} / {{total}} signiert · Aktueller Schritt {{percent}} %",
+      "running": "Läuft · Letzter Fortschritt vor {{seconds}} Sek.",
+      "hint": "Nach einem Claude-Update kann eine erneute Anwendung des chinesischen Sprachpakets nötig sein. Offizielle Konten unterstützen Chinesisch bereits. Der Patch ist vor allem für den API-Modus mit Drittanbietern gedacht."
+    },
+    "pluginDialog": {
+      "progress": "Downloadfortschritt des Plugins",
+      "title": "Codex-Plugins",
+      "close": "Plugin-Verwaltung schließen",
+      "restart": "Starte nach der Installation eine neue Sitzung oder Codex neu. Manche Plugins erfordern eine eigene Anmeldung.",
+      "safety": "Plugins können lokale Dateien lesen oder Code ausführen. Prüfe vor der Installation die Quelle.",
+      "search": "Plugins suchen",
+      "searchHint": "Nach Name oder Zweck suchen",
+      "category": "Plugin-Kategorie",
+      "all": "Alle Kategorien",
+      "loading": "Plugins werden geladen…",
+      "preferencesFailed": "Einstellung konnte nicht gespeichert werden. Plugins starten möglicherweise nicht mit Codex.",
+      "retrySave": "Erneut speichern",
+      "refresh": "Liste aktualisieren",
+      "found": "Gefundene Plugins · {{total}}",
+      "showing": "{{shown}} von {{total}} Plugins angezeigt",
+      "noResults": "Keine passenden Plugins gefunden.",
+      "more": "Mehr Plugins laden"
+    },
+    "support": {
+      "network": "Ergebnis der Netzwerkdiagnose",
+      "copy": "Diagnose kopieren",
+      "contact": "Kontakt",
+      "group": "AIHubMix-Community",
+      "scan": "Scanne den Code mit QQ auf deinem Smartphone, um beizutreten.",
+      "groupId": "Gruppen-ID",
+      "copyId": "Gruppen-ID kopieren",
+      "qrCode": "QR-Code der AIHubMix-QQ-Gruppe",
+      "unavailable": "Weitere Kontaktmöglichkeiten sind derzeit nicht verfügbar.",
+      "loading": "Weitere Kontakte werden geladen…",
+      "failed": "Diagnose unvollständig. Versuche es erneut.",
+      "faq": "Häufige Fragen",
+      "private": "Gib deine API-Schlüssel nicht weiter."
+    },
+    "wallet": {
+      "title": "Guthaben aufladen",
+      "hint": "Guthaben und Schlüsselkontingent werden getrennt erfasst. Erstelle einen Auftrag und scanne den Code zum Bezahlen.",
+      "balance": "Guthaben {{balance}}",
+      "refresh": "Guthaben und Verlauf aktualisieren",
+      "uncertain": "Auftrag unbestätigt. Aktualisiere vor einem neuen Auftrag den Verlauf, um eine doppelte Zahlung zu vermeiden.",
+      "amount": "Aufladebetrag",
+      "presets": "Schnellauswahl",
+      "yuan": "{{amount}} CNY",
+      "limits": "Bereich {{min}}–{{max}} · Gebühr {{fee}}",
+      "unlimited": "Unbegrenzt",
+      "method": "Zahlungsart",
+      "create": "Auftrag erstellen",
+      "pending": "Offene Aufladung ansehen",
+      "order": "Aufladeauftrag",
+      "payAmount": "Zu zahlen {{amount}}",
+      "remaining": "Noch {{seconds}} Sek.",
+      "qr": "QR-Code für die Zahlung",
+      "noPayment": "Zahlungsdetails sind nicht verfügbar. Du kannst den Auftrag stornieren und einen neuen erstellen.",
+      "open": "Zahlungsseite öffnen",
+      "verify": "Zahlung prüfen",
+      "status": "Status aktualisieren",
+      "cancel": "Auftrag stornieren",
+      "back": "Zurück zum Aufladen",
+      "history": "Aufladeverlauf",
+      "empty": "Noch keine Aufladungen",
+      "close": "Schließen",
+      "PENDING": "Zahlung ausstehend",
+      "PAID": "Bezahlt",
+      "RECHARGING": "In Bearbeitung",
+      "COMPLETED": "Abgeschlossen",
+      "CANCELLED": "Storniert",
+      "EXPIRED": "Abgelaufen",
+      "FAILED": "Fehlgeschlagen",
+      "wechat": "WeChat Pay",
+      "alipay": "Alipay"
+    }
   }
 }

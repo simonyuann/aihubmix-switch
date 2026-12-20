@@ -1,3 +1,4 @@
+import { useTranslation } from "react-i18next";
 import { useEffect, useRef, useState } from "react";
 import {
   Dialog,
@@ -17,6 +18,7 @@ export function ApplyApiDialog({
   onClose: () => void;
   onCreated?: () => void;
 }) {
+  const { t } = useTranslation();
   const [groups, setGroups] = useState<GroupInfo[]>([]);
   const [group, setGroup] = useState("");
   const [name, setName] = useState("");
@@ -87,10 +89,8 @@ export function ApplyApiDialog({
     >
       <DialogContent className="w-[calc(100vw-2rem)] overflow-hidden">
         <DialogHeader>
-          <DialogTitle>申请 API</DialogTitle>
-          <DialogDescription>
-            为当前账号申请平台 Key，随后在对应分组卡片中选择此 Key。
-          </DialogDescription>
+          <DialogTitle>{t("simple.applyApi")}</DialogTitle>
+          <DialogDescription>{t("simple.keys.requestHint")}</DialogDescription>
         </DialogHeader>
         <form
           className="min-h-0 space-y-4 overflow-y-auto px-6 pb-6"
@@ -100,19 +100,19 @@ export function ApplyApiDialog({
           }}
         >
           <label className="block space-y-2 text-body">
-            <span>名称</span>
+            <span>{t("simple.keys.name")}</span>
             <Input
-              aria-label="API 名称"
-              placeholder="例如：我的开发工具"
+              aria-label={t("simple.keys.apiName")}
+              placeholder={t("simple.keys.example")}
               value={name}
               onChange={(e) => setName(e.target.value)}
               disabled={busy}
             />
           </label>
           <label className="block space-y-2 text-body">
-            <span>模型服务</span>
+            <span>{t("simple.keys.service")}</span>
             <select
-              aria-label="模型服务"
+              aria-label={t("simple.keys.service")}
               className="h-10 w-full rounded-control border border-border bg-surface px-3"
               value={group}
               onChange={(e) => setGroup(e.target.value)}
@@ -127,7 +127,7 @@ export function ApplyApiDialog({
           </label>
           {!loading && !groups.length && (
             <p className="text-body text-fg-3">
-              当前暂无可申请的模型服务，请联系平台客服。
+              {t("simple.keys.unavailable")}
             </p>
           )}
           {error && (

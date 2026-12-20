@@ -1,3 +1,4 @@
+import { useTranslation } from "react-i18next";
 import { useEffect, useRef, useState } from "react";
 import { ArrowLeft, ArrowRight, Check, Loader2 } from "lucide-react";
 import { Button } from "@/components/ui/button";
@@ -25,6 +26,7 @@ interface AuthSettings {
   agreements?: { title: string; content: string }[];
 }
 export function LoginPage() {
+  const { t } = useTranslation();
   const session = useAccount();
   const { data: windowSettings } = useSettingsQuery();
   const windowControls =
@@ -146,7 +148,7 @@ export function LoginPage() {
     try {
       await dispatch("send-code", { email: email.trim() });
       if (active.current) {
-        setNotice("验证码已发送，请检查邮箱");
+        setNotice(t("simple.auth.sent"));
         setCooldown(60);
       }
     } catch (e) {
@@ -171,7 +173,7 @@ export function LoginPage() {
     setError("");
     setNotice("");
     if (mode === "register" && password !== confirm) {
-      setError("两次输入的密码不一致");
+      setError(t("simple.auth.mismatch"));
       return;
     }
     gate.current = true;
@@ -221,7 +223,9 @@ export function LoginPage() {
       const result = await dispatch<LogoutResult>("logout");
       setError("");
       setNotice(
-        result?.logoutNotice || result?.revocationWarning || "已退出本机旧账号，请重新登录。",
+        result?.logoutNotice ||
+          result?.revocationWarning ||
+          "已退出本机旧账号，请重新登录。",
       );
     } catch (e) {
       setError(friendlyError(e, "退出账号失败，请重试。"));
@@ -232,10 +236,10 @@ export function LoginPage() {
   }
   const title =
     mode === "login"
-      ? "登录你的账户"
+      ? t("simple.auth.loginTitle")
       : mode === "register"
-        ? "创建账户"
-        : "找回密码";
+        ? t("simple.auth.registerTitle")
+        : t("simple.auth.resetTitle");
   return (
     <div className="flex h-screen flex-col overflow-hidden bg-app text-fg-1">
       <div className="flex h-12 shrink-0 items-center">
@@ -266,21 +270,21 @@ export function LoginPage() {
               disabled={busy || sending}
             >
               <ArrowLeft className="me-2 h-4 w-4" />
-              返回登录
+              {t("simple.auth.back")}
             </Button>
           )}
           <h2 className="text-page font-semibold">{title}</h2>
           <p className="mb-7 mt-2 text-body text-fg-3">
             {mode === "login"
-              ? "登录后即可配置工具、申请 API 和充值。"
+              ? t("simple.auth.loginHint")
               : mode === "register"
-                ? "使用邮箱注册，开启你的 API 服务。"
-                : "输入注册邮箱，我们会发送密码重置邮件。"}
+                ? t("simple.auth.registerHint")
+                : t("simple.auth.resetHint")}
           </p>
           {settings?.captchaRequired ? (
             <div className="space-y-4">
               <p className="text-body text-fg-2">
-                平台已开启当前客户端暂不支持的安全验证，请联系管理员。
+                {t("simple.auth.challenge")}
               </p>
             </div>
           ) : (
@@ -292,9 +296,9 @@ export function LoginPage() {
               }}
             >
               <label className="block space-y-2 text-body">
-                <span>邮箱</span>
+                <span>{t("simple.auth.email")}</span>
                 <Input
-                  aria-label="邮箱"
+                  aria-label={t("simple.auth.email")}
                   type="email"
                   autoComplete="username"
                   placeholder="you@example.com"
@@ -310,9 +314,9 @@ export function LoginPage() {
               </label>
               {mode !== "forgot" && (
                 <label className="block space-y-2 text-body">
-                  <span>密码</span>
+                  <span>{t("simple.auth.password")}</span>
                   <Input
-                    aria-label="密码"
+                    aria-label={t("simple.auth.password")}
                     type="password"
                     autoComplete={
                       mode === "register" ? "new-password" : "current-password"
@@ -324,7 +328,9 @@ export function LoginPage() {
                       setPassword(e.target.value);
                     }}
                     placeholder={
-                      savedPasswordAvailable ? "已记住密码" : undefined
+                      savedPasswordAvailable
+                        ? t("simple.auth.saved")
+                        : undefined
                     }
                     required={!savedPasswordAvailable}
                     disabled={busy}
@@ -334,9 +340,9 @@ export function LoginPage() {
               {mode === "register" && (
                 <>
                   <label className="block space-y-2 text-body">
-                    <span>确认密码</span>
+                    <span>{t("simple.auth.confirm")}</span>
                     <Input
-                      aria-label="确认密码"
+                      aria-label={t("simple.auth.confirm")}
                       type="password"
                       autoComplete="new-password"
                       minLength={8}
@@ -348,10 +354,10 @@ export function LoginPage() {
                   </label>
                   {settings?.emailVerifyEnabled && (
                     <label className="block space-y-2 text-body">
-                      <span>邮箱验证码</span>
+                      <span>{t("simple.auth.emailCode")}</span>
                       <div className="flex gap-2">
                         <Input
-                          aria-label="邮箱验证码"
+                          aria-label={t("simple.auth.emailCode")}
                           autoComplete="one-time-code"
                           value={code}
                           onChange={(e) => setCode(e.target.value)}
@@ -367,18 +373,18 @@ export function LoginPage() {
                           }
                         >
                           {cooldown > 0
-                            ? `${cooldown} 秒`
+                            ? t("simple.auth.seconds", { seconds: cooldown })
                             : sending
-                              ? "发送中…"
-                              : "发送验证码"}
+                              ? t("simple.auth.sending")
+                              : t("simple.auth.sendCode")}
                         </Button>
                       </div>
                     </label>
                   )}
                   {settings?.invitationCodeEnabled && (
                     <Input
-                      aria-label="邀请码"
-                      placeholder="邀请码"
+                      aria-label={t("simple.auth.invite")}
+                      placeholder={t("simple.auth.invite")}
                       required
                       value={invitation}
                       onChange={(e) => setInvitation(e.target.value)}
@@ -396,7 +402,7 @@ export function LoginPage() {
                       disabled={busy || forgetting}
                       onChange={(e) => void changeRemember(e.target.checked)}
                     />
-                    记住我
+                    {t("simple.auth.remember")}
                   </label>
                   <button
                     type="button"
@@ -404,7 +410,7 @@ export function LoginPage() {
                     className="text-caption text-fg-2 hover:text-action disabled:opacity-40"
                     onClick={() => changeMode("forgot")}
                   >
-                    忘记密码？
+                    {t("simple.auth.forgot")}
                   </button>
                 </div>
               )}
@@ -430,7 +436,7 @@ export function LoginPage() {
                       onChange={(e) => setAccepted(e.target.checked)}
                       required
                     />
-                    我已阅读并同意以上协议
+                    {t("simple.auth.agree")}
                   </label>
                 </section>
               )}
@@ -450,10 +456,10 @@ export function LoginPage() {
                   <Loader2 className="me-2 h-4 w-4 animate-spin" />
                 ) : null}
                 {mode === "forgot"
-                  ? "发送重置邮件"
+                  ? t("simple.auth.sendReset")
                   : mode === "register"
-                    ? "注册并登录"
-                    : "登录"}
+                    ? t("simple.auth.register")
+                    : t("simple.auth.login")}
                 {!busy && <ArrowRight className="ms-2 h-4 w-4" />}
               </Button>
             </form>
@@ -465,7 +471,7 @@ export function LoginPage() {
               disabled={settingsLoading || busy || sending}
               onClick={() => setSettingsAttempt((value) => value + 1)}
             >
-              重新连接平台
+              {t("simple.auth.reconnect")}
             </Button>
           )}
           {(error || session.error) && (
@@ -481,7 +487,7 @@ export function LoginPage() {
               disabled={busy}
               onClick={() => void clearPreviousAccount()}
             >
-              退出本机旧账号
+              {t("simple.auth.signOutLocal")}
             </Button>
           )}
           {notice && (
@@ -492,14 +498,14 @@ export function LoginPage() {
           )}
           {mode === "login" && (
             <p className="mt-7 text-center text-body text-fg-3">
-              还没有账户？{" "}
+              {t("simple.auth.noAccount")}{" "}
               <button
                 type="button"
                 className="font-medium text-action disabled:opacity-40"
                 onClick={() => changeMode("register")}
                 disabled={busy || !settings?.registrationEnabled}
               >
-                立即注册
+                {t("simple.auth.signup")}
               </button>
             </p>
           )}

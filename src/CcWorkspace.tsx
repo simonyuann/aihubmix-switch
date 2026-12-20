@@ -1646,7 +1646,7 @@ function CcWorkspace() {
                 size="regular"
                 onClick={() => setShowPlatformGroups(true)}
               >
-                平台分组
+                {t("simple.platformGroup")}
               </Button>
             </>
           )}
@@ -2073,7 +2073,9 @@ function CcWorkspace() {
       return (
         <SettingsPage
           activeApp={activeApp}
-          appsUpdateAvailable={checkToolUpdatesOnStartup && toolUpdatesAvailable}
+          appsUpdateAvailable={
+            checkToolUpdatesOnStartup && toolUpdatesAvailable
+          }
           section={settingsSection}
           appConfigScrollTarget={appConfigScrollTarget}
           onImportSuccess={handleImportSuccess}

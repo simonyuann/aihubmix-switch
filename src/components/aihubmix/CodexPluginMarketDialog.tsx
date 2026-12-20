@@ -1,3 +1,4 @@
+import { useTranslation } from "react-i18next";
 import {
   useCallback,
   useEffect,
@@ -126,6 +127,7 @@ export function CodexPluginMarketDialog({
 }
 
 function PluginMarketContent() {
+  const { t } = useTranslation();
   const searchInput = useRef<HTMLInputElement>(null);
   const [catalog, setCatalog] = useState<CodexPluginCatalog | null>(null);
   const [query, setQuery] = useState("");
@@ -322,14 +324,14 @@ function PluginMarketContent() {
     >
       <DialogHeader>
         <div className="flex items-center justify-between gap-3">
-          <DialogTitle>Codex 插件</DialogTitle>
+          <DialogTitle>{t("simple.pluginDialog.title")}</DialogTitle>
           <DialogClose asChild>
             <Button
               type="button"
               variant="ghost"
               size="icon"
-              aria-label="关闭插件管理"
-              title="关闭插件管理"
+              aria-label={t("simple.pluginDialog.close")}
+              title={t("simple.pluginDialog.close")}
               disabled={!!busy && !task}
             >
               <X aria-hidden="true" className="h-4 w-4" />
@@ -337,10 +339,10 @@ function PluginMarketContent() {
           </DialogClose>
         </div>
         <DialogDescription>
-          安装后新建会话或重启 Codex；部分插件需要单独登录。
+          {t("simple.pluginDialog.restart")}
         </DialogDescription>
         <p className="text-caption text-fg-3">
-          插件可能读取本机文件或运行代码，安装前请确认来源。
+          {t("simple.pluginDialog.safety")}
         </p>
       </DialogHeader>
       <div className="min-h-0 space-y-3 overflow-y-auto px-6 pb-6">
@@ -351,8 +353,8 @@ function PluginMarketContent() {
           />
           <Input
             ref={searchInput}
-            aria-label="搜索插件"
-            placeholder="搜索插件名称或用途"
+            aria-label={t("simple.pluginDialog.search")}
+            placeholder={t("simple.pluginDialog.searchHint")}
             className="pl-9"
             value={query}
             onChange={(event) => {
@@ -363,7 +365,7 @@ function PluginMarketContent() {
         </label>
         <div className="flex flex-wrap items-center gap-2">
           <select
-            aria-label="插件分类"
+            aria-label={t("simple.pluginDialog.category")}
             className="h-8 min-w-32 rounded-control border border-border bg-surface px-2 text-caption text-fg-1"
             value={category}
             onChange={(event) => {
@@ -371,7 +373,7 @@ function PluginMarketContent() {
               setVisibleCount(80);
             }}
           >
-            <option value="">全部分类</option>
+            <option value="">{t("simple.pluginDialog.all")}</option>
             {officialCategories.map(([slug, label]) => (
               <option key={slug} value={slug}>
                 {label}
@@ -390,7 +392,7 @@ function PluginMarketContent() {
         </div>
         {loading && !task && (
           <p role="status" className="text-body text-fg-3">
-            正在加载插件列表…
+            {t("simple.pluginDialog.loading")}
           </p>
         )}
         {task && (
@@ -416,7 +418,7 @@ function PluginMarketContent() {
             role="alert"
             className="flex flex-wrap items-center gap-2 text-caption text-destructive"
           >
-            启用偏好保存失败，插件可能不会随 Codex 启动。
+            {t("simple.pluginDialog.preferencesFailed")}
             <Button
               variant="outline"
               size="compact"
@@ -428,7 +430,7 @@ function PluginMarketContent() {
                 }
               }}
             >
-              重试保存
+              {t("simple.pluginDialog.retrySave")}
             </Button>
           </div>
         )}
@@ -444,7 +446,7 @@ function PluginMarketContent() {
               onClick={() => void reload()}
               disabled={!!busy || loading}
             >
-              刷新列表
+              {t("simple.pluginDialog.refresh")}
             </Button>
           </div>
         )}
@@ -456,14 +458,16 @@ function PluginMarketContent() {
         {!loading && catalog && (
           <>
             <p className="text-caption text-fg-3">
-              找到 {matches.length} 个插件
               {matches.length > visibleCount
-                ? `，已显示 ${visibleCount} 个`
-                : ""}
+                ? t("simple.pluginDialog.showing", {
+                    total: matches.length,
+                    shown: visibleCount,
+                  })
+                : t("simple.pluginDialog.found", { total: matches.length })}
             </p>
             {!matches.length && (
               <p className="py-6 text-center text-body text-fg-3">
-                没有找到匹配的插件。
+                {t("simple.pluginDialog.noResults")}
               </p>
             )}
             <ul
@@ -514,7 +518,7 @@ function PluginMarketContent() {
                 className="w-full"
                 onClick={() => setVisibleCount((count) => count + 80)}
               >
-                加载更多插件
+                {t("simple.pluginDialog.more")}
               </Button>
             )}
           </>
