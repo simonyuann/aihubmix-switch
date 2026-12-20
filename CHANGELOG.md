@@ -1,5 +1,16 @@
 # Changelog
 
+## AIHub Switch [1.3.0](docs/releases/v1.3.0.md)
+
+- Choose a desktop program from the home page and see local routing status alongside the active group.
+- Manage Codex and Claude Desktop separately in the redesigned settings. The Codex configuration directory now displays the active path.
+- Refresh the Codex model menu for the selected group and keep full GPT labels visible.
+- Switch image models directly from the active group and select a replacement before removing that group.
+
+See [AIHub Switch releases](https://github.com/simonyuann/aihubmix-switch/releases) for installers and earlier versions.
+
+## Upstream CC Switch history
+
 All notable changes to CC Switch will be documented in this file.
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
