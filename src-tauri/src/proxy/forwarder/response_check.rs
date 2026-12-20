@@ -609,7 +609,9 @@ pub(super) async fn upstream_error(
     let until = deadline.map_or(limit, |at| at.min(limit));
     let raw = match tokio::time::timeout_at(until, read).await {
         Ok(Ok(raw)) => raw,
-        Ok(Err(error)) if !matches!(error, ProxyError::ForwardFailed(_) | ProxyError::Timeout(_)) => {
+        Ok(Err(error))
+            if !matches!(error, ProxyError::ForwardFailed(_) | ProxyError::Timeout(_)) =>
+        {
             return Err(error);
         }
         _ if !method.is_safe() => return Err(ProxyError::DeliveryUnknown),

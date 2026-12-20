@@ -454,7 +454,9 @@ fn cleanup_dsh_account(
     // Serialize with DSH native provider mutations, while the dispatch still
     // holds the account lock. Files are held locked through the DB commit.
     let _guard = futures::executor::block_on(state.proxy_service.lock_switch_for_app("dsh"));
-    let rows = state.db.get_all_providers(&crate::app_config::AppType::Dsh)?;
+    let rows = state
+        .db
+        .get_all_providers(&crate::app_config::AppType::Dsh)?;
     let base_id = format!("aihubmix-dsh-account-{user}");
     let prefix = format!("{base_id}-service-");
     for (id, p) in &rows {
@@ -676,8 +678,14 @@ mod wallet_tests {
         let config = "model_provider = 'custom'\n[model_providers.custom]\nbase_url = 'https://csmy.fun/v1'\nexperimental_bearer_token = 'fixture-key'\n";
         card.settings_config["config"] =
             serde_json::json!(config.replace("csmy.fun/v1", "csmy.fun:23457/v1"));
-        state.db.save_provider(&crate::app_config::AppType::Codex, &card).unwrap();
-        state.db.set_current_provider(&crate::app_config::AppType::Codex, &card.id).unwrap();
+        state
+            .db
+            .save_provider(&crate::app_config::AppType::Codex, &card)
+            .unwrap();
+        state
+            .db
+            .set_current_provider(&crate::app_config::AppType::Codex, &card.id)
+            .unwrap();
         let gemini = draft::catalog(
             "gemini",
             "gemini",
@@ -689,8 +697,14 @@ mod wallet_tests {
             "aihubmix-gemini-account-1-service-7",
         )
         .unwrap();
-        state.db.save_provider(&crate::app_config::AppType::Gemini, &gemini).unwrap();
-        state.db.set_current_provider(&crate::app_config::AppType::Gemini, &gemini.id).unwrap();
+        state
+            .db
+            .save_provider(&crate::app_config::AppType::Gemini, &gemini)
+            .unwrap();
+        state
+            .db
+            .set_current_provider(&crate::app_config::AppType::Gemini, &gemini.id)
+            .unwrap();
         let env = crate::gemini_config::get_gemini_env_path();
         assert_eq!(env, temp.path().join(".gemini/.env"));
         std::fs::create_dir_all(env.parent().unwrap()).unwrap();
@@ -719,7 +733,10 @@ mod wallet_tests {
                 .is_none()
         );
         // Upgrade a device whose previous client cleared credentials but kept its selection.
-        state.db.set_current_provider(&crate::app_config::AppType::Codex, &card.id).unwrap();
+        state
+            .db
+            .set_current_provider(&crate::app_config::AppType::Codex, &card.id)
+            .unwrap();
         crate::product_policy::set_account(818);
         crate::product_policy::set_session(1);
         let detached = std::fs::read_to_string(&live).unwrap();
@@ -826,7 +843,11 @@ mod wallet_tests {
             id,
             Some(provider.settings_config.clone()),
             true,
-            || state.db.save_provider(&crate::app_config::AppType::Dsh, &provider),
+            || {
+                state
+                    .db
+                    .save_provider(&crate::app_config::AppType::Dsh, &provider)
+            },
         )
         .unwrap();
         cleanup_dsh_account(&state, 1).unwrap();
@@ -871,7 +892,10 @@ mod wallet_tests {
         let state = crate::store::AppState::new(std::sync::Arc::new(
             crate::database::Database::memory().unwrap(),
         ));
-        state.db.save_provider(&crate::app_config::AppType::Dsh, &provider).unwrap();
+        state
+            .db
+            .save_provider(&crate::app_config::AppType::Dsh, &provider)
+            .unwrap();
         assert!(cleanup_dsh_account(&state, 1).is_err());
         assert_eq!(
             state

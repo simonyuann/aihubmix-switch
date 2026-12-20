@@ -472,8 +472,7 @@ mod tests {
             true,
             2
         ));
-        let seed = crate::database::official_seed_for_app(&app)
-            .expect("Codex official seed");
+        let seed = crate::database::official_seed_for_app(&app).expect("Codex official seed");
         let mut official = Provider::with_id(
             seed.id.into(),
             seed.name.into(),

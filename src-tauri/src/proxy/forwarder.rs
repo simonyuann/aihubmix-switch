@@ -2819,8 +2819,8 @@ impl RequestForwarder {
             is_copilot,
         );
 
-        let error_body_deadline = tokio::time::Instant::now()
-            + self.copilot_auto_timeout_budget(request_is_streaming);
+        let error_body_deadline =
+            tokio::time::Instant::now() + self.copilot_auto_timeout_budget(request_is_streaming);
         let mut response = self
             .send_upstream(
                 &url,
@@ -2852,7 +2852,8 @@ impl RequestForwarder {
         // named field and retry the same route once before normal response handling.
         if let Some((mut retry_body, retry_headers)) = optional_param_retry {
             if matches!(response.status().as_u16(), 400 | 422) {
-                let err = upstream_error(response, auto_deadline, error_body_deadline, method).await?;
+                let err =
+                    upstream_error(response, auto_deadline, error_body_deadline, method).await?;
                 let field = match &err {
                     ProxyError::UpstreamError { status, body } => {
                         rejected_optional_sampling_param(*status, body.as_deref())
@@ -2907,10 +2908,7 @@ impl RequestForwarder {
         // A broken body after response headers says nothing about whether
         // the upstream already generated the result or charged the account.
         let response_read_error = |error| match error {
-            ProxyError::ForwardFailed(_)
-            | ProxyError::Timeout(_)
-                if !method.is_safe() =>
-            {
+            ProxyError::ForwardFailed(_) | ProxyError::Timeout(_) if !method.is_safe() => {
                 ProxyError::DeliveryUnknown
             }
             other => other,
@@ -2942,7 +2940,8 @@ impl RequestForwarder {
                     opaque_state_request.as_ref(),
                     auto_deadline,
                 )
-                .await.map_err(response_read_error)?;
+                .await
+                .map_err(response_read_error)?;
             if let Some(wire) = stream_mode_wire {
                 response = upstream_stream_mode::restore_client_shape(
                     response,
@@ -2950,7 +2949,8 @@ impl RequestForwarder {
                     wire,
                     Some(self.non_streaming_timeout),
                 )
-                .await.map_err(response_read_error)?;
+                .await
+                .map_err(response_read_error)?;
             }
             if let Some(route) = auto_route {
                 if route.compaction {

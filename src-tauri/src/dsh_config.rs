@@ -2375,7 +2375,8 @@ mod tests {
             live_config_managed: Some(true),
             ..Default::default()
         });
-        db.save_provider(&crate::app_config::AppType::Dsh, &provider).unwrap();
+        db.save_provider(&crate::app_config::AppType::Dsh, &provider)
+            .unwrap();
         assert!(db
             .detach_dsh_platform_providers(&[id.into(), "missing".into()])
             .is_err());
@@ -3164,7 +3165,10 @@ mod tests {
                 live_config_managed: Some(managed),
                 ..Default::default()
             });
-            state.db.save_provider(&crate::app_config::AppType::Dsh, &provider).unwrap();
+            state
+                .db
+                .save_provider(&crate::app_config::AppType::Dsh, &provider)
+                .unwrap();
         }
         for (id, enabled) in [("fetch", true), ("disabled", false)] {
             state

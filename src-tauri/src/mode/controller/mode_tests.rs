@@ -7405,9 +7405,8 @@ async fn reenable_current_platform_group_repairs_legacy_codex_config() {
 
     let _fixture = Home::new();
     let jwt_head = URL_SAFE_NO_PAD.encode(br#"{"alg":"none"}"#);
-    let jwt_body = URL_SAFE_NO_PAD.encode(
-        json!({"https://api.openai.com/auth":{"chatgpt_plan_type":"plus"}}).to_string(),
-    );
+    let jwt_body = URL_SAFE_NO_PAD
+        .encode(json!({"https://api.openai.com/auth":{"chatgpt_plan_type":"plus"}}).to_string());
     let official = json!({"auth_mode":"chatgpt","OPENAI_API_KEY":null,"tokens":{
         "id_token":format!("{jwt_head}.{jwt_body}.signature"),
         "access_token":"fixture-official","refresh_token":"fixture-refresh",
@@ -7508,12 +7507,22 @@ async fn reenable_current_platform_group_repairs_legacy_codex_config() {
     // both the existing DB row and the live files.
     let active_manual = format!("profile = 'saved'\n{manual_config}");
     fs::write(&config_path, &active_manual).unwrap();
-    let old_row = state.db.get_provider_by_id(id, &crate::app_config::AppType::Codex).unwrap().unwrap();
+    let old_row = state
+        .db
+        .get_provider_by_id(id, &crate::app_config::AppType::Codex)
+        .unwrap()
+        .unwrap();
     let error = ProviderService::update(&state, AppType::Codex, None, provider).unwrap_err();
     assert!(!error.to_string().contains("fixture-platform-key"));
     assert_eq!(
-        serde_json::to_value(state.db.get_provider_by_id(id, &crate::app_config::AppType::Codex).unwrap().unwrap())
-            .unwrap(),
+        serde_json::to_value(
+            state
+                .db
+                .get_provider_by_id(id, &crate::app_config::AppType::Codex)
+                .unwrap()
+                .unwrap()
+        )
+        .unwrap(),
         serde_json::to_value(old_row).unwrap()
     );
     assert_eq!(fs::read_to_string(&config_path).unwrap(), active_manual);
@@ -7579,8 +7588,7 @@ async fn free_official_login_image_route_restores_after_switch_and_migration() {
         let login = json!({"auth_mode":"chatgpt","OPENAI_API_KEY":null,
             "tokens":{"id_token":format!("{header}.{claims}.signature"),"access_token":"fixture-login",
                 "refresh_token":"fixture-refresh","account_id":"fixture-account"}});
-        crate::codex_config::write_codex_live_atomic(&login, Some("model = 'gpt-5.5'\n"))
-            .unwrap();
+        crate::codex_config::write_codex_live_atomic(&login, Some("model = 'gpt-5.5'\n")).unwrap();
         crate::settings::update_settings(crate::settings::AppSettings {
             preserve_codex_official_auth_on_switch: preserve,
             ..Default::default()

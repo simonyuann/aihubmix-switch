@@ -227,9 +227,10 @@ pub(super) fn sync_openai_models(settings: &mut Value, listing: &Value) -> bool 
                 .get(model.id.as_str())
                 .map(|row| (*row).clone())
                 .unwrap_or_else(|| json!({}));
-            if let (Some(target), Some(source)) =
-                (row.as_object_mut(), codex_model_row(model, true).as_object())
-            {
+            if let (Some(target), Some(source)) = (
+                row.as_object_mut(),
+                codex_model_row(model, true).as_object(),
+            ) {
                 target.insert("model".into(), json!(model.id));
                 for (key, value) in source {
                     target.insert(key.clone(), value.clone());
@@ -279,12 +280,7 @@ pub(crate) fn normalize_openai_chat_menu(catalog: &mut Value, settings: &Value) 
         .as_array()
         .into_iter()
         .flatten()
-        .filter_map(|row| {
-            Some((
-                row["model"].as_str()?,
-                row["displayName"].as_str()?,
-            ))
-        })
+        .filter_map(|row| Some((row["model"].as_str()?, row["displayName"].as_str()?)))
         .collect();
     let saved_ids: std::collections::HashSet<_> = settings["modelCatalog"]["models"]
         .as_array()

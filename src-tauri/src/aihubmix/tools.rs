@@ -1120,7 +1120,10 @@ mod tests {
             )
         };
         let old = row("fixture-old");
-        state.db.save_provider(&crate::app_config::AppType::Codex, &old).unwrap();
+        state
+            .db
+            .save_provider(&crate::app_config::AppType::Codex, &old)
+            .unwrap();
         store.settings.service_key_ids.insert(id.clone(), 7);
         std::fs::create_dir(dir.path().join("state-v2.json")).unwrap();
         let err = save_bound_provider(&state, &AppType::Codex, &mut store, row("fixture-new"), 8)
@@ -1128,7 +1131,11 @@ mod tests {
             .unwrap_err();
         assert!(err.contains("无法写入"), "{err}");
         assert_eq!(store.settings.service_key_ids.get(&id), Some(&7));
-        let saved = state.db.get_provider_by_id(&id, &crate::app_config::AppType::Codex).unwrap().unwrap();
+        let saved = state
+            .db
+            .get_provider_by_id(&id, &crate::app_config::AppType::Codex)
+            .unwrap()
+            .unwrap();
         assert_eq!(saved.settings_config["auth"], old.settings_config["auth"]);
     }
 

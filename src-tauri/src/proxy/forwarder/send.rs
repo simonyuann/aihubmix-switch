@@ -104,7 +104,9 @@ impl RequestForwarder {
                 let send = request.body(body.clone()).send();
                 match send_awaiting_headers(send, header_deadline).await {
                     Ok(response) => break Ok(response),
-                    Err(SendError::FirstByteTimeout) if !method.is_safe() => break Err(ProxyError::DeliveryUnknown),
+                    Err(SendError::FirstByteTimeout) if !method.is_safe() => {
+                        break Err(ProxyError::DeliveryUnknown)
+                    }
                     Err(SendError::FirstByteTimeout) => {
                         break Err(ProxyError::Timeout(format!(
                             "流式响应首包超时: {}s（上游未返回响应头）",
@@ -128,7 +130,9 @@ impl RequestForwarder {
                                 client = fresh;
                                 candidate_generation = Some(seen_generation);
                             }
-                            None if !method.is_safe() && !error.is_connect() => break Err(ProxyError::DeliveryUnknown),
+                            None if !method.is_safe() && !error.is_connect() => {
+                                break Err(ProxyError::DeliveryUnknown)
+                            }
                             None => break Err(map_reqwest_send_error(error)),
                         }
                     }
@@ -159,7 +163,11 @@ impl RequestForwarder {
                 tokio::time::timeout_at(deadline, send)
                     .await
                     .map_err(|_| {
-                        if method.is_safe() { ProxyError::Timeout("Upstream response header deadline elapsed".into()) } else { ProxyError::DeliveryUnknown }
+                        if method.is_safe() {
+                            ProxyError::Timeout("Upstream response header deadline elapsed".into())
+                        } else {
+                            ProxyError::DeliveryUnknown
+                        }
                     })??
             } else {
                 send.await?

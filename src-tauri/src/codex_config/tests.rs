@@ -4699,9 +4699,7 @@ fn aihubmix_terra_exposes_full_reasoning_and_fast_only_on_our_gateway() {
         {"model": "gpt-6.1-sol"}
     ]}});
     let config = |base: &str| {
-        format!(
-            "model_provider = \"custom\"\n[model_providers.custom]\nbase_url = \"{base}\"\n"
-        )
+        format!("model_provider = \"custom\"\n[model_providers.custom]\nbase_url = \"{base}\"\n")
     };
     let generate = |base: &str| {
         codex_model_catalog_from_settings(

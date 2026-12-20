@@ -88,6 +88,10 @@ it("translates the open installer without changing the selected app, commands or
     </I18nextProvider>
   ));
   const dialog = within(screen.getByRole("dialog"));
+  // Windows waits for a detected or explicitly selected environment.
+  if (dialog.queryByText("appsPage.installEnvironmentPending")) {
+    await user.click(dialog.getByRole("button", { name: "Windows" }));
+  }
   const copy = dialog.getByRole("button", { name: "common.copy npx (Web UI)" });
   // With no resources loaded, use the catalog names, including for accessible actions.
   expect(dialog.getByText("From source")).toBeVisible();

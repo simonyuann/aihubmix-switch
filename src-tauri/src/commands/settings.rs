@@ -506,7 +506,9 @@ pub async fn install_update_and_restart(app: AppHandle) -> Result<bool, String> 
         }
     };
     if let Some(bytes) = crate::app_update::pending_bytes_for(&update.version) {
-        update.verify(&bytes).map_err(|error| format!("更新签名校验失败: {error}"))?;
+        update
+            .verify(&bytes)
+            .map_err(|error| format!("更新签名校验失败: {error}"))?;
         return install_and_restart(app, update, bytes).await;
     }
 

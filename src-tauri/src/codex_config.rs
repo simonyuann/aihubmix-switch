@@ -2638,7 +2638,10 @@ fn first_bundled_catalog<T>(
     let mut failure = None;
     for (candidate, version) in ordered {
         let candidate_label = candidate.to_string_lossy();
-        let output = match crate::commands::probe_command_output(codex_bundled_models_command(&candidate, login_path), std::time::Duration::from_secs(10)) {
+        let output = match crate::commands::probe_command_output(
+            codex_bundled_models_command(&candidate, login_path),
+            std::time::Duration::from_secs(10),
+        ) {
             Ok(output) => output,
             Err(err) if err.kind() == std::io::ErrorKind::NotFound => continue,
             Err(err) if err.kind() == std::io::ErrorKind::TimedOut => {
@@ -3535,7 +3538,9 @@ fn codex_catalog_from_specs_for_row(
             if let (Some(official), Some(obj)) = (found, entry.as_object_mut()) {
                 let overridden = apply_codex_reasoning_level_override(
                     obj,
-                    official.get("default_reasoning_level").and_then(Value::as_str),
+                    official
+                        .get("default_reasoning_level")
+                        .and_then(Value::as_str),
                     spec,
                 );
                 if overridden && profile == CodexCatalogToolProfile::NativeResponses {

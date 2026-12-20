@@ -805,7 +805,9 @@ fn clear_detached_pointer(state: &AppState) -> Result<(), AppError> {
 }
 
 fn verify_detached_credentials(state: &AppState, user: i64) -> Result<(), AppError> {
-    let providers = state.db.get_all_providers(&crate::app_config::AppType::Codex)?;
+    let providers = state
+        .db
+        .get_all_providers(&crate::app_config::AppType::Codex)?;
     let keys: Vec<String> = providers
         .values()
         .filter(|provider| account_id(&provider.id) == Some(user))
@@ -1001,8 +1003,10 @@ impl LivePatch for ChatMenuPatch<'_> {
         {
             return Ok(bytes.to_vec());
         }
-        let current_ids: std::collections::HashSet<_> =
-            saved.iter().filter_map(|model| model["model"].as_str()).collect();
+        let current_ids: std::collections::HashSet<_> = saved
+            .iter()
+            .filter_map(|model| model["model"].as_str())
+            .collect();
         let missing: Vec<_> = current_ids
             .iter()
             .filter(|id| !rows.iter().any(|row| row["slug"] == **id))
@@ -1141,10 +1145,8 @@ pub(super) fn migrate_with_menu(
                 && update.previous == provider.settings_config
         }) {
             previous_settings = Some(update.previous);
-            updated = super::draft::sync_openai_models(
-                &mut provider.settings_config,
-                &update.listing,
-            );
+            updated =
+                super::draft::sync_openai_models(&mut provider.settings_config, &update.listing);
         }
         menu_patch = ChatMenuPatch {
             current: &provider.settings_config,

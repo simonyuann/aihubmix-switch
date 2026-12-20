@@ -6161,7 +6161,9 @@ impl ProviderService {
                 Err(error) => {
                     log::warn!("Not merging native {app_type:?} providers: {error}");
                     let mut rows = state.db.get_provider_rows(&app_type)?.readable;
-                    rows.retain(|_, provider| crate::product_policy::visible_provider(&app_type, provider));
+                    rows.retain(|_, provider| {
+                        crate::product_policy::visible_provider(&app_type, provider)
+                    });
                     return Ok(rows);
                 }
             };
