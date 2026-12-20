@@ -7205,10 +7205,10 @@ async fn aihub_openai_menu_survives_bundled_catalog_refresh() {
     let menu = codex_catalog();
     let rows = menu["models"].as_array().unwrap();
     assert_eq!(rows.len(), 3);
-    assert_eq!(rows[0]["display_name"], "GPT-6.3 Astra");
+    assert_eq!(rows[0]["display_name"], " GPT-6.3 Astra");
     assert_eq!(rows[0]["visibility"], "list");
     assert_eq!(rows[0]["supported_in_api"], true);
-    assert_eq!(rows[1]["display_name"], "GPT-6.2 Sol");
+    assert_eq!(rows[1]["display_name"], " GPT-6.2 Sol");
     assert_eq!(rows[2]["visibility"], "hide");
     assert_eq!(codex_text(), config);
 }

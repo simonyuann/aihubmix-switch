@@ -928,7 +928,6 @@ pub(super) async fn fetch_menu_update(
     if !crate::product_policy::signed_in_as(user)
         || !crate::product_policy::own_provider_for_account(&app, &provider, user)
         || !supported(&provider)
-        || super::draft::missing_openai_models(&provider.settings_config).is_empty()
         || (crate::mode::current::is_proxy(&app) && crate::mode::stack::stack_mode_now(&app))
     {
         return None;
@@ -947,6 +946,9 @@ pub(super) async fn fetch_menu_update(
         .ok()?;
     let status = response.status().as_u16();
     let listing = super::service::unwrap_response(status, response.json().await.ok()?).ok()?;
+    if super::service::parse_models(&listing).is_empty() {
+        return None;
+    }
     Some(MenuUpdate {
         provider_id: provider.id,
         previous: provider.settings_config,
@@ -956,7 +958,10 @@ pub(super) async fn fetch_menu_update(
 
 /// Upgrade the menu already projected by this card. External catalogs and rows
 /// belonging to another provider must survive an application update untouched.
-struct ChatMenuPatch<'a>(&'a serde_json::Value);
+struct ChatMenuPatch<'a> {
+    current: &'a serde_json::Value,
+    previous: Option<&'a serde_json::Value>,
+}
 
 impl LivePatch for ChatMenuPatch<'_> {
     fn apply(&self, _path: &Path, pre: Option<&[u8]>) -> Result<Vec<u8>, LiveWriteError> {
@@ -972,14 +977,23 @@ impl LivePatch for ChatMenuPatch<'_> {
             return Ok(bytes.to_vec());
         };
         let Some(saved) = self
-            .0
+            .current
             .pointer("/modelCatalog/models")
             .and_then(|v| v.as_array())
         else {
             return Ok(bytes.to_vec());
         };
-        let owned: std::collections::HashSet<_> =
+        let mut owned: std::collections::HashSet<_> =
             saved.iter().filter_map(|m| m["model"].as_str()).collect();
+        if let Some(previous) = self.previous {
+            owned.extend(
+                previous["modelCatalog"]["models"]
+                    .as_array()
+                    .into_iter()
+                    .flatten()
+                    .filter_map(|model| model["model"].as_str()),
+            );
+        }
         if rows.is_empty()
             || !rows
                 .iter()
@@ -987,15 +1001,17 @@ impl LivePatch for ChatMenuPatch<'_> {
         {
             return Ok(bytes.to_vec());
         }
-        let missing: Vec<_> = super::draft::OPENAI_ORDER
+        let current_ids: std::collections::HashSet<_> =
+            saved.iter().filter_map(|model| model["model"].as_str()).collect();
+        let missing: Vec<_> = current_ids
             .iter()
-            .map(|(id, _)| *id)
-            .filter(|id| owned.contains(id) && !rows.iter().any(|row| row["slug"] == *id))
+            .filter(|id| !rows.iter().any(|row| row["slug"] == **id))
+            .copied()
             .collect();
         if !missing.is_empty() {
             let planned = crate::codex_config::plan_codex_model_catalog(
-                self.0,
-                self.0["config"].as_str().unwrap_or_default(),
+                self.current,
+                self.current["config"].as_str().unwrap_or_default(),
                 crate::codex_config::CodexCatalogToolProfile::NativeResponses,
             );
             if let Some(menu) = planned.ok().and_then(|plan| plan.catalog) {
@@ -1009,7 +1025,7 @@ impl LivePatch for ChatMenuPatch<'_> {
                 }
             }
         }
-        super::normalize_openai_chat_menu(&mut catalog, self.0);
+        super::normalize_openai_chat_menu(&mut catalog, self.current);
         if catalog == before {
             return Ok(bytes.to_vec());
         }
@@ -1105,6 +1121,7 @@ pub(super) fn migrate_with_menu(
         return Ok(());
     }
     let write = crate::mode::operation::AppWrite::begin(&state.db, app.as_str())?;
+    let mut previous_settings = None;
     let menu_patch;
     let mut updated = false;
     let mut changes = vec![crate::mode::operation::FileChange {
@@ -1123,10 +1140,16 @@ pub(super) fn migrate_with_menu(
                 && update.provider_id == provider.id
                 && update.previous == provider.settings_config
         }) {
-            updated =
-                super::draft::add_openai_models(&mut provider.settings_config, &update.listing);
+            previous_settings = Some(update.previous);
+            updated = super::draft::sync_openai_models(
+                &mut provider.settings_config,
+                &update.listing,
+            );
         }
-        menu_patch = ChatMenuPatch(&provider.settings_config);
+        menu_patch = ChatMenuPatch {
+            current: &provider.settings_config,
+            previous: previous_settings.as_ref(),
+        };
         changes.push(crate::mode::operation::FileChange {
             file: crate::live::engine::LiveFile::shared(catalog_path),
             patch: &menu_patch,
@@ -1154,14 +1177,17 @@ mod tests {
         let settings = json!({
             "config":"model_provider = 'custom'\n[model_providers.custom]\nbase_url = 'https://csmy.fun/v1'\n",
             "modelCatalog":{"models":[
-                {"model":"gpt-6.2-sol"},
-                {"model":"gpt-6.3-astra","contextWindow":272000},
-                {"model":"gpt-6.2-astra"},
+                {"model":"gpt-6.2-sol","displayName":"Sol from API"},
+                {"model":"gpt-6.3-astra","displayName":"Astra from API","contextWindow":272000},
+                {"model":"gpt-6.2-astra","displayName":"Astra two from API"},
                 {"model":"gpt-image-2"},
                 {"model":"custom"}
             ],"hiddenModels":["gpt-6.3-astra"]}
         });
-        let patch = ChatMenuPatch(&settings);
+        let patch = ChatMenuPatch {
+            current: &settings,
+            previous: None,
+        };
         let path = Path::new("cc-switch-model-catalog.json");
         let old = json!({"models":[
             {"slug":"gpt-6.2-sol","supported_in_api":false,"context_window":64000},
@@ -1173,7 +1199,7 @@ mod tests {
         let menu: serde_json::Value = serde_json::from_slice(&output).unwrap();
         let rows = menu["models"].as_array().unwrap();
         assert_eq!(rows.len(), 3);
-        for (index, name) in ["GPT-6.3 Astra", "GPT-6.2 Astra", "GPT-6.2 Sol"]
+        for (index, name) in [" GPT-6.3 Astra", " GPT-6.2 Astra", " GPT-6.2 Sol"]
             .iter()
             .enumerate()
         {
@@ -1194,18 +1220,21 @@ mod tests {
         use serde_json::{json, Value};
         let settings = json!({
             "modelCatalog":{"models":[
-                {"model":"gpt-6.1-sol"},
+                {"model":"gpt-6.1-sol","displayName":"Sol from API"},
                 {"model":"gpt-image-2.5-sunburst"},
-                {"model":"gpt-6.2-astra"},
-                {"model":"gpt-6.3-astra"},
-                {"model":"gpt-5.6-sol"}
+                {"model":"gpt-6.2-astra","displayName":"Astra two from API"},
+                {"model":"gpt-6.3-astra","displayName":"Astra from API"},
+                {"model":"gpt-5.6-sol","displayName":"Sol five from API"}
             ]},
             "aihubModelDisplay":[
                 {"id":"gpt-6.1-sol","name":"Old first model"},
                 {"id":"gpt-6.2-astra","name":"Old Astra"}
             ]
         });
-        let patch = ChatMenuPatch(&settings);
+        let patch = ChatMenuPatch {
+            current: &settings,
+            previous: None,
+        };
         let old = json!({"models":[
             {"slug":"gpt-6.1-sol","input_modalities":["image","text"]},
             {"slug":"gpt-image-2.5-sunburst"},
@@ -1218,9 +1247,9 @@ mod tests {
         let output = patch.apply(path, Some(&input)).unwrap();
         let menu: Value = serde_json::from_slice(&output).unwrap();
         assert_eq!(menu["models"].as_array().unwrap().len(), 4);
-        assert_eq!(menu["models"][0]["display_name"], "GPT-6.3 Astra");
+        assert_eq!(menu["models"][0]["display_name"], " GPT-6.3 Astra");
         assert_eq!(menu["models"][0]["context_window"], 256000);
-        assert_eq!(menu["models"][1]["display_name"], "GPT-6.2 Astra");
+        assert_eq!(menu["models"][1]["display_name"], " GPT-6.2 Astra");
         assert_eq!(menu["models"][1]["tools"], json!(["image_generation"]));
         assert_eq!(
             menu["models"][2]["input_modalities"],
