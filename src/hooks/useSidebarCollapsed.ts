@@ -148,7 +148,10 @@ function isNarrowWindow(): boolean {
  * 侧栏展开 / 收起：默认跟随窗口宽度（< 960 收起），⌘\ 或按钮手动切换后记住手动的选择。
  * 只在 Sidebar 里用：状态放在 App 的话，每次切换都会把整页重渲染一遍，动画第一帧就掉帧。
  */
-export function useSidebarCollapsed(navRef: RefObject<HTMLElement | null>) {
+export function useSidebarCollapsed(
+  navRef: RefObject<HTMLElement | null>,
+  simple = false,
+) {
   const { density } = useInterfacePrefs();
   const [manual, setManual] = useState<boolean | null>(readManualPreference);
   const [narrow, setNarrow] = useState(isNarrowWindow);
@@ -160,7 +163,7 @@ export function useSidebarCollapsed(navRef: RefObject<HTMLElement | null>) {
   }, []);
 
   const collapsed = manual ?? narrow;
-  const width = sidebarWidth(collapsed, density);
+  const width = simple && !collapsed ? 170 : sidebarWidth(collapsed, density);
   // 只有手动切换才滑；拖窗口自动收起或切换密度时直接到位
   const animateFrom = useRef<number | null>(null);
 

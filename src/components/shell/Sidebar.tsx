@@ -83,7 +83,7 @@ type DirectoryProps = SidebarProps & { collapsed: boolean };
 export function Sidebar(props: SidebarProps) {
   const { t } = useTranslation();
   const navRef = useRef<HTMLElement>(null);
-  const { collapsed, toggle, width } = useSidebarCollapsed(navRef);
+  const { collapsed, toggle, width } = useSidebarCollapsed(navRef, props.simple);
   const { view } = props;
   const inSettings = view === "settings";
 
@@ -121,25 +121,24 @@ function SimpleDirectory({
   activeApp,
   onSelectApp,
   onSelectPage,
-  settingsSection,
-  onSelectSettingsSection,
 }: DirectoryProps) {
+  const { t } = useTranslation();
   const { hasUpdate } = useUpdate();
   const wallet = useWalletActions();
   return (
-    <div className="flex min-h-0 flex-1 flex-col gap-1 overflow-x-hidden overflow-y-auto pt-3">
+    <div className="flex min-h-0 flex-1 flex-col gap-1 overflow-x-hidden overflow-y-auto pb-3 pt-3">
       <NavItem
         collapsed={collapsed}
         selected={view === "providers"}
         icon={Home}
-        label="首页"
+        label={t("simple.home")}
         onClick={() => onSelectApp(activeApp)}
       />
       <NavItem
         collapsed={collapsed}
         selected={view === "announcements"}
         icon={Megaphone}
-        label="公告"
+        label={t("simple.announcements")}
         onClick={() => onSelectPage("announcements")}
       />
       <div className="min-h-4 flex-1" />
@@ -148,36 +147,17 @@ function SimpleDirectory({
         collapsed={collapsed}
         selected={view === "help"}
         icon={CircleHelp}
-        label="帮助与答疑"
+        label={t("simple.help")}
         onClick={() => onSelectPage("help")}
       />
       <NavItem
         collapsed={collapsed}
         selected={view === "settings"}
         icon={Settings}
-        label="设置"
+        label={t("simple.settings")}
         dot={hasUpdate}
         onClick={() => onSelectPage("settings")}
       />
-      {view === "settings" && (
-        <>
-          <NavItem
-            collapsed={collapsed}
-            selected={settingsSection === "general"}
-            icon={SlidersHorizontal}
-            label="通用设置"
-            onClick={() => onSelectSettingsSection("general")}
-          />
-          <NavItem
-            collapsed={collapsed}
-            selected={settingsSection === "about"}
-            icon={Info}
-            label="关于与更新"
-            dot={hasUpdate}
-            onClick={() => onSelectSettingsSection("about")}
-          />
-        </>
-      )}
     </div>
   );
 }
@@ -744,7 +724,7 @@ function NavItem({
         className={cn(
           "flex h-nav-row shrink-0 items-center gap-2 rounded-control px-2 text-start transition-colors hover:bg-subtle",
           // 底栏两项按各自文字分宽度：「Apps」这类短词不必占满一半，长词（Optionen、Настройки）才放得下
-          compact ? "min-w-0 flex-auto shrink" : "mx-2 w-[184px]",
+          compact ? "min-w-0 flex-auto shrink" : "mx-2 w-[calc(100%-1rem)]",
           selected && "bg-selected font-medium hover:bg-selected",
         )}
       >

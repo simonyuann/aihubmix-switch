@@ -2243,6 +2243,9 @@ pub fn mark_startup_settled(app: &tauri::AppHandle) {
         }
     }
     STARTUP_SETTLED.store(true, Ordering::Release);
+    // The main window can mount before asynchronous route restoration finishes.
+    // Only signal readiness. The UI reads the current state via the existing IPC.
+    let _ = app.emit("route-startup-settled", ());
     refresh_tray_menu(app);
 }
 

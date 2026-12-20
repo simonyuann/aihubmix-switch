@@ -1,3 +1,5 @@
+import { useTranslation } from "react-i18next";
+import { saveCodexProgram } from "@/hooks/useDesktopProgram";
 import { useRef, useState } from "react";
 import { DesktopProgramLocation } from "@/components/settings/DesktopProgramLocation";
 import { settingsApi } from "@/lib/api/settings";
@@ -30,6 +32,7 @@ import {
 } from "@/lib/codexDesktop";
 
 export function CodexDesktopSettings() {
+  const { t } = useTranslation();
   const preferences = useCodexDesktopPreferences();
   const installing = useMarketInstalling();
   const [error, setError] = useState("");
@@ -42,9 +45,7 @@ export function CodexDesktopSettings() {
   const gate = useRef(false);
 
   function save(updates: Parameters<typeof setCodexDesktopPreferences>[0]) {
-    setError(
-      setCodexDesktopPreferences(updates) ? "" : "偏好保存失败，请重试。",
-    );
+    setError(setCodexDesktopPreferences(updates) ? "" : t("simple.saveFailed"));
   }
 
   async function selectProgram(executablePath: string) {
@@ -54,26 +55,9 @@ export function CodexDesktopSettings() {
     setError("");
     setNotice("");
     try {
-      const context = await codexDesktop.selectInstallation(executablePath);
-      if (setCodexDesktopPreferences({ executablePath })) {
-        if (context?.storeActivation) {
-          setNotice(
-            "已选择 Microsoft Store 版 Codex。下次启动将由 Windows 直接打开，无需复制程序。",
-          );
-          return;
-        }
-        const window =
-          context?.model && context.contextWindow
-            ? `当前 ${context.model} 的窗口为 ${(context.contextWindow / 1000).toLocaleString()}K。`
-            : "";
-        setNotice(
-          `程序位置和模型目录已更新。${window}请完全退出 Codex 后重新启动。`,
-        );
-      } else setError("偏好保存失败，请重试。");
+      setNotice(await saveCodexProgram(executablePath, t));
     } catch (cause) {
-      setError(
-        typeof cause === "string" ? cause : "无法更新 Codex 模型目录，请重试。",
-      );
+      setError(typeof cause === "string" ? cause : t("simple.catalogFailed"));
     } finally {
       gate.current = false;
       setSyncingModels(false);
@@ -97,27 +81,21 @@ export function CodexDesktopSettings() {
       );
       copiedPath = executablePath;
       if (getCodexDesktopPreferences().executablePath !== sourcePath) {
-        setNotice(
-          `副本已保存到 ${executablePath}。当前程序位置已变更，可手动选择副本。`,
-        );
+        setNotice(t("simple.copySaved", { path: executablePath }));
       } else {
         await codexDesktop.selectInstallation(executablePath);
         if (setCodexDesktopPreferences({ executablePath })) {
-          setNotice(
-            `已切换到 ${executablePath}。下次从 AIHub 启动时会使用此副本。`,
-          );
+          setNotice(t("simple.copySwitched", { path: executablePath }));
         } else {
-          setError(
-            `副本已保存到 ${executablePath}，程序路径保存失败，请在设置中选择该程序。`,
-          );
+          setError(t("simple.copySaveFailed", { path: executablePath }));
         }
       }
     } catch (cause) {
       const message =
-        typeof cause === "string" ? cause : "无法复制 Codex 程序，请重试。";
+        typeof cause === "string" ? cause : t("simple.copyFailed");
       setError(
         copiedPath
-          ? `副本已保存到 ${copiedPath}，模型目录未更新。${message}`
+          ? t("simple.copyCatalogFailed", { path: copiedPath, message })
           : message,
       );
     } finally {
@@ -136,29 +114,23 @@ export function CodexDesktopSettings() {
     try {
       if (plugins) await codexPluginMarket.enable();
       if (!setCodexDesktopPreferences({ plugins })) {
-        setError("偏好保存失败，请重试。");
+        setError(t("simple.saveFailed"));
       } else {
         if (!plugins) {
           try {
             await codexPluginMarket.disable();
           } catch {
             setCleanupPending(true);
-            setError("AIHub 已关闭插件增强，Codex 中的市场注册尚未移除。");
+            setError(t("simple.marketPending"));
             return;
           }
         }
         setCleanupPending(false);
-        const enabledMessage =
-          "插件市场已开启。从 AIHub 启动桌面端后，可在「插件 → 公开」按需安装。";
-        setNotice(plugins ? enabledMessage : "插件市场已关闭。");
+        const enabledMessage = t("simple.marketOn");
+        setNotice(plugins ? enabledMessage : t("simple.marketOff"));
       }
     } catch (cause) {
-      setError(
-        codexMarketError(
-          cause,
-          "操作未能确认，请检查网络和 Codex 安装状态后重试。",
-        ),
-      );
+      setError(codexMarketError(cause, t("simple.marketFailed")));
     } finally {
       gate.current = false;
       setPluginsBusy(false);
@@ -178,8 +150,8 @@ export function CodexDesktopSettings() {
         />
         {isWindows() && (
           <SettingsRow
-            label="程序迁移"
-            description="在选定文件夹中创建 Codex 副本。复制成功后，启动和插件管理会使用副本。"
+            label={t("simple.migrate")}
+            description={t("simple.migrateHelp")}
             control={
               <Button
                 variant="outline"
@@ -187,13 +159,14 @@ export function CodexDesktopSettings() {
                 disabled={copying || pluginsBusy || syncingModels}
                 onClick={() => void copyInstallation()}
               >
-                {copying ? "正在准备副本…" : "复制到可写目录"}
+                {copying ? t("simple.copying") : t("simple.copy")}
               </Button>
             }
           />
         )}
         <SettingsRow
-          label="Codex 界面语言"
+          label={t("simple.codexLanguage")}
+          description={t("simple.nextLaunch", { name: "Codex" })}
           control={
             <Select
               value={preferences.language}
@@ -203,20 +176,24 @@ export function CodexDesktopSettings() {
             >
               <SelectTrigger
                 className="h-8 w-[160px]"
-                aria-label="Codex 界面语言"
+                aria-label={t("simple.codexLanguage")}
               >
                 <SelectValue />
               </SelectTrigger>
               <SelectContent>
-                <SelectItem value="zh-CN">简体中文</SelectItem>
+                <SelectItem value="zh-CN">
+                  {t("settings.languageOptionChinese")}
+                </SelectItem>
                 <SelectItem value="en-US">English</SelectItem>
-                <SelectItem value="system">保留原设置</SelectItem>
+                <SelectItem value="system">
+                  {t("simple.keepCurrent")}
+                </SelectItem>
               </SelectContent>
             </Select>
           }
         />
         <SettingsRow
-          label="插件市场"
+          label={t("simple.market")}
           control={
             <>
               <CodexPluginMarketDialog>
@@ -225,11 +202,11 @@ export function CodexDesktopSettings() {
                   size="compact"
                   disabled={pluginsBusy || copying || syncingModels}
                 >
-                  管理插件
+                  {t("simple.plugins")}
                 </Button>
               </CodexPluginMarketDialog>
               <Switch
-                aria-label="插件市场"
+                aria-label={t("simple.market")}
                 checked={preferences.plugins}
                 onCheckedChange={(plugins) => void togglePlugins(plugins)}
                 disabled={installing || pluginsBusy || copying || syncingModels}
@@ -240,12 +217,12 @@ export function CodexDesktopSettings() {
       </SettingsCard>
       {syncingModels && (
         <p role="status" className="text-caption text-fg-2">
-          正在读取所选 Codex 的模型目录…
+          {t("simple.readingCatalog")}
         </p>
       )}
       {enablingPlugins && (
         <p role="status" className="text-caption text-fg-2">
-          正在启用插件目录…
+          {t("simple.enablingPlugins")}
         </p>
       )}
       {error && (
@@ -260,7 +237,7 @@ export function CodexDesktopSettings() {
           disabled={installing || pluginsBusy || copying || syncingModels}
           onClick={() => void togglePlugins(false)}
         >
-          重试移除市场注册
+          {t("simple.retryRemove")}
         </Button>
       )}
       {notice && (

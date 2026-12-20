@@ -286,7 +286,8 @@ function CcWorkspace() {
     if (previousAdvanced.current === advancedInterface) return;
     previousAdvanced.current = advancedInterface;
     setShowPlatformGroups(false);
-    setCurrentView("providers");
+    setCurrentView((view) => (view === "settings" ? view : "providers"));
+    setSettingsSection("general");
     setActiveApp(advancedInterface ? getInitialApp() : getInitialSimpleApp());
   }, [advancedInterface]);
   const [hasOpenedAdd, setHasOpenedAdd] = useState(false);
@@ -401,14 +402,29 @@ function CcWorkspace() {
   const [startupFailures, setStartupFailures] = useState<
     StartupAttachFailure[]
   >([]);
-  useEffect(() => {
-    proxyApi
+  const readStartupFailures = useCallback(() => {
+    void proxyApi
       .takeStartupAttachFailures()
       .then((failures) => {
-        if (failures?.length) setStartupFailures(failures);
+        if (!failures?.length) return;
+        setStartupFailures((previous) => [
+          ...previous.filter(
+            (old) => !failures.some((f) => f.appType === old.appType),
+          ),
+          ...failures,
+        ]);
       })
       .catch(() => undefined);
   }, []);
+  useTauriEvent("route-startup-settled", () => {
+    readStartupFailures();
+    void queryClient.invalidateQueries({ queryKey: ["providers"] });
+    void queryClient.invalidateQueries({ queryKey: ["tool-cards"] });
+    void queryClient.invalidateQueries({ queryKey: proxyKeys.status });
+    void queryClient.invalidateQueries({ queryKey: proxyKeys.takeoverStatus });
+  });
+  // When the window opens after startup, its ready event has already fired.
+  useEffect(readStartupFailures, [readStartupFailures]);
 
   // 应用专属页（工作区、记忆…）只属于它的应用；换了应用就回到供应商页
   useEffect(() => {
@@ -602,9 +618,15 @@ function CcWorkspace() {
           async (event: ProviderSwitchEvent) => {
             // 按前缀失效：故障转移只改路由指针，「路由中」标记读的是
             // ["providers", app, "mode"]，只 refetch 列表会让它停在旧那家
-            await queryClient.invalidateQueries({
-              queryKey: ["providers", event.appType],
-            });
+            await Promise.all([
+              queryClient.invalidateQueries({
+                queryKey: ["providers", event.appType],
+              }),
+              queryClient.invalidateQueries({
+                queryKey: ["tool-cards", event.appType],
+              }),
+              queryClient.invalidateQueries({ queryKey: proxyKeys.status }),
+            ]);
             // 托盘里添加累加式应用的供应商时，主界面的「已添加」也要跟上
             await refreshAdditiveLiveState(queryClient, event.appType);
             if (event.appType === "claude") {
@@ -1844,6 +1866,15 @@ function CcWorkspace() {
           key={activeApp}
           app={activeApp}
           simple={!advancedInterface}
+          otherProviders={settingsData?.enableOtherProviders}
+          startupFailure={startupFailures.find(
+            (failure) => failure.appType === activeApp,
+          )}
+          onDismissStartupFailure={() =>
+            setStartupFailures((list) =>
+              list.filter((failure) => failure.appType !== activeApp),
+            )
+          }
           onSelectApp={selectApp}
           onOpenAnnouncements={() => openPage("announcements")}
           onOpenProviders={
@@ -2041,6 +2072,8 @@ function CcWorkspace() {
     if (currentView === "settings") {
       return (
         <SettingsPage
+          activeApp={activeApp}
+          appsUpdateAvailable={checkToolUpdatesOnStartup && toolUpdatesAvailable}
           section={settingsSection}
           appConfigScrollTarget={appConfigScrollTarget}
           onImportSuccess={handleImportSuccess}

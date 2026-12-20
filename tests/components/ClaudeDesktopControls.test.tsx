@@ -16,12 +16,16 @@ import {
 
 const { invoke } = vi.hoisted(() => ({ invoke: vi.fn() }));
 vi.mock("@tauri-apps/api/core", () => ({
-  invoke,
+  invoke: (command: string, ...args: unknown[]) =>
+    command === "claude_desktop_launch_status"
+      ? Promise.resolve({ installed: true, platform: "windows" })
+      : invoke(command, ...args),
   Channel: class {
     onmessage = (_phase: string) => {};
   },
 }));
-vi.mock("@/lib/platform", () => ({
+vi.mock("@/lib/platform", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("@/lib/platform")>()),
   isWindows: () => true,
   isMac: () => false,
 }));
@@ -38,7 +42,7 @@ describe("Claude Chinese launch", () => {
       .mockResolvedValueOnce("localized_started");
     render(<ClaudeDesktopControls />);
     fireEvent.click(
-      screen.getByRole("button", { name: "中文启动 Claude Desktop" }),
+      await screen.findByRole("button", { name: "中文启动 Claude Desktop" }),
     );
     await screen.findByRole("dialog");
     expect(screen.getByText(/降低对客户端签名的校验/)).toBeInTheDocument();
@@ -58,7 +62,7 @@ describe("Claude Chinese launch", () => {
     invoke.mockRejectedValue("consent_required");
     render(<ClaudeDesktopControls />);
     fireEvent.click(
-      screen.getByRole("button", { name: "中文启动 Claude Desktop" }),
+      await screen.findByRole("button", { name: "中文启动 Claude Desktop" }),
     );
     fireEvent.click(await screen.findByRole("button", { name: "取消" }));
     expect(invoke).toHaveBeenCalledTimes(1);
@@ -73,7 +77,7 @@ describe("Claude Chinese launch", () => {
         }),
     );
     render(<ClaudeDesktopControls />);
-    const button = screen.getByRole("button", {
+    const button = await screen.findByRole("button", {
       name: "中文启动 Claude Desktop",
     });
     fireEvent.click(button);
@@ -91,7 +95,7 @@ describe("Claude Chinese launch", () => {
     invoke.mockResolvedValue("started");
     render(<ClaudeDesktopControls />);
     fireEvent.click(
-      screen.getByRole("button", { name: "启动 Claude Desktop" }),
+      await screen.findByRole("button", { name: "启动 Claude Desktop" }),
     );
     await screen.findByText("已发送启动请求。");
     expect(invoke).toHaveBeenCalledWith("launch_claude_desktop", {
@@ -124,7 +128,7 @@ describe("Claude Chinese launch", () => {
     invoke.mockRejectedValue("failed path /Users/private auth=sk-test-secret");
     render(<ClaudeDesktopControls />);
     fireEvent.click(
-      screen.getByRole("button", { name: "中文启动 Claude Desktop" }),
+      await screen.findByRole("button", { name: "中文启动 Claude Desktop" }),
     );
     await screen.findByText(
       "操作未完成，请检查 Claude Desktop 安装状态后重试。",
@@ -143,7 +147,7 @@ describe("Claude Chinese launch", () => {
     );
     render(<ClaudeDesktopControls />);
     fireEvent.click(
-      screen.getByRole("button", { name: "中文启动 Claude Desktop" }),
+      await screen.findByRole("button", { name: "中文启动 Claude Desktop" }),
     );
     fireEvent.click(
       await screen.findByRole("button", { name: "同意并中文启动" }),
@@ -223,7 +227,7 @@ describe("Claude Chinese launch", () => {
     );
     render(<ClaudeDesktopControls />);
     fireEvent.click(
-      screen.getByRole("button", { name: "中文启动 Claude Desktop" }),
+      await screen.findByRole("button", { name: "中文启动 Claude Desktop" }),
     );
     const args = invoke.mock.calls[0][1];
     act(() =>
@@ -258,7 +262,7 @@ describe("Claude Chinese launch", () => {
     );
     render(<ClaudeDesktopControls />);
     fireEvent.click(
-      screen.getByRole("button", { name: "中文启动 Claude Desktop" }),
+      await screen.findByRole("button", { name: "中文启动 Claude Desktop" }),
     );
     act(() =>
       invoke.mock.calls[0][1].onProgress.onmessage({
@@ -271,7 +275,7 @@ describe("Claude Chinese launch", () => {
     await act(async () => reject("patch_failed"));
     expect(screen.getByText("未完成 · 重新签名应用")).toBeInTheDocument();
     expect(
-      screen.getByRole("button", { name: "中文启动 Claude Desktop" }),
+      await screen.findByRole("button", { name: "中文启动 Claude Desktop" }),
     ).toBeEnabled();
     expect(
       screen.queryByRole("button", { name: "取消操作" }),

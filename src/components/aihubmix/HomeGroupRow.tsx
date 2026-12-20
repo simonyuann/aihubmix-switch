@@ -1,157 +1,116 @@
-import { useEffect, useId, useRef, useState } from "react";
 import type { ComponentProps, ReactNode } from "react";
-import { ChevronDown } from "lucide-react";
-import { isKeyboardModality } from "@/lib/inputModality";
+import { useTranslation } from "react-i18next";
+import { Ellipsis, RefreshCw, Trash2 } from "lucide-react";
+import { Button } from "@/components/ui/button";
+import {
+  DropdownMenu,
+  DropdownMenuContent,
+  DropdownMenuItem,
+  DropdownMenuTrigger,
+} from "@/components/ui/dropdown-menu";
 import { HomeImageModelSelect } from "./HomeImageModelSelect";
 
-type ModelSettings = Omit<
-  ComponentProps<typeof HomeImageModelSelect>,
-  "open" | "onOpenChange"
->;
+interface HomeGroupRowProps {
+  name: string;
+  icon: ReactNode;
+  activeLabel?: string;
+  connection?: "connected" | "disconnected" | "unknown";
+  status: string;
+  needsVerification?: boolean;
+  modelSettings?: ComponentProps<typeof HomeImageModelSelect>;
+  busy: boolean;
+  onReapply?: () => void;
+  onRemove?: () => void;
+  children: ReactNode;
+}
 
 export function HomeGroupRow({
   name,
   icon,
   activeLabel,
+  connection,
   status,
+  needsVerification,
   modelSettings,
+  busy,
+  onReapply,
+  onRemove,
   children,
-}: {
-  name: string;
-  icon: ReactNode;
-  activeLabel?: string;
-  status: string;
-  modelSettings?: ModelSettings;
-  children: ReactNode;
-}) {
-  const row = useRef<HTMLElement>(null);
-  const panel = useRef<HTMLDivElement>(null);
-  const panelId = useId();
-  const [hovered, setHovered] = useState(false);
-  const [pinnedOpen, setPinnedOpen] = useState(false);
-  const [menuOpen, setMenuOpen] = useState(false);
-  const expanded = hovered || pinnedOpen || menuOpen;
-  const hasModelSettings = modelSettings !== undefined;
-
-  useEffect(() => {
-    const element = row.current;
-    if (!element || !hasModelSettings) return;
-    // Native boundaries treat the portalled menu as separate from the card.
-    const enter = (event: PointerEvent) => {
-      if (event.pointerType !== "touch") setHovered(true);
-    };
-    const leave = (event: PointerEvent) => {
-      if (event.pointerType !== "touch") setHovered(false);
-    };
-    element.addEventListener("pointerenter", enter);
-    element.addEventListener("pointerleave", leave);
-    return () => {
-      element.removeEventListener("pointerenter", enter);
-      element.removeEventListener("pointerleave", leave);
-    };
-  }, [hasModelSettings]);
-
-  useEffect(() => {
-    if (!pinnedOpen || menuOpen) return;
-    const dismissOutside = (event: PointerEvent) => {
-      if (event.target instanceof Node && !row.current?.contains(event.target))
-        setPinnedOpen(false);
-    };
-    document.addEventListener("pointerdown", dismissOutside, true);
-    return () =>
-      document.removeEventListener("pointerdown", dismissOutside, true);
-  }, [pinnedOpen, menuOpen]);
-
+}: HomeGroupRowProps) {
+  const { t } = useTranslation();
+  // Only remove the product prefix added by tools.rs. Keep the entire group
+  // name, including any custom tier, region or subscription suffix.
+  const title = name.replace(/^AIHubMix\s*·\s*/, "") || name;
   return (
     <article
-      ref={row}
       className="aihub-group-row"
       data-active={activeLabel ? "" : undefined}
-      data-expanded={modelSettings ? expanded : undefined}
-      onPointerDown={
-        modelSettings
-          ? (event) => {
-              if (event.pointerType !== "touch") setPinnedOpen(false);
-            }
-          : undefined
-      }
-      onFocus={
-        modelSettings
-          ? () => {
-              if (isKeyboardModality()) setPinnedOpen(true);
-            }
-          : undefined
-      }
-      onBlur={
-        modelSettings
-          ? (event) => {
-              if (!event.currentTarget.contains(event.relatedTarget))
-                setPinnedOpen(false);
-            }
-          : undefined
-      }
     >
       <div className="aihub-group-summary">
         {icon}
-        <div className="min-w-0 flex-1">
-          <div className="flex flex-wrap items-center gap-x-2.5 gap-y-1">
-            <h3 className="min-w-0 truncate text-[15px] font-semibold text-fg-1">
-              {modelSettings ? (
-                <button
+        <div className="aihub-group-info min-w-0 flex-1">
+          <h3
+            className="truncate text-section font-semibold text-fg-1"
+            title={name}
+          >
+            {title}
+          </h3>
+          {modelSettings && <HomeImageModelSelect {...modelSettings} />}
+          {(!modelSettings || needsVerification) && (
+            <p className="mt-0.5 text-caption text-fg-3">{status}</p>
+          )}
+        </div>
+        <div className="aihub-group-actions">
+          {activeLabel && (
+            <span
+              className="aihub-active-group text-caption font-medium"
+              data-connection={connection}
+              title={
+                connection === "connected" ? t("simple.localOnly") : undefined
+              }
+            >
+              {activeLabel}
+            </span>
+          )}
+          {children}
+          {(onRemove || onReapply) && (
+            <DropdownMenu>
+              <DropdownMenuTrigger asChild disabled={busy}>
+                <Button
                   type="button"
-                  aria-label={`${name} 的生图模型`}
-                  aria-expanded={expanded}
-                  aria-controls={panelId}
-                  className="aihub-group-disclosure"
-                  onClick={() => {
-                    if (isKeyboardModality() && pinnedOpen) {
-                      panel.current
-                        ?.querySelector<HTMLButtonElement>('[role="combobox"]')
-                        ?.focus();
-                    } else if (!hovered) {
-                      setPinnedOpen(!pinnedOpen);
-                    }
-                  }}
+                  size="icon"
+                  variant="ghost"
+                  disabled={busy}
+                  aria-label={t("simple.more", { name })}
                 >
-                  <span className="truncate">{name}</span>
-                  <ChevronDown aria-hidden="true" size={13} />
-                </button>
-              ) : (
-                name
-              )}
-            </h3>
-            {activeLabel && (
-              <span className="aihub-active-group text-caption font-medium text-success-text">
-                {activeLabel}
-              </span>
-            )}
-          </div>
-          <p className="mt-1 text-caption text-fg-3">{status}</p>
+                  <Ellipsis className="h-4 w-4" aria-hidden="true" />
+                </Button>
+              </DropdownMenuTrigger>
+              <DropdownMenuContent align="end">
+                {onReapply && (
+                  <DropdownMenuItem
+                    onSelect={onReapply}
+                    aria-label={t("simple.reapplyNamed", { name })}
+                  >
+                    <RefreshCw aria-hidden="true" className="me-2 h-4 w-4" />
+                    {t("simple.reapply")}
+                  </DropdownMenuItem>
+                )}
+                {onRemove && (
+                  <DropdownMenuItem
+                    onSelect={onRemove}
+                    className="text-danger-text"
+                    aria-label={t("simple.removeNamed", { name })}
+                  >
+                    <Trash2 aria-hidden="true" className="me-2 h-4 w-4" />
+                    {t("simple.remove")}
+                  </DropdownMenuItem>
+                )}
+              </DropdownMenuContent>
+            </DropdownMenu>
+          )}
         </div>
-        {children}
       </div>
-      {modelSettings && (
-        <div
-          ref={panel}
-          id={panelId}
-          className="aihub-image-reveal"
-          aria-hidden={!expanded}
-          {...(expanded ? {} : { inert: "" })}
-        >
-          <div className="aihub-image-clip">
-            <div className="aihub-image-drawer">
-              <HomeImageModelSelect
-                {...modelSettings}
-                open={menuOpen}
-                onOpenChange={(nextOpen) => {
-                  setMenuOpen(nextOpen);
-                  if (!nextOpen) setPinnedOpen(isKeyboardModality());
-                }}
-              />
-            </div>
-          </div>
-        </div>
-      )}
     </article>
   );
 }

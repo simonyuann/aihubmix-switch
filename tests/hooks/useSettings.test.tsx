@@ -19,6 +19,7 @@ const invalidateQueriesMock = vi.fn(async (_arg?: unknown) => {});
 const invalidatePiDirectoryCachesMock = vi.fn();
 const toastErrorMock = vi.fn();
 const toastSuccessMock = vi.fn();
+const toastInfoMock = vi.fn();
 
 let settingsFormMock: any;
 let directorySettingsMock: any;
@@ -28,6 +29,7 @@ let serverSettings: Settings;
 vi.mock("sonner", () => ({
   toast: {
     error: (...args: unknown[]) => toastErrorMock(...args),
+    info: (...args: unknown[]) => toastInfoMock(...args),
     success: (...args: unknown[]) => toastSuccessMock(...args),
   },
 }));
@@ -165,6 +167,8 @@ describe("useSettings hook", () => {
     getQueryDataMock.mockReset();
     toastErrorMock.mockReset();
     toastSuccessMock.mockReset();
+    toastInfoMock.mockReset();
+    invalidateQueriesMock.mockClear();
     window.localStorage.clear();
 
     serverSettings = {
@@ -328,6 +332,44 @@ describe("useSettings hook", () => {
     expect(syncCurrentProvidersLiveMock).toHaveBeenCalledTimes(1);
   });
 
+  it("saves only the Codex directory when legacy settings omit the Claude plugin flag", async () => {
+    serverSettings = {
+      ...serverSettings,
+      enableOtherProviders: false,
+      enableClaudePluginIntegration: undefined,
+    };
+    useSettingsQueryMock.mockReturnValue({
+      data: serverSettings,
+      isLoading: false,
+    });
+    settingsFormMock = createSettingsFormMock({
+      settings: {
+        ...serverSettings,
+        enableClaudePluginIntegration: false,
+        codexConfigDir: " /custom/codex ",
+      },
+    });
+
+    const { result } = renderHook(() => useSettings());
+    await act(async () => {
+      expect(await result.current.saveSettings()).toEqual({
+        requiresRestart: false,
+      });
+    });
+
+    expect(mutateAsyncMock).toHaveBeenCalledWith(
+      expect.objectContaining({ codexConfigDir: "/custom/codex" }),
+    );
+    expect(setAppConfigDirOverrideMock).not.toHaveBeenCalled();
+    expect(applyClaudePluginConfigMock).not.toHaveBeenCalled();
+    expect(syncCurrentProvidersLiveMock).not.toHaveBeenCalled();
+    expect(invalidateQueriesMock).toHaveBeenCalledWith({
+      queryKey: ["tool-cards", "codex"],
+    });
+    expect(toastInfoMock).toHaveBeenCalledTimes(1);
+    expect(toastErrorMock).not.toHaveBeenCalled();
+  });
+
   it("saves settings without restart when directory unchanged", async () => {
     // 确保服务器和本地状态一致，不触发 API 调用
     serverSettings = {
@@ -363,7 +405,7 @@ describe("useSettings hook", () => {
     });
 
     expect(saveResult).toEqual({ requiresRestart: false });
-    expect(setAppConfigDirOverrideMock).toHaveBeenCalledWith(null);
+    expect(setAppConfigDirOverrideMock).not.toHaveBeenCalled();
     // 状态未改变，不应调用 API
     expect(applyClaudePluginConfigMock).not.toHaveBeenCalled();
     expect(metadataMock.setRequiresRestart).toHaveBeenCalledWith(false);

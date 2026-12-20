@@ -27,9 +27,12 @@ export const proxyKeys = {
 /**
  * 获取代理服务器状态
  */
-export function useProxyStatusQuery() {
+export function useProxyStatusQuery(enabled = true) {
   return useQuery({
     queryKey: proxyKeys.status,
+    enabled,
+    // These reads use local IPC and remain available while the device is offline.
+    networkMode: "always",
     queryFn: () => proxyApi.getProxyStatus(),
     // 仅在服务运行时轮询
     refetchInterval: (query) => (query.state.data?.running ? 2000 : false),
@@ -45,6 +48,7 @@ export function useProxyTakeoverStatus(poll = true) {
   return useQuery({
     queryKey: proxyKeys.takeoverStatus,
     queryFn: () => proxyApi.getProxyTakeoverStatus(),
+    networkMode: "always",
     refetchInterval: poll ? 2000 : false,
     ...(poll
       ? {}
@@ -63,6 +67,7 @@ export function useAppMode(appType: string, enabled = true) {
   return useQuery({
     queryKey: ["providers", appType, "mode"] as const,
     queryFn: () => proxyApi.getAppMode(appType),
+    networkMode: "always",
     enabled,
     staleTime: 30_000,
     placeholderData: (previous: AppModeView | undefined) => previous,

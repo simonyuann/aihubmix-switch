@@ -644,16 +644,31 @@ describe("useDirectorySettings", () => {
   });
 
   it("resets the app config directory to its default under home", async () => {
+    getAppConfigDirOverrideMock.mockResolvedValue("/custom/app");
     const { result } = renderHook(() =>
       useDirectorySettings({ settings: createSettings(), onUpdateSettings }),
     );
     await waitFor(() => expect(result.current.isLoading).toBe(false));
 
+    expect(result.current.resolvedDirs.appConfig).toBe("/custom/app");
+    act(() => {
+      result.current.updateDirectory("codex", "/draft/codex");
+      result.current.updateDirectory("claude", "/draft/claude");
+    });
+    onUpdateSettings.mockClear();
+
     await act(async () => {
       await result.current.resetAppConfigDir();
     });
 
-    expect(result.current.resolvedDirs.appConfig).toBe("/home/mock/.cc-switch");
+    expect(result.current.appConfigDir).toBeUndefined();
+    expect(result.current.resolvedDirs.appConfig).toBe(
+      "/home/mock/.aihubmix-switch",
+    );
+    expect(result.current.resolvedDirs.codex).toBe("/draft/codex");
+    expect(result.current.resolvedDirs.claude).toBe("/draft/claude");
+    expect(onUpdateSettings).not.toHaveBeenCalled();
+    expect(setAppConfigDirOverrideMock).not.toHaveBeenCalled();
   });
 
   it("updates openclaw directory when browsing succeeds", async () => {

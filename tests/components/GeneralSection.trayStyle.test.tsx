@@ -73,17 +73,41 @@ describe("GeneralSection tray style", () => {
     expect(onAutoSave).not.toHaveBeenCalled();
   });
 
+  it("keeps silent startup accessible when auto-launch is disabled", () => {
+    const save = renderSection({ launchOnStartup: false, silentStartup: true });
+    const silent = screen.getByRole("switch", {
+      name: "settings.silentStartup",
+    });
+    expect(silent).toBeChecked();
+    fireEvent.click(silent);
+    expect(save).toHaveBeenCalledWith({ silentStartup: false });
+  });
+
+  it("changes the workspace without implicitly enabling other providers", () => {
+    const save = renderSection();
+    expect(
+      screen.queryByRole("switch", { name: "simple.providers" }),
+    ).toBeNull();
+    fireEvent.click(screen.getByRole("switch", { name: "simple.expert" }));
+    expect(
+      screen.getByRole("switch", { name: "simple.providers" }),
+    ).not.toBeChecked();
+    expect(save).not.toHaveBeenCalled();
+  });
+
   it("keeps other providers disabled by default and saves explicit opt-in", () => {
+    localStorage.setItem("aihubmix:advanced-interface", "true");
     const onAutoSave = renderSection();
-    const toggle = screen.getByRole("switch", { name: "启用其他供应商" });
+    const toggle = screen.getByRole("switch", { name: "simple.providers" });
     expect(toggle).not.toBeChecked();
     fireEvent.click(toggle);
     expect(onAutoSave).toHaveBeenCalledWith({ enableOtherProviders: true });
   });
 
   it("can hide other providers again without deleting their configuration", () => {
+    localStorage.setItem("aihubmix:advanced-interface", "true");
     const onAutoSave = renderSection({ enableOtherProviders: true });
-    const toggle = screen.getByRole("switch", { name: "启用其他供应商" });
+    const toggle = screen.getByRole("switch", { name: "simple.providers" });
     expect(toggle).toBeChecked();
     fireEvent.click(toggle);
     expect(onAutoSave).toHaveBeenCalledWith({ enableOtherProviders: false });

@@ -16,12 +16,14 @@ interface CodexAuthSettingsProps {
   ) => void | boolean | Promise<void | boolean>;
   /** 已保存的 Codex 配置目录覆盖（不是输入框里的草稿）：变了就重读会话压缩状态 */
   codexConfigDir?: string;
+  showQuotaProtection?: boolean;
 }
 
 export function CodexAuthSettings({
   settings,
   onChange,
   codexConfigDir,
+  showQuotaProtection = true,
 }: CodexAuthSettingsProps) {
   const { t } = useTranslation();
   const [showEnableConfirm, setShowEnableConfirm] = useState(false);
@@ -147,7 +149,9 @@ export function CodexAuthSettings({
   // 经典子 agent 开关在 Codex 聚合页签的「聚合设置」里。
   return (
     <>
-      <CodexQuotaProtectionSettings settings={settings} onChange={onChange} />
+      {showQuotaProtection && (
+        <CodexQuotaProtectionSettings settings={settings} onChange={onChange} />
+      )}
       <SettingsSwitchRow
         label={t("settings.preserveCodexOfficialAuthOnSwitch")}
         help={{
@@ -177,11 +181,17 @@ export function CodexAuthSettings({
           body: t("settings.codexSessionCompressionDescription"),
         }}
         description={
-          sessionsBytes === null
-            ? undefined
-            : t("settings.codexSessionCompressionUsage", {
-                size: formatBytes(sessionsBytes),
-              })
+          <>
+            {sessionsBytes !== null && (
+              <span>
+                {t("settings.codexSessionCompressionUsage", {
+                  size: formatBytes(sessionsBytes),
+                })}
+              </span>
+            )}
+            {sessionsBytes !== null && " · "}
+            <span>{t("simple.restartCodex")}</span>
+          </>
         }
         checked={sessionCompression}
         disabled={sessionCompressionSaving}

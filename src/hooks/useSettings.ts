@@ -195,7 +195,9 @@ export function useSettings(options?: UseSettingsOptions): UseSettingsResult {
       enabled: boolean | undefined,
       prevEnabled: boolean | undefined,
     ): Promise<boolean> => {
-      if (enabled === undefined || enabled === prevEnabled) return false;
+      // 旧配置省略此字段时与表单默认值一致，保存其他选项不应改写 Claude 配置。
+      if (enabled === undefined || enabled === (prevEnabled ?? false))
+        return false;
       try {
         if (enabled) {
           const currentId = await providersApi.getCurrent("claude");
@@ -460,9 +462,13 @@ export function useSettings(options?: UseSettingsOptions): UseSettingsResult {
         lastPersistedRef.current = payload;
         await invalidateWorkBuddyEditionCaches(prevSettings, payload);
 
-        await settingsApi.setAppConfigDirOverride(sanitizedAppDir ?? null);
-        // 基准值换成刚存的：设置页不卸载，下次比较和「需要重启」都只跟真正没保存的改动走
-        commitAppConfigDir(sanitizedAppDir);
+        // The application data directory is independent of each client's
+        // configuration directory. Updating the latter needs no override IPC.
+        const appDirChanged = sanitizedAppDir !== sanitizeDir(previousAppDir);
+        if (appDirChanged) {
+          await settingsApi.setAppConfigDirOverride(sanitizedAppDir ?? null);
+          commitAppConfigDir(sanitizedAppDir);
+        }
 
         // 只在开机自启状态真正改变时调用系统 API
         if (
@@ -537,6 +543,7 @@ export function useSettings(options?: UseSettingsOptions): UseSettingsResult {
           payload[field] !== previousDirs[field];
         if (
           !pluginSynced &&
+          payload.enableOtherProviders !== false &&
           DIRECTORY_APPS.some(
             ({ field, syncsLive }) => syncsLive && dirChanged(field),
           )
@@ -548,6 +555,16 @@ export function useSettings(options?: UseSettingsOptions): UseSettingsResult {
               syncResult.error,
             );
           }
+        }
+        if (dirChanged("codexConfigDir")) {
+          await Promise.all([
+            queryClient.invalidateQueries({
+              queryKey: ["tool-cards", "codex"],
+            }),
+            queryClient.invalidateQueries({ queryKey: ["providers", "codex"] }),
+          ]);
+          if (payload.enableOtherProviders === false)
+            toast.info(t("simple.applyDirectory"));
         }
         if (dirChanged("piConfigDir")) {
           await invalidatePiDirectoryCaches(queryClient);
@@ -627,7 +644,6 @@ export function useSettings(options?: UseSettingsOptions): UseSettingsResult {
           await Promise.all(invalidations);
         }
 
-        const appDirChanged = sanitizedAppDir !== (previousAppDir ?? undefined);
         setRequiresRestart(appDirChanged);
 
         if (!options?.silent) {

@@ -32,6 +32,8 @@ vi.mock("@tauri-apps/api/core", async (importOriginal) => {
         : original.invoke(command, ...args),
   };
 });
+import { proxyApi } from "@/lib/api/proxy";
+import type { ProxyStatus } from "@/types/proxy";
 import { ToolPage } from "@/components/aihubmix/ToolPage";
 import { ApplyApiDialog } from "@/components/aihubmix/ApplyApiDialog";
 const official = {
@@ -95,12 +97,13 @@ function wrap(node: React.ReactNode) {
     </QueryClientProvider>,
   );
 }
-async function hoverImageGroup() {
-  const disclosure = await screen.findByRole("button", {
-    name: `${service.provider.name} 的生图模型`,
+async function openGroupActions() {
+  const trigger = await screen.findByRole("button", {
+    name: "AIHubMix · OpenAI 更多操作",
   });
-  fireEvent.pointerEnter(disclosure.closest("article")!);
-  return disclosure;
+  fireEvent.keyDown(trigger, { key: "ArrowDown" });
+  await screen.findByRole("menu");
+  return trigger;
 }
 beforeEach(() => {
   vi.clearAllMocks();
@@ -116,6 +119,249 @@ beforeEach(() => {
   );
 });
 describe("dedicated service cards", () => {
+  it.each([
+    {
+      mode: "route",
+      attached: true,
+      running: true,
+      matches: true,
+      expected: "路由已接通",
+    },
+    {
+      mode: "stack",
+      attached: true,
+      running: true,
+      matches: true,
+      expected: "聚合已接通",
+    },
+    {
+      mode: "route",
+      attached: false,
+      running: true,
+      matches: true,
+      expected: "连接异常",
+    },
+    {
+      mode: "direct",
+      attached: false,
+      running: true,
+      matches: true,
+      expected: "连接异常",
+    },
+    {
+      mode: "route",
+      attached: true,
+      running: true,
+      matches: false,
+      expected: "连接异常",
+    },
+    {
+      mode: "route",
+      attached: true,
+      running: false,
+      matches: true,
+      expected: "连接异常",
+    },
+  ] as const)(
+    "reports $expected for $mode with attached=$attached running=$running matches=$matches",
+    async ({ mode, attached, running, matches, expected }) => {
+      const readMode = vi.spyOn(proxyApi, "getAppMode").mockResolvedValue({
+        mode,
+        attached,
+        routeProviderId: matches ? service.provider.id : "another",
+        directProviderId: official.provider.id,
+      });
+      const readProxy = vi
+        .spyOn(proxyApi, "getProxyStatus")
+        .mockResolvedValue({ running } as ProxyStatus);
+      mocks.dispatch.mockResolvedValue({
+        cards: [service],
+        currentProviderId: service.provider.id,
+      });
+      try {
+        wrap(<ToolPage app="codex" simple />);
+        expect(await screen.findByText(expected)).toBeVisible();
+        expect(!!screen.queryByRole("button", { name: "重新连接" })).toBe(
+          expected === "连接异常",
+        );
+        if (expected === "连接异常")
+          expect(screen.queryByText("路由已接通")).toBeNull();
+      } finally {
+        readMode.mockRestore();
+        readProxy.mockRestore();
+      }
+    },
+  );
+
+  it("does not mark a selected group connected when local status cannot be read", async () => {
+    const mode = vi
+      .spyOn(proxyApi, "getAppMode")
+      .mockRejectedValue(new Error("unavailable"));
+    mocks.dispatch.mockResolvedValue({
+      cards: [service],
+      currentProviderId: service.provider.id,
+    });
+    try {
+      wrap(<ToolPage app="codex" simple />);
+      await screen.findByRole("button", { name: "刷新状态" });
+      expect(screen.getByText("已选中")).toBeVisible();
+      expect(screen.queryByText("路由已接通")).toBeNull();
+    } finally {
+      mode.mockRestore();
+    }
+  });
+
+  it("can refresh a failed mode read after startup without switching providers", async () => {
+    const read = vi
+      .spyOn(proxyApi, "getAppMode")
+      .mockRejectedValueOnce(new Error("unavailable"))
+      .mockResolvedValue({
+        mode: "direct",
+        attached: false,
+        routeProviderId: service.provider.id,
+        directProviderId: official.provider.id,
+      });
+    mocks.dispatch.mockResolvedValue({
+      cards: [official, service],
+      currentProviderId: official.provider.id,
+    });
+    try {
+      wrap(
+        <ToolPage
+          app="codex"
+          simple
+          startupFailure={{
+            appType: "codex",
+            stack: false,
+            error: "private detail",
+          }}
+        />,
+      );
+      fireEvent.click(await screen.findByRole("button", { name: "刷新状态" }));
+      expect(
+        await screen.findByRole("button", { name: "重新连接" }),
+      ).toBeEnabled();
+      expect(mocks.dispatch).not.toHaveBeenCalledWith(
+        "start-tool-card",
+        expect.anything(),
+      );
+    } finally {
+      read.mockRestore();
+    }
+  });
+
+  it("reads local proxy state even while the device is offline", async () => {
+    const wasOnline = onlineManager.isOnline();
+    const read = vi.spyOn(proxyApi, "getAppMode").mockResolvedValue({
+      mode: "route",
+      attached: true,
+      routeProviderId: service.provider.id,
+      directProviderId: official.provider.id,
+    });
+    const status = vi
+      .spyOn(proxyApi, "getProxyStatus")
+      .mockResolvedValue({ running: false } as ProxyStatus);
+    mocks.dispatch.mockResolvedValue({
+      cards: [service],
+      currentProviderId: service.provider.id,
+    });
+    onlineManager.setOnline(false);
+    try {
+      wrap(<ToolPage app="codex" simple />);
+      expect(await screen.findByText("连接异常")).toBeVisible();
+      expect(screen.queryByText("路由已接通")).toBeNull();
+    } finally {
+      onlineManager.setOnline(wasOnline);
+      status.mockRestore();
+      read.mockRestore();
+    }
+  });
+
+  it("uses the platform group activation command when other providers are disabled", async () => {
+    const mode = vi.spyOn(proxyApi, "getAppMode").mockResolvedValue({
+      mode: "direct",
+      attached: false,
+      routeProviderId: service.provider.id,
+      directProviderId: official.provider.id,
+    });
+    const restrictedCommand = vi.spyOn(proxyApi, "setProxyTakeoverForApp");
+    mocks.dispatch.mockResolvedValue({
+      cards: [official, service],
+      currentProviderId: official.provider.id,
+    });
+    try {
+      wrap(
+        <ToolPage
+          app="codex"
+          simple
+          startupFailure={{ appType: "codex", stack: false, error: "failure" }}
+        />,
+      );
+      fireEvent.click(await screen.findByRole("button", { name: "重新连接" }));
+      await waitFor(() =>
+        expect(mocks.dispatch).toHaveBeenCalledWith("start-tool-card", {
+          app: "codex",
+          providerId: service.provider.id,
+        }),
+      );
+      expect(restrictedCommand).not.toHaveBeenCalled();
+    } finally {
+      restrictedCommand.mockRestore();
+      mode.mockRestore();
+    }
+  });
+
+  it("restores the remembered route after a startup fallback instead of starting the official card", async () => {
+    const read = vi.spyOn(proxyApi, "getAppMode").mockResolvedValue({
+      mode: "direct",
+      attached: false,
+      routeProviderId: service.provider.id,
+      directProviderId: official.provider.id,
+    });
+    const retry = vi
+      .spyOn(proxyApi, "setProxyTakeoverForApp")
+      .mockResolvedValue();
+    const dismiss = vi.fn();
+    mocks.dispatch.mockResolvedValue({
+      cards: [official, service],
+      currentProviderId: official.provider.id,
+    });
+    try {
+      wrap(
+        <ToolPage
+          app="codex"
+          simple
+          otherProviders
+          startupFailure={{
+            appType: "codex",
+            stack: true,
+            error: "raw private diagnostic",
+          }}
+          onDismissStartupFailure={dismiss}
+        />,
+      );
+      await screen.findByText("当前为官方配置");
+      expect(screen.queryByText(/raw private/)).toBeNull();
+      fireEvent.click(await screen.findByRole("button", { name: "重新连接" }));
+      await waitFor(() =>
+        expect(retry).toHaveBeenCalledWith(
+          "codex",
+          true,
+          true,
+          service.provider.id,
+        ),
+      );
+      await waitFor(() => expect(dismiss).toHaveBeenCalledOnce());
+      expect(mocks.dispatch).not.toHaveBeenCalledWith(
+        "start-tool-card",
+        expect.anything(),
+      );
+    } finally {
+      retry.mockRestore();
+      read.mockRestore();
+    }
+  });
+
   it("selects an image model from the active group on the home page and restores the gateway default", async () => {
     Element.prototype.scrollIntoView ??= vi.fn();
     let selected: string | null = null;
@@ -148,7 +394,6 @@ describe("dedicated service cards", () => {
       return {};
     });
     wrap(<ToolPage app="codex" simple />);
-    await hoverImageGroup();
     const picker = await screen.findByRole("combobox", { name: "生图模型" });
     expect(picker).toHaveTextContent("跟随网关");
     fireEvent.keyDown(picker, { key: "ArrowDown" });
@@ -165,7 +410,7 @@ describe("dedicated service cards", () => {
     await waitFor(() => expect(picker).toHaveTextContent("跟随网关"));
     expect(selected).toBeNull();
   });
-  it("collapses the image row at rest and holds it open while choosing from the portalled menu", async () => {
+  it("keeps image settings in place and only loads the catalog when the picker opens", async () => {
     Element.prototype.scrollIntoView ??= vi.fn();
     mocks.dispatch.mockImplementation(async (command) => {
       if (command === "tool-cards")
@@ -176,45 +421,22 @@ describe("dedicated service cards", () => {
       return [];
     });
     wrap(<ToolPage app="codex" simple />);
-    const disclosure = await screen.findByRole("button", {
-      name: `${service.provider.name} 的生图模型`,
-    });
-    const row = disclosure.closest("article")!;
-    const panel = document.getElementById(
-      disclosure.getAttribute("aria-controls")!,
-    )!;
-    expect(disclosure).toHaveAttribute("aria-expanded", "false");
-    expect(panel).toHaveAttribute("inert");
-    expect(screen.queryByRole("combobox", { name: "生图模型" })).toBeNull();
-
+    const picker = await screen.findByRole("combobox", { name: "生图模型" });
+    const row = picker.closest("article")!;
     fireEvent.pointerEnter(row);
-    const picker = screen.getByRole("combobox", { name: "生图模型" });
+    fireEvent.pointerLeave(row);
+    expect(row).not.toHaveAttribute("data-expanded");
+    expect(picker).toBeVisible();
+    expect(
+      mocks.dispatch.mock.calls.some(([cmd]) => cmd === "tool-image-models"),
+    ).toBe(false);
     fireEvent.keyDown(picker, { key: "ArrowDown" });
     const option = await screen.findByRole("option", { name: /跟随网关/ });
     expect(row.contains(option)).toBe(false);
     fireEvent.pointerLeave(row);
-    expect(disclosure).toHaveAttribute("aria-expanded", "true");
     fireEvent.click(option);
     await waitFor(() => expect(screen.queryByRole("listbox")).toBeNull());
-    expect(disclosure).toHaveAttribute("aria-expanded", "false");
-
-    // A tap/assistive activation also works without any hover event.
-    fireEvent.click(disclosure);
-    expect(panel).not.toHaveAttribute("inert");
-    fireEvent.pointerDown(document.body);
-    expect(panel).toHaveAttribute("inert");
-
-    document.documentElement.dataset.keyboard = "";
-    try {
-      act(() => disclosure.focus());
-      expect(disclosure).toHaveAttribute("aria-expanded", "true");
-      fireEvent.click(disclosure);
-      expect(picker).toHaveFocus();
-      act(() => screen.getByRole("button", { name: "添加分组" }).focus());
-      expect(panel).toHaveAttribute("inert");
-    } finally {
-      delete document.documentElement.dataset.keyboard;
-    }
+    expect(screen.getByRole("combobox", { name: "生图模型" })).toBe(picker);
   });
   it("refreshes the active group's image models on every open and selects a newly available model", async () => {
     Element.prototype.scrollIntoView ??= vi.fn();
@@ -237,7 +459,6 @@ describe("dedicated service cards", () => {
       return {};
     });
     wrap(<ToolPage app="codex" simple />);
-    await hoverImageGroup();
     const picker = await screen.findByRole("combobox", { name: "生图模型" });
     fireEvent.keyDown(picker, { key: "ArrowDown" });
     const initialOption = await screen.findByRole("option", {
@@ -286,7 +507,6 @@ describe("dedicated service cards", () => {
       return [];
     });
     wrap(<ToolPage app="codex" simple />);
-    await hoverImageGroup();
     expect(
       await screen.findByText("当前分组已不提供所选模型，请重新选择。"),
     ).toBeVisible();
@@ -314,8 +534,9 @@ describe("dedicated service cards", () => {
       ),
     );
     wrap(<ToolPage app="codex" simple />);
+    await openGroupActions();
     fireEvent.click(
-      await screen.findByRole("button", {
+      await screen.findByRole("menuitem", {
         name: `移除 ${service.provider.name}`,
       }),
     );
@@ -334,10 +555,50 @@ describe("dedicated service cards", () => {
       }),
     );
   });
+  it("blocks removal if the chosen replacement disappears while the dialog is open", async () => {
+    const client = new QueryClient({
+      defaultOptions: { queries: { retry: false } },
+    });
+    const original = { ...service, configured: true };
+    const cards = {
+      cards: [original, official],
+      currentProviderId: original.provider.id,
+    };
+    mocks.dispatch.mockResolvedValue(cards);
+    render(
+      <QueryClientProvider client={client}>
+        <ToolPage app="codex" simple />
+      </QueryClientProvider>,
+    );
+    await openGroupActions();
+    fireEvent.click(
+      await screen.findByRole("menuitem", {
+        name: `移除 ${service.provider.name}`,
+      }),
+    );
+    const confirm = screen.getByRole("button", { name: "切换并移除" });
+    fireEvent.change(screen.getByRole("combobox", { name: "替代分组" }), {
+      target: { value: official.provider.id },
+    });
+    expect(confirm).toBeEnabled();
+    act(() => {
+      client.setQueryData(["tool-cards", "codex"], {
+        ...cards,
+        cards: [original],
+      });
+    });
+    await waitFor(() => expect(confirm).toBeDisabled());
+    fireEvent.click(confirm);
+    expect(mocks.dispatch).not.toHaveBeenCalledWith(
+      "remove-tool-card",
+      expect.anything(),
+    );
+  });
   it("removes an unused group without activating another provider", async () => {
     wrap(<ToolPage app="codex" simple />);
+    await openGroupActions();
     fireEvent.click(
-      await screen.findByRole("button", {
+      await screen.findByRole("menuitem", {
         name: `移除 ${service.provider.name}`,
       }),
     );
@@ -356,7 +617,9 @@ describe("dedicated service cards", () => {
     onlineManager.setOnline(false);
     try {
       wrap(<ToolPage app="codex" simple />);
-      expect(await screen.findByText(service.provider.name)).toBeVisible();
+      expect(
+        await screen.findByText("OpenAI", { selector: "h3" }),
+      ).toHaveAttribute("title", service.provider.name);
       expect(mocks.dispatch).toHaveBeenCalledWith("tool-cards", {
         app: "codex",
       });
@@ -451,7 +714,7 @@ describe("dedicated service cards", () => {
       screen.queryByText("OpenAI Official", { selector: "h3" }),
     ).not.toBeInTheDocument();
   });
-  it("shows when the official account is already active", async () => {
+  it("shows the official configuration as a status without a redundant restore action", async () => {
     mocks.dispatch.mockImplementation((command) =>
       Promise.resolve(
         command === "tool-cards"
@@ -464,9 +727,17 @@ describe("dedicated service cards", () => {
       ),
     );
     wrap(<ToolPage app="codex" simple />);
+    expect(await screen.findByText("当前为官方配置")).toHaveAttribute(
+      "role",
+      "status",
+    );
     expect(
-      await screen.findByRole("button", { name: "当前为官方配置" }),
-    ).toBeDisabled();
+      screen.queryByRole("button", { name: /当前为官方配置|恢复官方登录/ }),
+    ).toBeNull();
+    expect(mocks.dispatch).not.toHaveBeenCalledWith(
+      "start-tool-card",
+      expect.anything(),
+    );
   });
   it("activates a legacy group from home without asking for a key", async () => {
     wrap(<ToolPage app="codex" simple />);
@@ -496,7 +767,7 @@ describe("dedicated service cards", () => {
       ),
     );
     wrap(<ToolPage app="codex" simple />);
-    await screen.findByText("AIHubMix · OpenAI");
+    await screen.findByText("OpenAI", { selector: "h3" });
     expect(screen.queryByText("OpenAI Official")).not.toBeInTheDocument();
     expect(screen.queryByText("使用中")).not.toBeInTheDocument();
     fireEvent.click(
@@ -524,10 +795,11 @@ describe("dedicated service cards", () => {
         ),
       );
       wrap(<ToolPage app="codex" simple={simple} />);
-      const button = await screen.findByRole("button", {
+      if (simple) await openGroupActions();
+      const button = await screen.findByRole(simple ? "menuitem" : "button", {
         name: "重新启用 AIHubMix · OpenAI",
       });
-      expect(screen.getByText("使用中")).toBeInTheDocument();
+      if (!simple) expect(screen.getByText("使用中")).toBeInTheDocument();
       fireEvent.click(button);
       await waitFor(() =>
         expect(mocks.dispatch).toHaveBeenCalledWith("start-tool-card", {
@@ -577,8 +849,9 @@ describe("dedicated service cards", () => {
         ),
       );
       wrap(<ToolPage app="codex" simple={Boolean(simple)} />);
-      await screen.findByText("使用中");
-      const button = screen.queryByRole("button", {
+      if (simple) await openGroupActions();
+      else await screen.findByText("使用中");
+      const button = screen.queryByRole(simple ? "menuitem" : "button", {
         name: "重新启用 AIHubMix · OpenAI",
       });
       expect(screen.queryByText(/切换至标准 HTTP/)).toBeNull();
@@ -599,9 +872,9 @@ describe("dedicated service cards", () => {
       ),
     );
     wrap(<ToolPage app="claude" simple />);
-    await screen.findByText("使用中");
+    await openGroupActions();
     expect(
-      screen.queryByRole("button", { name: /重新启用/ }),
+      screen.queryByRole("menuitem", { name: /重新启用/ }),
     ).not.toBeInTheDocument();
   });
   it("allows manual key selection in the advanced view before reapplying an unconfigured active group", async () => {
@@ -645,12 +918,13 @@ describe("dedicated service cards", () => {
           }),
     );
     wrap(<ToolPage app="codex" simple />);
-    const button = await screen.findByRole("button", {
+    const trigger = await openGroupActions();
+    const button = await screen.findByRole("menuitem", {
       name: "重新启用 AIHubMix · OpenAI",
     });
     fireEvent.click(button);
     fireEvent.click(button);
-    expect(button).toBeDisabled();
+    expect(trigger).toBeDisabled();
     expect(
       mocks.dispatch.mock.calls.filter(
         ([command]) => command === "start-tool-card",
@@ -672,8 +946,9 @@ describe("dedicated service cards", () => {
       ),
     );
     wrap(<ToolPage app="codex" simple />);
+    await openGroupActions();
     fireEvent.click(
-      await screen.findByRole("button", {
+      await screen.findByRole("menuitem", {
         name: "重新启用 AIHubMix · OpenAI",
       }),
     );

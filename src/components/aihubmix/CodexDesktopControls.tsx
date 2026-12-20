@@ -1,7 +1,11 @@
-import { useEffect, useState } from "react";
-import { LoaderCircle, Play, Puzzle } from "lucide-react";
+import { useTranslation } from "react-i18next";
+import type { TFunction } from "i18next";
+import { useDesktopProgram, saveCodexProgram } from "@/hooks/useDesktopProgram";
+import { HomeDesktopActions } from "./HomeDesktopActions";
+import { useState } from "react";
+import { Puzzle } from "lucide-react";
 import { codexMarketError } from "@/lib/codexPluginMarket";
-import { isLinux } from "@/lib/platform";
+import { isLinux, isWindows } from "@/lib/platform";
 import { Button } from "@/components/ui/button";
 import { ConfirmDialog } from "@/components/ConfirmDialog";
 import { CodexPluginMarketDialog } from "@/components/aihubmix/CodexPluginMarketDialog";
@@ -10,41 +14,39 @@ import {
   useCodexDesktopPreferences,
   type CodexDesktopLaunchResult,
   type CodexDesktopPreferences,
-  type CodexDesktopStatus,
 } from "@/lib/codexDesktop";
 
 function startMessage(
   result: CodexDesktopLaunchResult,
   preferences: CodexDesktopPreferences,
+  t: TFunction,
   platform?: string,
 ): string {
   if (result.status === "already_running") {
     if (platform === "linux" || (!platform && isLinux()))
-      return "请保存工作并完全退出 Codex（包括托盘），再重新启动。";
-    return "未能自动退出 Codex，请保存工作并手动退出后重试。";
+      return t("simple.exitCodex");
+    return t("simple.quitFailed");
   }
-  if (result.status === "not_installed")
-    return "未找到受信任的 Codex Desktop，请在设置中选择程序路径。";
-  if (result.status === "unsupported")
-    return "当前系统或 Codex 版本暂不支持从这里启动。";
+  if (result.status === "not_installed") return t("simple.untrusted");
+  if (result.status === "unsupported") return t("simple.unsupported");
 
   const pluginMessage =
     preferences.plugins && result.plugins === "skipped"
-      ? "本次已跳过插件增强。请在插件管理中刷新列表后重试。"
+      ? t("simple.pluginSkipped")
       : preferences.plugins && result.plugins === "not_confirmed"
-        ? "「公开」中的本机插件展示尚未确认。"
+        ? t("simple.pluginUnknown")
         : "";
   if (preferences.language === "system") return pluginMessage;
   if (result.locale === "applied") {
     const languageMessage =
       preferences.language === "zh-CN"
-        ? "已确认 Codex 界面显示简体中文。"
-        : "已确认 Codex 界面显示英文。";
-    return languageMessage + pluginMessage;
+        ? t("simple.chineseApplied")
+        : t("simple.englishApplied");
+    return [languageMessage, pluginMessage].filter(Boolean).join(" ");
   }
-  return (
-    (result.message || "界面语言未能确认，请在 Codex 中检查。") + pluginMessage
-  );
+  return [result.message || t("simple.langUnknown"), pluginMessage]
+    .filter(Boolean)
+    .join(" ");
 }
 
 const safeLaunchErrors = new Set([
@@ -89,26 +91,28 @@ const safeLaunchErrors = new Set([
 /** Desktop launch is explicit; merely configuring a provider does not start Codex. */
 export function CodexDesktopControls() {
   const preferences = useCodexDesktopPreferences();
-  const [status, setStatus] = useState<CodexDesktopStatus | null>(null);
+  const { t } = useTranslation();
   const [message, setMessage] = useState("");
   const [launching, setLaunching] = useState(false);
   const [pendingRestart, setPendingRestart] =
     useState<CodexDesktopPreferences | null>(null);
 
-  useEffect(() => {
-    let active = true;
-    void codexDesktop.status(preferences.executablePath).then(
-      (value) => {
-        if (active) setStatus(value);
-      },
-      () => {
-        if (active) setStatus(null);
-      },
-    );
-    return () => {
-      active = false;
-    };
-  }, [preferences.executablePath]);
+  const program = useDesktopProgram({
+    name: "Codex",
+    executablePath: preferences.executablePath,
+    inspect: codexDesktop.status,
+    canChoose: isWindows() || isLinux(),
+    onChange: async (path) => {
+      try {
+        setMessage(await saveCodexProgram(path, t));
+      } catch (error) {
+        setMessage(
+          typeof error === "string" ? error : t("simple.catalogFailed"),
+        );
+      }
+    },
+  });
+  const { status } = program;
 
   async function launch(confirmed?: CodexDesktopPreferences) {
     if (launching) return;
@@ -121,44 +125,30 @@ export function CodexDesktopControls() {
         setPendingRestart(selected);
         return;
       }
-      setMessage(startMessage(result, selected, status?.platform));
-      if (result.status === "started") {
-        setStatus((old) => ({
-          installed: true,
-          running: true,
-          platform: old?.platform ?? "",
-        }));
-      }
+      setMessage(startMessage(result, selected, t, status?.platform));
+      if (result.status === "not_installed") program.refresh();
     } catch (error) {
       const detail =
         typeof error === "string" && safeLaunchErrors.has(error)
           ? error
-          : codexMarketError(
-              error,
-              "启动失败，请检查 Codex Desktop 是否已安装后重试。",
-            );
+          : codexMarketError(error, t("simple.startFailed"));
       setMessage(detail);
     } finally {
       setLaunching(false);
     }
   }
 
-  const idle =
-    status?.installed === false ? "未找到 Codex，请在设置中选择程序。" : "";
-
   return (
-    <div className="mt-3 flex flex-wrap items-center gap-x-4 gap-y-2">
+    <>
       <ConfirmDialog
         isOpen={pendingRestart !== null}
-        title="重启 Codex？"
+        title={t("simple.restartTitle")}
         message={
-          "Codex 正在运行。重启会中断当前任务，请先保存工作。" +
-          (status?.platform === "windows"
-            ? "如关闭窗口后仍在托盘运行，将结束该副本的后台进程。"
-            : "")
+          t("simple.restartWarning") +
+          (status?.platform === "windows" ? t("simple.restartTray") : "")
         }
-        confirmText="确认重启"
-        cancelText="取消"
+        confirmText={t("simple.confirmRestart")}
+        cancelText={t("simple.cancel")}
         variant="info"
         onCancel={() => setPendingRestart(null)}
         onConfirm={() => {
@@ -166,36 +156,31 @@ export function CodexDesktopControls() {
           if (pendingRestart) void launch(pendingRestart);
         }}
       />
-      {(message || idle) && (
-        <p
-          role="status"
-          aria-live="polite"
-          className="min-w-0 flex-1 text-caption text-fg-3"
-        >
-          {message || idle}
+      <HomeDesktopActions
+        name="Codex"
+        program={program}
+        busy={launching}
+        busyLabel={t("simple.launching")}
+        launchLabel={t("simple.launch", { name: "Codex" })}
+        onLaunch={() => void launch()}
+        onClearMessage={() => setMessage("")}
+      >
+        <CodexPluginMarketDialog>
+          <Button
+            variant="outline"
+            disabled={launching || program.selecting}
+            className="shrink-0"
+          >
+            <Puzzle className="h-4 w-4" aria-hidden="true" />
+            {t("simple.plugins")}
+          </Button>
+        </CodexPluginMarketDialog>
+      </HomeDesktopActions>
+      {message && (
+        <p role="status" className="aihub-tool-message text-caption text-fg-2">
+          {message}
         </p>
       )}
-      <Button
-        onClick={() => void launch()}
-        disabled={launching}
-        className="shrink-0"
-      >
-        {launching ? (
-          <LoaderCircle
-            aria-hidden="true"
-            className="h-4 w-4 animate-spin motion-reduce:animate-none"
-          />
-        ) : (
-          <Play aria-hidden="true" className="h-4 w-4" />
-        )}
-        {launching ? "正在启动" : "启动 Codex"}
-      </Button>
-      <CodexPluginMarketDialog>
-        <Button variant="outline" disabled={launching} className="shrink-0">
-          <Puzzle className="h-4 w-4" aria-hidden="true" />
-          管理插件
-        </Button>
-      </CodexPluginMarketDialog>
-    </div>
+    </>
   );
 }

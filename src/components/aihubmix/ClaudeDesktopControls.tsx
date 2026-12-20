@@ -1,3 +1,6 @@
+import { useTranslation } from "react-i18next";
+import { useDesktopProgram } from "@/hooks/useDesktopProgram";
+import { HomeDesktopActions } from "./HomeDesktopActions";
 import { useEffect, useRef, useState } from "react";
 import { Check, Loader2, Play, RotateCcw } from "lucide-react";
 import { Button } from "@/components/ui/button";
@@ -46,6 +49,7 @@ export function ClaudeDesktopControls({
   showRestore?: boolean;
 }) {
   const preferences = useClaudeDesktopPreferences();
+  const { t } = useTranslation();
   const [pending, setPending] = useState<"chinese" | "restore" | null>(null);
   const [busy, setBusy] = useState(false);
   const [message, setMessage] = useState("");
@@ -241,42 +245,51 @@ export function ClaudeDesktopControls({
     }
   }
 
+  const launch = () =>
+    void run(preferences.language === "zh-CN" ? "chinese" : "launch");
+  const launchLabel =
+    preferences.language === "zh-CN"
+      ? t("simple.launchChinese")
+      : t("simple.launch", { name: "Claude Desktop" });
   return (
-    <div className="mt-3 space-y-2">
-      <div className="flex flex-wrap items-center gap-2">
-        <Button
-          size="compact"
-          disabled={busy}
-          onClick={() =>
-            void run(preferences.language === "zh-CN" ? "chinese" : "launch")
-          }
-        >
-          {busy ? (
-            <Loader2 className="mr-2 h-4 w-4 animate-spin" />
-          ) : (
-            <Play className="mr-2 h-4 w-4" />
-          )}
-          {busy
-            ? phaseLabel
-            : preferences.language === "zh-CN"
-              ? "中文启动 Claude Desktop"
-              : "启动 Claude Desktop"}
-        </Button>
-        {showRestore && (
+    <>
+      {showRestore ? (
+        <div className="mt-3 flex flex-wrap items-center gap-2">
+          <Button size="compact" disabled={busy} onClick={launch}>
+            {busy ? (
+              <Loader2 className="h-4 w-4 animate-spin" />
+            ) : (
+              <Play className="h-4 w-4" />
+            )}
+            {busy ? phaseLabel : launchLabel}
+          </Button>
           <Button
             size="compact"
             variant="outline"
             disabled={busy}
             onClick={() => setPending("restore")}
           >
-            <RotateCcw className="mr-2 h-4 w-4" />
-            恢复原版
+            <RotateCcw className="h-4 w-4" />
+            {t("simple.restoreClaude")}
           </Button>
-        )}
-      </div>
-      {(busy || failed) && pending === null && progress}
+        </div>
+      ) : (
+        <ClaudeHomeActions
+          busy={busy}
+          busyLabel={phaseLabel}
+          launchLabel={launchLabel}
+          onLaunch={launch}
+          setMessage={setMessage}
+        />
+      )}
+      {(busy || failed) && pending === null && (
+        <div className="aihub-tool-message mt-2">{progress}</div>
+      )}
       {message && (
-        <p role="status" className="text-caption text-fg-2">
+        <p
+          role="status"
+          className="aihub-tool-message mt-2 text-caption text-fg-2"
+        >
           {message}
         </p>
       )}
@@ -346,6 +359,37 @@ export function ClaudeDesktopControls({
           )}
         </DialogContent>
       </Dialog>
-    </div>
+    </>
+  );
+}
+
+function ClaudeHomeActions({
+  setMessage,
+  ...actions
+}: {
+  busy: boolean;
+  busyLabel: string;
+  launchLabel: string;
+  onLaunch: () => void;
+  setMessage: (message: string) => void;
+}) {
+  const { t } = useTranslation();
+  const preferences = useClaudeDesktopPreferences();
+  const program = useDesktopProgram({
+    name: "Claude",
+    executablePath: preferences.executablePath,
+    inspect: claudeDesktop.status,
+    onChange: (executablePath) => {
+      if (!setClaudeDesktopPreferences({ executablePath }))
+        setMessage(t("simple.saveFailed"));
+    },
+  });
+  return (
+    <HomeDesktopActions
+      {...actions}
+      name="Claude Desktop"
+      program={program}
+      onClearMessage={() => setMessage("")}
+    />
   );
 }

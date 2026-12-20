@@ -1,3 +1,4 @@
+import { useTranslation } from "react-i18next";
 import { useRef, useState } from "react";
 import { LogOut } from "lucide-react";
 import { useOptionalAccount } from "@/contexts/AccountContext";
@@ -7,9 +8,12 @@ import { friendlyError } from "@/components/aihubmix/friendlyError";
 
 export function AccountSettings({
   onOpenApiManagement,
+  compact = false,
 }: {
+  compact?: boolean;
   onOpenApiManagement?: () => void;
 }) {
+  const { t } = useTranslation();
   const account = useOptionalAccount();
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState("");
@@ -24,28 +28,41 @@ export function AccountSettings({
     try {
       await account.logout();
     } catch (e) {
-      setError(friendlyError(e, "退出失败，请重试。"));
+      setError(friendlyError(e, t("simple.logoutFailed")));
     } finally {
       submitting.current = false;
       setBusy(false);
     }
   }
 
+  const manageKeys = onOpenApiManagement && (
+    <Button
+      variant="outline"
+      aria-label={t("simple.manageKeys")}
+      disabled={busy}
+      onClick={onOpenApiManagement}
+    >
+      {t(compact ? "simple.manageKeys" : "simple.manage")}
+    </Button>
+  );
   return (
-    <SettingsBlock title="账号">
+    <SettingsBlock title={t("simple.account")}>
       <SettingsCard>
         <SettingsRow
-          label="当前账号"
+          label={t("simple.currentAccount")}
           description={account.state.account.email ?? ""}
           control={
-            <Button
-              variant="outline"
-              disabled={busy}
-              onClick={() => void logout()}
-            >
-              <LogOut className="h-3.5 w-3.5" />
-              {busy ? "正在退出…" : "退出登录"}
-            </Button>
+            <>
+              {compact && manageKeys}
+              <Button
+                variant="outline"
+                disabled={busy}
+                onClick={() => void logout()}
+              >
+                <LogOut className="h-3.5 w-3.5" />
+                {busy ? t("simple.loggingOut") : t("simple.logout")}
+              </Button>
+            </>
           }
         >
           {error && (
@@ -54,20 +71,8 @@ export function AccountSettings({
             </p>
           )}
         </SettingsRow>
-        {onOpenApiManagement && (
-          <SettingsRow
-            label="API Key"
-            control={
-              <Button
-                variant="outline"
-                aria-label="管理 API Key"
-                disabled={busy}
-                onClick={onOpenApiManagement}
-              >
-                管理
-              </Button>
-            }
-          />
+        {!compact && manageKeys && (
+          <SettingsRow label="API Key" control={manageKeys} />
         )}
       </SettingsCard>
     </SettingsBlock>

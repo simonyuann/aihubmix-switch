@@ -1,7 +1,11 @@
+import { useTranslation } from "react-i18next";
+import { proxyApi } from "@/lib/api/proxy";
+import { proxyKeys, useAppMode, useProxyStatusQuery } from "@/lib/query/proxy";
+import type { StartupAttachFailure } from "@/types/proxy";
 import { useRef, useState } from "react";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { invoke } from "@tauri-apps/api/core";
-import { ArrowLeftRight, Layers, Plus } from "lucide-react";
+import { ChevronDown, Layers, Plus, RefreshCw, Undo2, X } from "lucide-react";
 import { APP_IDS } from "@/config/appSpecs";
 import { AppPageHeader } from "@/components/shell/AppPageHeader";
 import { APP_DISPLAY_NAME, AppGlyph } from "@/components/shell/AppGlyph";
@@ -13,6 +17,7 @@ import {
   DialogContent,
   DialogDescription,
   DialogHeader,
+  DialogFooter,
   DialogTitle,
 } from "@/components/ui/dialog";
 import { settingsApi } from "@/lib/api/settings";
@@ -49,13 +54,20 @@ export function ToolPage({
   onOpenAnnouncements,
   simple = false,
   onSelectApp,
+  startupFailure,
+  otherProviders = false,
+  onDismissStartupFailure,
 }: {
   app: AppId;
   onOpenProviders?: () => void;
   onOpenAnnouncements?: () => void;
   simple?: boolean;
   onSelectApp?: (app: AppId) => void;
+  startupFailure?: StartupAttachFailure;
+  otherProviders?: boolean;
+  onDismissStartupFailure?: () => void;
 }) {
+  const { t } = useTranslation();
   const client = useQueryClient();
   const [selectingTool, setSelectingTool] = useState(false);
   const {
@@ -69,6 +81,27 @@ export function ToolPage({
     refetchOnReconnect: "always",
     queryFn: () => dispatch<ToolCards>("tool-cards", { app }),
   });
+  // Mirror needs_local_route in aihubmix/tools.rs. Other tools use direct
+  // configuration or can have multiple live groups, without a local route.
+  const routed =
+    simple && (app === "codex" || app === "claude" || app === "claude-desktop");
+  const mode = useAppMode(app, routed);
+  const proxy = useProxyStatusQuery(routed);
+  const modeView =
+    mode.isError || mode.isPlaceholderData ? undefined : mode.data;
+  const statusKnown = modeView && !proxy.isError && !!proxy.data;
+  const attached =
+    statusKnown &&
+    proxy.data?.running &&
+    modeView?.attached &&
+    (modeView.mode === "route" || modeView.mode === "stack");
+  const interrupted = routed && startupFailure?.appType === app && !attached;
+  const rememberedGroup = data?.cards.find(
+    (card) =>
+      card.groupId != null && card.provider.id === modeView?.routeProviderId,
+  );
+  const canReconnect =
+    otherProviders || (!!rememberedGroup && !startupFailure?.stack);
   const [editing, setEditing] = useState<ToolCard | null>(null);
   const [removing, setRemoving] = useState<ToolCard | null>(null);
   const [replacement, setReplacement] = useState("");
@@ -81,6 +114,9 @@ export function ToolPage({
       card.provider.id !== removing?.provider.id &&
       card.configured &&
       !card.verificationPending,
+  );
+  const validReplacement = alternatives.some(
+    (card) => card.provider.id === replacement,
   );
   const [keyId, setKeyId] = useState("");
   const [adding, setAdding] = useState(false);
@@ -124,6 +160,45 @@ export function ToolPage({
   );
   const groupAdded = (id: number) =>
     data?.cards.some((card) => card.groupId === id);
+  async function refreshConnection() {
+    await Promise.all([
+      refetch(),
+      client.invalidateQueries({ queryKey: ["providers", app] }),
+      client.invalidateQueries({ queryKey: proxyKeys.status }),
+      client.invalidateQueries({ queryKey: proxyKeys.takeoverStatus }),
+    ]);
+  }
+
+  // Startup may already have fallen back to a different direct or official
+  // provider. Restore the remembered route, never reapply that fallback.
+  async function reconnectRoute() {
+    if (gate.current) return;
+    if (!otherProviders) {
+      if (rememberedGroup && !startupFailure?.stack)
+        await operate(rememberedGroup, true);
+      return;
+    }
+    gate.current = true;
+    setBusy(true);
+    setError("");
+    setNotice("");
+    try {
+      await proxyApi.setProxyTakeoverForApp(
+        app,
+        true,
+        startupFailure?.stack ?? modeView?.mode === "stack",
+        modeView?.routeProviderId,
+      );
+      await refreshConnection();
+      onDismissStartupFailure?.();
+    } catch (cause) {
+      setError(friendlyError(cause, t("simple.reconnectFailed")));
+    } finally {
+      gate.current = false;
+      setBusy(false);
+    }
+  }
+
   function edit(card: ToolCard) {
     setKeyId(card.selectedKeyId ? String(card.selectedKeyId) : "");
     setError("");
@@ -149,9 +224,9 @@ export function ToolPage({
         client.invalidateQueries({ queryKey: ["platform-keys"] }),
       ]);
       setAdding(false);
-      setNotice("分组已添加。");
+      setNotice(t("simple.added"));
     } catch (e) {
-      setError(friendlyError(e, "添加分组失败，请重试。"));
+      setError(friendlyError(e, t("simple.addFailed")));
     } finally {
       gate.current = false;
       setBusy(false);
@@ -164,7 +239,8 @@ export function ToolPage({
     setRemoving(card);
   }
   async function removeCard() {
-    if (!removing || gate.current || (needsReplacement && !replacement)) return;
+    if (!removing || gate.current || (needsReplacement && !validReplacement))
+      return;
     gate.current = true;
     setBusy(true);
     setError("");
@@ -180,13 +256,17 @@ export function ToolPage({
       );
       setRemoving(null);
       setNotice(
-        ["分组已从此工具移除。", ...(result?.warnings ?? [])].join(" "),
+        [
+          t("simple.removed"),
+          ...(result?.warnings ?? []).map((w) =>
+            friendlyError(w, t("simple.incomplete")),
+          ),
+        ].join(" "),
       );
     } catch (e) {
-      setError(friendlyError(e, "移除分组失败，请检查当前配置后重试。"));
+      setError(friendlyError(e, t("simple.removeFailed")));
     } finally {
-      await refetch();
-      await client.invalidateQueries({ queryKey: ["providers", app] });
+      await refreshConnection();
       gate.current = false;
       setBusy(false);
     }
@@ -221,11 +301,11 @@ export function ToolPage({
       );
       setNotice(
         result.restartRequired
-          ? "生图模型已保存。请重启 Codex，使连接设置生效。"
-          : "生图模型已保存。",
+          ? t("simple.savedRestart")
+          : t("simple.imageSaved"),
       );
     } catch (e) {
-      setError(friendlyError(e, "保存生图模型失败，请重试。"));
+      setError(friendlyError(e, t("simple.imageSaveFailed")));
       await client.invalidateQueries({
         queryKey: ["tool-image-models", card.provider.id],
       });
@@ -260,37 +340,42 @@ export function ToolPage({
           );
           setImagegenNote(
             setup.status === "written"
-              ? "如需使用命令行生图备用方式，还需在本机安装 Python 3.11+ 和 OpenAI SDK；WSL、远程主机和容器需分别配置。"
-              : "命令行生图备用方式未能自动接入，这不代表原生生图不可用。请检查 Codex 的 shell_environment_policy 和 PYTHONPATH 设置。",
+              ? t("simple.cliSetup")
+              : t("simple.cliFailed"),
           );
         } catch {
-          setImagegenNote(
-            "命令行生图备用方式的状态不可用，这不代表原生生图不可用。",
-          );
+          setImagegenNote(t("simple.cliUnknown"));
         }
       }
-      setNotice(
-        start
-          ? app === "codex" && card.provider.category === "official"
-            ? `已切换到 ${card.provider.name}。请重启 Codex；如果官方登录已失效，请在 Codex 中重新登录。`
-            : app === "dsh"
-              ? `已启用 ${card.provider.name}。可以同时启用多个分组；请在 DeepSeek Harness 中选择模型。`
-              : `已切换到 ${card.provider.name}。${result.selectedModel ? `默认模型：${result.selectedModel}。` : ""}${app === "codex" ? "请重启 Codex，使配置生效。" : `在 ${APP_DISPLAY_NAME[app]} 中选择模型。`}`
-          : "API Key 已保存。",
-      );
+      const name = card.provider.name;
+      const success = !start
+        ? t("simple.keySaved")
+        : app === "codex" && card.provider.category === "official"
+          ? t("simple.switchedOfficial", { name })
+          : app === "dsh"
+            ? t("simple.dshEnabled", { name })
+            : [
+                t("simple.switched", { name }),
+                result.selectedModel &&
+                  t("simple.chosenModel", { model: result.selectedModel }),
+                app === "codex"
+                  ? t("simple.codexRestart")
+                  : t("simple.pickModel", { name: APP_DISPLAY_NAME[app] }),
+              ]
+                .filter(Boolean)
+                .join(" ");
+      setNotice(success);
       if (result?.warnings?.length) {
         const messages = result.warnings.map((warning) =>
-          friendlyError(warning, "部分配置未能确认，请刷新状态后重试。"),
+          friendlyError(warning, t("simple.incomplete")),
         );
         setNotice((notice) => `${notice} ${[...new Set(messages)].join(" ")}`);
       }
-      await Promise.all([
-        refetch(),
-        client.invalidateQueries({ queryKey: ["providers", app] }),
-        client.invalidateQueries({ queryKey: ["proxy"] }),
-      ]);
+      await refreshConnection();
+      if (start && startupFailure) onDismissStartupFailure?.();
     } catch (e) {
-      setError(friendlyError(e, "操作失败，请检查网络后重试。"));
+      setError(friendlyError(e, t("simple.operationFailed")));
+      if (start && routed) await refreshConnection();
     } finally {
       gate.current = false;
       setBusy(false);
@@ -300,14 +385,14 @@ export function ToolPage({
     <>
       <AppPageHeader
         className={simple ? "aihub-home-header" : undefined}
-        title={simple ? "首页" : APP_DISPLAY_NAME[app]}
+        title={simple ? t("simple.home") : APP_DISPLAY_NAME[app]}
         variant={simple ? "page" : "app"}
         icon={simple ? undefined : <AppGlyph app={app} size={22} />}
         actions={
           <>
             {onOpenProviders && (
               <Button variant="outline" onClick={onOpenProviders}>
-                其他供应商
+                {t("simple.otherProviders")}
               </Button>
             )}
             {!simple && (
@@ -316,11 +401,13 @@ export function ToolPage({
                 disabled={busy || isPending || !!loadError}
                 onClick={openAddGroup}
               >
-                添加分组
+                {t("simple.addGroup")}
               </Button>
             )}
             {!simple && (
-              <Button onClick={() => setApply(true)}>申请 API</Button>
+              <Button onClick={() => setApply(true)}>
+                {t("simple.applyApi")}
+              </Button>
             )}
           </>
         }
@@ -333,34 +420,33 @@ export function ToolPage({
         className={`aihub-page-enter min-h-0 flex-1 overflow-y-auto scroll-stable px-6 py-6${simple ? " aihub-home" : ""}`}
       >
         {app === "dsh" && (
-          <p className="mb-4 text-body text-fg-3">
-            DeepSeek Harness 支持同时启用多个分组，请在 DeepSeek Harness
-            中选择模型。
-          </p>
+          <p className="mb-4 text-body text-fg-3">{t("simple.dshHint")}</p>
         )}
         {simple && (
           <section
             className="aihub-tool-panel"
             aria-labelledby="current-tool-name"
           >
-            <div className="min-w-0">
-              <p className="text-caption font-medium text-fg-3">当前工具</p>
-              <div className="mt-1.5 flex flex-wrap items-center gap-x-3 gap-y-1">
-                <h2 id="current-tool-name" className="aihub-tool-name">
-                  <AppGlyph app={app} size={32} />
-                  {APP_DISPLAY_NAME[app]}
-                </h2>
-                <Button
-                  variant="ghost"
-                  size="compact"
-                  onClick={() => setSelectingTool(true)}
-                  aria-label={`选择 AI 工具，当前为 ${APP_DISPLAY_NAME[app]}`}
-                >
-                  <ArrowLeftRight aria-hidden="true" className="h-3.5 w-3.5" />
-                  切换工具
-                </Button>
-              </div>
-            </div>
+            <h2 id="current-tool-name" className="aihub-tool-name">
+              <button
+                type="button"
+                className="inline-flex max-w-full items-center gap-2 rounded-control text-start focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
+                onClick={() => setSelectingTool(true)}
+                aria-haspopup="dialog"
+                aria-expanded={selectingTool}
+                aria-label={t("simple.chooseTool", {
+                  name: APP_DISPLAY_NAME[app],
+                })}
+              >
+                <AppGlyph app={app} size={28} />
+                {APP_DISPLAY_NAME[app]}
+                <ChevronDown
+                  aria-hidden="true"
+                  size={18}
+                  className="shrink-0 text-fg-3"
+                />
+              </button>
+            </h2>
             {app === "codex" && <CodexDesktopControls />}
             {app === "claude-desktop" && <ClaudeDesktopControls />}
           </section>
@@ -368,55 +454,79 @@ export function ToolPage({
         {simple && (
           <div className="mb-2 flex flex-wrap items-center justify-between gap-3">
             <div>
-              <h2 className="text-title font-semibold">模型分组</h2>
+              <h2 className="text-title font-semibold">{t("simple.groups")}</h2>
             </div>
             <div className="flex flex-wrap items-center gap-2">
-              {officialCodex && (
-                <Button
-                  variant="outline"
-                  disabled={
-                    busy ||
-                    isPending ||
-                    !!loadError ||
-                    officialCodex.provider.id === data?.currentProviderId
-                  }
-                  onClick={() => void operate(officialCodex, true)}
-                >
-                  {officialCodex.provider.id === data?.currentProviderId
-                    ? "当前为官方配置"
-                    : "恢复官方登录"}
-                </Button>
-              )}
               <Button
                 variant="outline"
                 disabled={busy || isPending || !!loadError}
                 onClick={openAddGroup}
               >
                 <Plus aria-hidden="true" className="h-4 w-4" />
-                添加分组
+                {t("simple.addGroup")}
               </Button>
             </div>
+          </div>
+        )}
+        {interrupted && (
+          <div
+            role="alert"
+            className="mb-3 flex flex-wrap items-center gap-2 rounded-panel bg-warning-soft px-3 py-2 text-body text-warning-text"
+          >
+            <span className="min-w-0 flex-1">
+              {t("simple.routeFallback", { name: APP_DISPLAY_NAME[app] })}
+            </span>
+            {mode.isError ? (
+              <Button
+                size="compact"
+                variant="outline"
+                disabled={busy || mode.isFetching}
+                onClick={() => void refreshConnection()}
+              >
+                {t("simple.refreshStatus")}
+              </Button>
+            ) : canReconnect ? (
+              <Button
+                size="compact"
+                variant="outline"
+                disabled={busy || !modeView}
+                onClick={() => void reconnectRoute()}
+              >
+                <RefreshCw className="h-3.5 w-3.5" aria-hidden="true" />
+                {t("simple.reconnect")}
+              </Button>
+            ) : (
+              <span>{t("simple.selectAgain")}</span>
+            )}
+            <Button
+              size="icon"
+              variant="ghost"
+              aria-label={t("simple.dismiss")}
+              onClick={onDismissStartupFailure}
+            >
+              <X className="h-4 w-4" aria-hidden="true" />
+            </Button>
           </div>
         )}
         <div className={simple ? "aihub-group-list" : "space-y-3"}>
           {isPending && (
             <p role="status" className="text-body text-fg-3">
-              正在加载模型服务…
+              {t("simple.groupsLoading")}
             </p>
           )}
           {loadError && (
             <div role="alert" className="text-body text-destructive">
-              {friendlyError(loadError, "加载模型服务失败，请重试。")}{" "}
+              {friendlyError(loadError, t("simple.groupsError"))}{" "}
               <Button variant="outline" onClick={() => void refetch()}>
-                重试
+                {t("simple.retry")}
               </Button>
             </div>
           )}
           {data?.warning && (
             <p role="alert" className="text-body text-fg-3">
-              {friendlyError(data.warning, "模型服务暂不可用，请重试。")}{" "}
+              {friendlyError(data.warning, t("simple.groupsUnavailable"))}{" "}
               <Button variant="outline" onClick={() => void refetch()}>
-                重试
+                {t("simple.retry")}
               </Button>
             </p>
           )}
@@ -456,6 +566,29 @@ export function ToolPage({
                   app === "codex" &&
                   groupId != null &&
                   imageModel !== undefined;
+                const name = card.provider.name;
+                const connection =
+                  !routed || !current || interrupted
+                    ? undefined
+                    : !statusKnown || !!loadError
+                      ? "unknown"
+                      : attached &&
+                          modeView?.routeProviderId === card.provider.id
+                        ? "connected"
+                        : "disconnected";
+                const activeLabel = enabled
+                  ? t("simple.enabled")
+                  : !current
+                    ? undefined
+                    : connection === "connected"
+                      ? t(
+                          modeView?.mode === "stack"
+                            ? "simple.stackConnected"
+                            : "simple.connected",
+                        )
+                      : connection === "disconnected"
+                        ? t("simple.disconnected")
+                        : t("simple.selected");
                 return (
                   <HomeGroupRow
                     key={`${card.provider.id}:${hasImageSettings}`}
@@ -468,15 +601,26 @@ export function ToolPage({
                         className="h-10 w-10"
                       />
                     }
-                    activeLabel={
-                      enabled ? "已启用" : current ? "使用中" : undefined
+                    activeLabel={activeLabel}
+                    connection={connection}
+                    needsVerification={card.verificationPending}
+                    busy={busy}
+                    onReapply={
+                      canReapplyCodex
+                        ? () => void operate(card, true)
+                        : undefined
+                    }
+                    onRemove={
+                      card.groupId != null && !dshUnknown
+                        ? () => confirmRemoval(card)
+                        : undefined
                     }
                     status={
                       card.verificationPending
-                        ? "待联网验证"
+                        ? t("simple.verify")
                         : card.configured
-                          ? "分组已就绪"
-                          : "切换时自动配置"
+                          ? t("simple.configured")
+                          : t("simple.autoConfigure")
                     }
                     modelSettings={
                       hasImageSettings
@@ -492,42 +636,51 @@ export function ToolPage({
                         : undefined
                     }
                   >
-                    {current || enabled ? (
-                      canReapplyCodex && (
-                        <Button
-                          variant="outline"
-                          size="compact"
-                          disabled={busy}
-                          aria-label={`重新启用 ${card.provider.name}`}
-                          onClick={() => void operate(card, true)}
-                        >
-                          重新启用
-                        </Button>
-                      )
-                    ) : (
+                    {connection === "disconnected" && (
                       <Button
                         variant="outline"
                         size="compact"
                         disabled={busy}
-                        aria-label={`${app === "dsh" ? "启用" : "切换到"} ${card.provider.name}`}
-                        onClick={() => void operate(card, true)}
+                        onClick={() =>
+                          modeView?.mode === "stack" && otherProviders
+                            ? void reconnectRoute()
+                            : void operate(card, true)
+                        }
                       >
-                        {app === "dsh" ? "启用" : "切换"}
+                        {t("simple.reconnect")}
                       </Button>
                     )}
-                    {card.groupId != null && (
+                    {connection === "unknown" &&
+                      (mode.isError || proxy.isError) && (
+                        <Button
+                          variant="outline"
+                          size="compact"
+                          disabled={busy || mode.isFetching || proxy.isFetching}
+                          onClick={() => void refreshConnection()}
+                        >
+                          {t("simple.refreshStatus")}
+                        </Button>
+                      )}
+                    {!current && !enabled && (
                       <Button
-                        variant="ghost"
+                        variant="outline"
                         size="compact"
-                        disabled={busy || dshUnknown}
-                        aria-label={`移除 ${card.provider.name}`}
-                        onClick={() => confirmRemoval(card)}
+                        disabled={busy}
+                        aria-label={t(
+                          app === "dsh"
+                            ? "simple.enableNamed"
+                            : "simple.switchNamed",
+                          { name },
+                        )}
+                        onClick={() => void operate(card, true)}
                       >
-                        移除
+                        {t(app === "dsh" ? "simple.enable" : "simple.switch")}
                       </Button>
                     )}
                     {dshUnknown && (
-                      <span className="text-caption text-fg-3">状态未知</span>
+                      <span className="text-caption text-fg-3">
+                        {t("simple.unknown")}
+                      </span>
                     )}
                   </HomeGroupRow>
                 );
@@ -548,19 +701,25 @@ export function ToolPage({
                     status:
                       current || enabled
                         ? {
-                            label: enabled ? "已启用" : "使用中",
+                            label: enabled
+                              ? t("simple.enabled")
+                              : t("simple.using"),
                             dot: "direct",
                           }
                         : dshUnknown
-                          ? { label: "状态未知", dot: "muted" }
+                          ? { label: t("simple.unknown"), dot: "muted" }
                           : undefined,
                     buttons: [
                       ...(canReapplyCodex
                         ? [
                             {
                               key: "switch",
-                              label: `重新启用 ${card.provider.name}`,
-                              disabledReason: busy ? "正在切换配置" : undefined,
+                              label: t("simple.reapplyNamed", {
+                                name: card.provider.name,
+                              }),
+                              disabledReason: busy
+                                ? t("simple.switchBusy")
+                                : undefined,
                               onClick: () =>
                                 card.configured
                                   ? void operate(card, true)
@@ -572,9 +731,14 @@ export function ToolPage({
                           : [
                               {
                                 key: "switch",
-                                label: `${app === "dsh" ? "启用" : "启动"} ${card.provider.name}`,
+                                label: t(
+                                  app === "dsh"
+                                    ? "simple.enableNamed"
+                                    : "simple.launch",
+                                  { name: card.provider.name },
+                                ),
                                 disabledReason: busy
-                                  ? "正在切换配置"
+                                  ? t("simple.switchBusy")
                                   : undefined,
                                 onClick: () =>
                                   card.configured
@@ -586,10 +750,12 @@ export function ToolPage({
                         ? [
                             {
                               key: "remove-group",
-                              label: `移除 ${card.provider.name}`,
+                              label: t("simple.removeNamed", {
+                                name: card.provider.name,
+                              }),
                               disabledReason:
                                 busy || dshUnknown
-                                  ? "请等待配置状态确认"
+                                  ? t("simple.waitConfig")
                                   : undefined,
                               onClick: () => confirmRemoval(card),
                             },
@@ -603,14 +769,16 @@ export function ToolPage({
                             {
                               key: "key",
                               label: card.verificationPending
-                                ? "待联网验证"
+                                ? t("simple.verify")
                                 : card.configured
-                                  ? card.keyMasked || "已配置"
-                                  : "待选择 API",
+                                  ? card.keyMasked || t("simple.configured")
+                                  : t("simple.chooseApi"),
                               tone: "outline",
                             },
                           ],
-                    editDisabledReason: busy ? "正在保存配置" : undefined,
+                    editDisabledReason: busy
+                      ? t("simple.savingConfig")
+                      : undefined,
                   }}
                   onEdit={() => edit(card)}
                   onDelete={() => {}}
@@ -625,16 +793,34 @@ export function ToolPage({
             !data.cards.some((card) => card.groupId != null) && (
               <div className="flex flex-col items-center gap-3 py-10 text-center">
                 <Layers className="h-8 w-8 text-fg-3" aria-hidden="true" />
-                <p className="font-semibold">还没有添加模型分组</p>
+                <p className="font-semibold">{t("simple.noGroups")}</p>
                 <p className="text-body text-fg-3">
-                  点「添加分组」选择要使用的模型分组。
+                  {t("simple.noGroupsHelp")}
                 </p>
               </div>
             )}
           {data && !simple && !data.cards.length && (
-            <p className="text-body text-fg-3">
-              当前暂无适用于此工具的模型服务。
-            </p>
+            <p className="text-body text-fg-3">{t("simple.noServices")}</p>
+          )}
+          {simple && officialCodex && (
+            <div className="mt-3 flex min-h-control-sm items-center justify-end">
+              {officialCodex.provider.id === data?.currentProviderId ? (
+                <span className="px-3 text-caption text-fg-2" role="status">
+                  {t("simple.alreadyOfficial")}
+                </span>
+              ) : (
+                <Button
+                  variant="ghost"
+                  size="compact"
+                  className="text-caption text-fg-2"
+                  disabled={busy || isPending || !!loadError}
+                  onClick={() => void operate(officialCodex, true)}
+                >
+                  <Undo2 aria-hidden="true" className="h-3.5 w-3.5" />
+                  {t("simple.restoreOfficial")}
+                </Button>
+              )}
+            </div>
           )}
           {error && !editing && !adding && !removing && (
             <p role="alert" className="break-words text-body text-destructive">
@@ -648,7 +834,9 @@ export function ToolPage({
           )}
           {imagegenNote && (
             <details className="text-caption text-fg-3">
-              <summary className="cursor-pointer">命令行生图备用方式</summary>
+              <summary className="cursor-pointer">
+                {t("simple.fallback")}
+              </summary>
               <p className="mt-1">{imagegenNote}</p>
             </details>
           )}
@@ -661,23 +849,26 @@ export function ToolPage({
             if (!open && !busy) setRemoving(null);
           }}
         >
-          <DialogContent className="max-w-md">
+          <DialogContent className="w-[calc(100vw-2rem)] max-w-md overflow-y-auto">
             <DialogHeader>
-              <DialogTitle>移除 {removing.provider.name}</DialogTitle>
-              <DialogDescription>
-                从此工具移除分组后，仍可重新添加，平台 API Key 会保留。
-              </DialogDescription>
+              <DialogTitle
+                className="line-clamp-3 [overflow-wrap:anywhere]"
+                title={removing.provider.name}
+              >
+                {t("simple.removeNamed", { name: removing.provider.name })}
+              </DialogTitle>
+              <DialogDescription>{t("simple.removeHint")}</DialogDescription>
             </DialogHeader>
             {needsReplacement && (
-              <label className="grid gap-2 text-sm">
-                替代分组
+              <label className="grid min-w-0 gap-2 px-6 pb-1 text-body font-medium">
+                {t("simple.replacement")}
                 <select
-                  value={replacement}
-                  disabled={busy}
+                  value={validReplacement ? replacement : ""}
+                  disabled={busy || !alternatives.length}
                   onChange={(e) => setReplacement(e.target.value)}
-                  className="rounded border bg-background p-2"
+                  className="h-control w-full min-w-0 rounded-control border border-border bg-surface px-3 text-body font-normal focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
                 >
-                  <option value="">请选择替代分组</option>
+                  <option value="">{t("simple.chooseReplacement")}</option>
                   {alternatives.map((card) => (
                     <option key={card.provider.id} value={card.provider.id}>
                       {card.provider.name}
@@ -685,30 +876,35 @@ export function ToolPage({
                   ))}
                 </select>
                 {!alternatives.length && (
-                  <span>请先添加并配置另一个分组，再移除此分组。</span>
+                  <span>{t("simple.needReplacement")}</span>
                 )}
               </label>
             )}
             {error && (
-              <p role="alert" className="text-sm text-destructive">
+              <p
+                role="alert"
+                className="break-words px-6 pt-2 text-body text-destructive"
+              >
                 {error}
               </p>
             )}
-            <div className="flex justify-end gap-2">
+            <DialogFooter className="flex-wrap">
               <Button
                 variant="outline"
                 disabled={busy}
                 onClick={() => setRemoving(null)}
               >
-                取消
+                {t("simple.cancel")}
               </Button>
               <Button
-                disabled={busy || (needsReplacement && !replacement)}
+                disabled={busy || (needsReplacement && !validReplacement)}
                 onClick={() => void removeCard()}
               >
-                {needsReplacement ? "切换并移除" : "确认移除"}
+                {needsReplacement
+                  ? t("simple.replaceRemove")
+                  : t("simple.confirmRemove")}
               </Button>
-            </div>
+            </DialogFooter>
           </DialogContent>
         </Dialog>
       )}
@@ -716,12 +912,10 @@ export function ToolPage({
         <Dialog open onOpenChange={setSelectingTool}>
           <DialogContent className="w-[calc(100vw-2rem)] max-w-2xl">
             <DialogHeader>
-              <DialogTitle>选择工具</DialogTitle>
-              <DialogDescription>
-                选择后在首页展示该工具及其分组。
-              </DialogDescription>
+              <DialogTitle>{t("simple.toolSelector")}</DialogTitle>
+              <DialogDescription>{t("simple.toolHint")}</DialogDescription>
             </DialogHeader>
-            <div className="grid max-h-[60vh] grid-cols-1 gap-1 overflow-y-auto px-6 pb-6 sm:grid-cols-2">
+            <div className="grid min-h-0 max-h-[60vh] grid-cols-1 gap-1 overflow-y-auto px-6 pb-1 sm:grid-cols-2">
               {APP_IDS.map((item) => (
                 <button
                   key={item}
@@ -736,11 +930,18 @@ export function ToolPage({
                   <AppGlyph app={item} size={20} />
                   <span className="flex-1">{APP_DISPLAY_NAME[item]}</span>
                   {item === app && (
-                    <span className="text-caption text-action-text">当前</span>
+                    <span className="text-caption text-action-text">
+                      {t("simple.current")}
+                    </span>
                   )}
                 </button>
               ))}
             </div>
+            <DialogFooter>
+              <Button variant="outline" onClick={() => setSelectingTool(false)}>
+                {t("simple.cancel")}
+              </Button>
+            </DialogFooter>
           </DialogContent>
         </Dialog>
       )}
@@ -751,12 +952,10 @@ export function ToolPage({
             if (!open && !busy) setAdding(false);
           }}
         >
-          <DialogContent className="w-[calc(100vw-2rem)]">
+          <DialogContent className="w-[calc(100vw-2rem)] overflow-y-auto">
             <DialogHeader>
-              <DialogTitle>添加分组</DialogTitle>
-              <DialogDescription>
-                此处显示当前工具支持的模型分组。添加后可随时切换。
-              </DialogDescription>
+              <DialogTitle>{t("simple.addGroup")}</DialogTitle>
+              <DialogDescription>{t("simple.addHint")}</DialogDescription>
             </DialogHeader>
             <form
               className="space-y-4 px-6 pb-6"
@@ -766,15 +965,15 @@ export function ToolPage({
               }}
             >
               <label className="block space-y-2 text-body">
-                <span>平台分组</span>
+                <span>{t("simple.platformGroup")}</span>
                 <select
-                  aria-label="平台分组"
+                  aria-label={t("simple.platformGroup")}
                   className="h-10 w-full rounded-control border border-border bg-surface px-3"
                   value={groupId}
                   onChange={(e) => setGroupId(e.target.value)}
                   disabled={busy || !groups.length}
                 >
-                  <option value="">请选择分组</option>
+                  <option value="">{t("simple.chooseGroup")}</option>
                   {groups.map((group) => (
                     <option
                       key={group.id}
@@ -782,7 +981,7 @@ export function ToolPage({
                       disabled={groupAdded(group.id)}
                     >
                       {group.name}
-                      {groupAdded(group.id) ? "（已添加）" : ""}
+                      {groupAdded(group.id) ? t("simple.alreadyAdded") : ""}
                     </option>
                   ))}
                 </select>
@@ -793,11 +992,11 @@ export function ToolPage({
                 disabled={busy || isPending}
                 onClick={() => void refetch()}
               >
-                刷新分组
+                {t("simple.refreshGroups")}
               </Button>
               {!availableGroups.length && (
                 <p className="text-body text-fg-3">
-                  当前工具暂无可添加的分组。
+                  {t("simple.noneAvailable")}
                 </p>
               )}
               {error && (
@@ -805,17 +1004,17 @@ export function ToolPage({
                   {error}
                 </p>
               )}
-              <div className="flex justify-end gap-2">
+              <div className="flex flex-wrap justify-end gap-2">
                 <Button
                   type="button"
                   variant="outline"
                   disabled={busy}
                   onClick={() => setAdding(false)}
                 >
-                  取消
+                  {t("simple.cancel")}
                 </Button>
                 <Button
-                  aria-label="确认添加分组"
+                  aria-label={t("simple.confirmAdd")}
                   disabled={
                     busy ||
                     !availableGroups.some(
@@ -823,7 +1022,7 @@ export function ToolPage({
                     )
                   }
                 >
-                  {busy ? "正在添加…" : "添加分组"}
+                  {busy ? t("simple.adding") : t("simple.addGroup")}
                 </Button>
               </div>
             </form>
@@ -840,13 +1039,13 @@ export function ToolPage({
             }
           }}
         >
-          <DialogContent className="w-[calc(100vw-2rem)]">
+          <DialogContent className="w-[calc(100vw-2rem)] overflow-y-auto">
             <DialogHeader>
-              <DialogTitle>{editing.provider.name}</DialogTitle>
+              <DialogTitle className="line-clamp-3 [overflow-wrap:anywhere]">
+                {editing.provider.name}
+              </DialogTitle>
               <DialogDescription>
-                {app === "dsh"
-                  ? "仅显示此分组下可用的 API Key。启用后请在 DeepSeek Harness 中选择模型。"
-                  : "仅显示此分组下可用的 API Key。模型可在 Agent 中通过 /model 切换。"}
+                {app === "dsh" ? t("simple.dshKey") : t("simple.keyHint")}
               </DialogDescription>
             </DialogHeader>
             <form
@@ -867,7 +1066,7 @@ export function ToolPage({
                   onChange={(e) => setKeyId(e.target.value)}
                   disabled={busy || keyQuery.isPending}
                 >
-                  <option value="">请选择 API Key</option>
+                  <option value="">{t("simple.pickKey")}</option>
                   {keys.map((key) => (
                     <option key={key.id} value={key.id}>
                       {key.name} · {key.keyMasked}
@@ -877,25 +1076,23 @@ export function ToolPage({
               </label>
               {keyQuery.isPending && (
                 <p role="status" className="text-body text-fg-3">
-                  正在加载 API…
+                  {t("simple.loadingKeys")}
                 </p>
               )}
               {keyQuery.error && (
                 <p role="alert" className="text-body text-destructive">
-                  {friendlyError(keyQuery.error, "加载 API 列表失败，请重试。")}{" "}
+                  {friendlyError(keyQuery.error, t("simple.loadKeysFailed"))}{" "}
                   <Button
                     type="button"
                     variant="outline"
                     onClick={() => void keyQuery.refetch()}
                   >
-                    重试
+                    {t("simple.retry")}
                   </Button>
                 </p>
               )}
               {!keyQuery.isPending && !keyQuery.error && !keys.length && (
-                <p className="text-body text-fg-3">
-                  此分组暂无可用 API，请通过右上角「申请 API」创建。
-                </p>
+                <p className="text-body text-fg-3">{t("simple.emptyKeys")}</p>
               )}
               {error && (
                 <p
@@ -915,10 +1112,10 @@ export function ToolPage({
                     setKeyId("");
                   }}
                 >
-                  取消
+                  {t("simple.cancel")}
                 </Button>
                 <Button variant="outline" disabled={busy || !validSelection}>
-                  保存
+                  {t("simple.save")}
                 </Button>
                 <Button
                   type="button"
@@ -926,10 +1123,10 @@ export function ToolPage({
                   onClick={() => void operate(editing, true, keyId)}
                 >
                   {busy
-                    ? "正在处理…"
+                    ? t("simple.working")
                     : app === "dsh"
-                      ? "保存并启用"
-                      : "保存并启动"}
+                      ? t("simple.saveEnable")
+                      : t("simple.saveLaunch")}
                 </Button>
               </div>
             </form>

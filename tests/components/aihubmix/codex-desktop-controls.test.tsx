@@ -1,12 +1,14 @@
 import { act, fireEvent, render, screen, waitFor } from "@testing-library/react";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 
+vi.mock("@tauri-apps/plugin-dialog", () => ({ open: vi.fn() }));
 const backend = vi.hoisted(() => ({ invoke: vi.fn() }));
 vi.mock("@tauri-apps/api/core", () => ({
   invoke: backend.invoke,
   Channel: class { id = 42; onmessage: (value: unknown) => void = () => {}; },
 }));
 
+import { open } from "@tauri-apps/plugin-dialog";
 import { CodexDesktopControls } from "@/components/aihubmix/CodexDesktopControls";
 import { CodexDesktopSettings } from "@/components/settings/CodexDesktopSettings";
 import { getCodexDesktopPreferences, setCodexDesktopPreferences } from "@/lib/codexDesktop";
@@ -21,12 +23,62 @@ beforeEach(() => {
 });
 
 describe("Codex Desktop controls", () => {
+  it("validates an app chosen on Home, syncs its catalog, then waits for an explicit launch", async () => {
+    const ua = vi
+      .spyOn(navigator, "userAgent", "get")
+      .mockReturnValue("Windows NT 10.0");
+    const path = "D:/Apps/Codex.exe";
+    const dialog = vi.mocked(open);
+    backend.invoke.mockImplementation(
+      async (cmd: string, args: { executablePath?: string }) => {
+        if (cmd === "codex_desktop_status")
+          return {
+            installed: args.executablePath === path,
+            platform: "windows",
+          };
+        if (cmd === "select_codex_desktop_installation")
+          return { contextWindow: 100000, model: "test" };
+        throw new Error("unexpected launch");
+      },
+    );
+    dialog
+      .mockResolvedValueOnce(null)
+      .mockResolvedValueOnce("D:/unrelated.exe")
+      .mockResolvedValueOnce(path);
+    try {
+      render(<CodexDesktopControls />);
+      const choose = await screen.findByRole("button", { name: "选择程序" });
+      fireEvent.click(choose);
+      await waitFor(() => expect(choose).toBeEnabled());
+      expect(getCodexDesktopPreferences().executablePath).toBe("");
+      fireEvent.click(choose);
+      expect(await screen.findByRole("alert")).toHaveTextContent("无法识别");
+      expect(getCodexDesktopPreferences().executablePath).toBe("");
+      fireEvent.click(choose);
+      expect(
+        await screen.findByRole("button", { name: "启动 Codex" }),
+      ).toBeEnabled();
+      expect(backend.invoke).toHaveBeenCalledWith(
+        "select_codex_desktop_installation",
+        { executablePath: path },
+      );
+      expect(backend.invoke).not.toHaveBeenCalledWith(
+        "launch_codex_desktop",
+        expect.anything(),
+      );
+      expect(getCodexDesktopPreferences().executablePath).toBe(path);
+    } finally {
+      ua.mockRestore();
+      dialog.mockReset();
+    }
+  });
+
   it("starts without plugin enhancements and keeps the user's preference", async () => {
     setCodexDesktopPreferences({ plugins: true, language: "system" });
     backend.invoke.mockResolvedValueOnce({ installed: true, running: false, platform: "windows" })
       .mockResolvedValueOnce({ status: "started", plugins: "skipped", locale: "not_requested" });
     render(<CodexDesktopControls />);
-    fireEvent.click(screen.getByRole("button", { name: "启动 Codex" }));
+    fireEvent.click(await screen.findByRole("button", { name: "启动 Codex" }));
     expect(await screen.findByRole("status")).toHaveTextContent("本次已跳过插件增强");
     expect(getCodexDesktopPreferences().plugins).toBe(true);
   });
@@ -80,7 +132,7 @@ describe("Codex Desktop controls", () => {
       .mockResolvedValueOnce({ status: "confirm_restart" })
       .mockResolvedValueOnce({ status: "started", locale: "applied" });
     render(<CodexDesktopControls />);
-    fireEvent.click(screen.getByRole("button", { name: "启动 Codex" }));
+    fireEvent.click(await screen.findByRole("button", { name: "启动 Codex" }));
     const button = await screen.findByRole("button", { name: choice });
     expect(backend.invoke).toHaveBeenCalledTimes(2);
     fireEvent.click(button);
@@ -99,7 +151,7 @@ describe("Codex Desktop controls", () => {
     backend.invoke.mockResolvedValueOnce({ installed: true, platform: "windows" })
       .mockRejectedValueOnce(message);
     render(<CodexDesktopControls />);
-    fireEvent.click(screen.getByRole("button", { name: "启动 Codex" }));
+    fireEvent.click(await screen.findByRole("button", { name: "启动 Codex" }));
     expect(await screen.findByRole("status")).toHaveTextContent(message);
     expect(screen.getByRole("button", { name: "启动 Codex" })).toBeEnabled();
   });
@@ -110,7 +162,7 @@ describe("Codex Desktop controls", () => {
       ? Promise.resolve({ installed: true, running: false, platform: "windows" })
       : Promise.resolve({ status: "started", locale: "not_requested", plugins: "configured" }));
     render(<CodexDesktopControls />);
-    fireEvent.click(screen.getByRole("button", { name: "启动 Codex" }));
+    fireEvent.click(await screen.findByRole("button", { name: "启动 Codex" }));
     await waitFor(() =>
       expect(screen.getByRole("button", { name: "启动 Codex" })).toBeEnabled(),
     );
@@ -125,7 +177,7 @@ describe("Codex Desktop controls", () => {
       ? Promise.resolve({ installed: true, running: false, platform: "windows" })
       : launch);
     render(<CodexDesktopControls />);
-    fireEvent.click(screen.getByRole("button", { name: "启动 Codex" }));
+    fireEvent.click(await screen.findByRole("button", { name: "启动 Codex" }));
     expect(screen.getByRole("button", { name: "正在启动" })).toBeDisabled();
 
     await act(async () => {
@@ -141,7 +193,7 @@ describe("Codex Desktop controls", () => {
       ? Promise.resolve({ installed: true, running: false, platform: "windows" })
       : Promise.resolve({ status: "partial", locale: "not_confirmed", plugins: "not_requested", message }));
     render(<CodexDesktopControls />);
-    fireEvent.click(screen.getByRole("button", { name: "启动 Codex" }));
+    fireEvent.click(await screen.findByRole("button", { name: "启动 Codex" }));
     expect(await screen.findByRole("status")).toHaveTextContent(message);
   });
 
@@ -177,7 +229,7 @@ describe("Codex Desktop controls", () => {
       expect(backend.invoke).toHaveBeenCalledWith("enable_codex_plugin_market", {
         executablePath: copied,
       });
-      fireEvent.click(screen.getByRole("button", { name: "启动 Codex" }));
+      fireEvent.click(await screen.findByRole("button", { name: "启动 Codex" }));
       await waitFor(() => expect(backend.invoke).toHaveBeenCalledWith("launch_codex_desktop", {
         language: "system",
         plugins: true,
@@ -287,7 +339,7 @@ describe("Codex Desktop controls", () => {
       ? Promise.resolve({ installed: true, running: false, platform: "linux" })
       : Promise.reject(message));
     render(<CodexDesktopControls />);
-    fireEvent.click(screen.getByRole("button", { name: "启动 Codex" }));
+    fireEvent.click(await screen.findByRole("button", { name: "启动 Codex" }));
     expect(await screen.findByRole("status")).toHaveTextContent(message);
   });
 
@@ -297,7 +349,7 @@ describe("Codex Desktop controls", () => {
       ? Promise.resolve({ installed: true, running: false, platform: "windows" })
       : Promise.reject(message));
     render(<CodexDesktopControls />);
-    fireEvent.click(screen.getByRole("button", { name: "启动 Codex" }));
+    fireEvent.click(await screen.findByRole("button", { name: "启动 Codex" }));
     expect(await screen.findByText(message)).toBeInTheDocument();
     expect(screen.getByRole("button", { name: "启动 Codex" })).toBeEnabled();
   });
@@ -356,7 +408,7 @@ describe("Codex Desktop controls", () => {
       throw new Error("Unexpected command");
     });
     render(<CodexDesktopControls />);
-    fireEvent.click(screen.getByRole("button", { name: "启动 Codex" }));
+    fireEvent.click(await screen.findByRole("button", { name: "启动 Codex" }));
     await waitFor(() => expect(backend.invoke).toHaveBeenCalledWith("launch_codex_desktop", { language: "zh-CN", plugins: true, executablePath: "" }));
     await waitFor(() =>
       expect(screen.getByRole("button", { name: "启动 Codex" })).toBeEnabled(),
@@ -375,7 +427,7 @@ describe("Codex Desktop controls", () => {
       : Promise.resolve({ status: "already_running", locale: "not_requested", plugins: "not_confirmed" }));
     // Resolve the mocked platform before the click can fall back to the host's user agent.
     await act(async () => { render(<CodexDesktopControls />); });
-    fireEvent.click(screen.getByRole("button", { name: "启动 Codex" }));
+    fireEvent.click(await screen.findByRole("button", { name: "启动 Codex" }));
     expect(await screen.findByText(message)).toBeInTheDocument();
     expect(screen.queryByText(/已生效/)).not.toBeInTheDocument();
   });
@@ -385,7 +437,7 @@ describe("Codex Desktop controls", () => {
       ? Promise.resolve({ installed: true, running: false, platform: "windows" })
       : Promise.reject("检查 Codex Desktop 超时"));
     render(<CodexDesktopControls />);
-    fireEvent.click(screen.getByRole("button", { name: "启动 Codex" }));
+    fireEvent.click(await screen.findByRole("button", { name: "启动 Codex" }));
     expect(await screen.findByText("检查 Codex Desktop 超时")).toBeInTheDocument();
   });
 
@@ -394,7 +446,7 @@ describe("Codex Desktop controls", () => {
       ? Promise.resolve({ installed: true, running: false, platform: "windows" })
       : Promise.reject("secret-api-key"));
     render(<CodexDesktopControls />);
-    fireEvent.click(screen.getByRole("button", { name: "启动 Codex" }));
+    fireEvent.click(await screen.findByRole("button", { name: "启动 Codex" }));
     expect(await screen.findByText(/启动失败，请检查/)).toBeInTheDocument();
     expect(screen.queryByText(/secret-api-key/)).not.toBeInTheDocument();
   });

@@ -1,3 +1,4 @@
+import { CodexQuotaProtectionSettings } from "@/components/settings/CodexQuotaProtectionSettings";
 import { useTranslation } from "react-i18next";
 import { ChevronRight, Monitor, Moon, Sun } from "lucide-react";
 import type { SettingsFormState } from "@/hooks/useSettings";
@@ -36,6 +37,8 @@ import {
 } from "@/components/settings/SettingsLayout";
 
 interface GeneralSectionProps {
+  view?: "general" | "advanced" | "full";
+  appsUpdateAvailable?: boolean;
   dedicatedClient?: boolean;
   settings: SettingsFormState;
   onAutoSave: (updates: Partial<SettingsFormState>) => Promise<boolean>;
@@ -47,14 +50,199 @@ export function GeneralSection({
   onAutoSave,
   onOpenApps,
   dedicatedClient = false,
+  view = "full",
+  appsUpdateAvailable,
 }: GeneralSectionProps) {
   const { t } = useTranslation();
   const { theme, setTheme } = useTheme();
   const advancedInterface = useAdvancedInterface();
   const { density, zoom } = useInterfacePrefs();
 
+  const workspace = (
+    <SettingsBlock title={t("simple.workspace")}>
+      <SettingsCard>
+        <SettingsSwitchRow
+          label={t("simple.expert")}
+          description={t(
+            advancedInterface ? "simple.expertOn" : "simple.expertOff",
+          )}
+          checked={advancedInterface}
+          onCheckedChange={setAdvancedInterface}
+        />
+        {advancedInterface && (
+          <SettingsSwitchRow
+            label={t("simple.providers")}
+            description={t("simple.providersHelp")}
+            checked={settings.enableOtherProviders ?? false}
+            onCheckedChange={(enableOtherProviders) =>
+              void onAutoSave({ enableOtherProviders })
+            }
+          />
+        )}
+      </SettingsCard>
+    </SettingsBlock>
+  );
+  const quotaRows = (
+    <>
+      <SettingsRow
+        label={t("settings.general.quotaDisplay")}
+        help={{
+          title: t("settings.general.quotaDisplay"),
+          body: t("settings.general.quotaDisplayHelp"),
+        }}
+        control={
+          <SegmentedControl
+            size="sm"
+            aria-label={t("settings.general.quotaDisplay")}
+            value={settings.quotaDisplay ?? "left"}
+            onValueChange={(value) => void onAutoSave({ quotaDisplay: value })}
+            items={[
+              {
+                value: "left",
+                label: t("settings.general.quotaDisplayLeft"),
+              },
+              {
+                value: "used",
+                label: t("settings.general.quotaDisplayUsed"),
+              },
+            ]}
+          />
+        }
+      />
+      <SettingsRow
+        label={t("settings.general.quotaPaceDisplay")}
+        help={{
+          title: t("settings.general.quotaPaceDisplay"),
+          body: t("settings.general.quotaPaceDisplayHelp"),
+        }}
+        control={
+          <Select
+            value={settings.quotaPaceDisplay ?? "all"}
+            onValueChange={(value) =>
+              void onAutoSave({
+                quotaPaceDisplay: value as NonNullable<
+                  SettingsFormState["quotaPaceDisplay"]
+                >,
+              })
+            }
+          >
+            <SelectTrigger
+              className="w-[160px]"
+              aria-label={t("settings.general.quotaPaceDisplay")}
+            >
+              <SelectValue />
+            </SelectTrigger>
+            <SelectContent>
+              <SelectItem value="all">
+                {t("settings.general.quotaPaceDisplayAll")}
+              </SelectItem>
+              <SelectItem value="tray">
+                {t("settings.general.quotaPaceDisplayTray")}
+              </SelectItem>
+              <SelectItem value="main">
+                {t("settings.general.quotaPaceDisplayMain")}
+              </SelectItem>
+              <SelectItem value="off">
+                {t("settings.general.quotaPaceDisplayOff")}
+              </SelectItem>
+            </SelectContent>
+          </Select>
+        }
+      />
+    </>
+  );
+  const terminal = (
+    <SettingsRow
+      label={t("settings.terminal.title")}
+      description={view === "advanced" ? t("simple.terminalScope") : undefined}
+      help={{
+        title: t("settings.terminal.title"),
+        body: dedicatedClient
+          ? t("simple.terminalScope")
+          : t("settings.general.terminalHelp"),
+      }}
+      control={
+        <TerminalSelect
+          className="h-8 w-[160px]"
+          value={settings.preferredTerminal}
+          onChange={(terminal) =>
+            void onAutoSave({ preferredTerminal: terminal })
+          }
+        />
+      }
+    />
+  );
+  const updates = (
+    <SettingsBlock
+      title={t("settings.general.updates")}
+      actions={
+        view === "advanced" && (
+          <Button variant="ghost" size="compact" onClick={onOpenApps}>
+            {appsUpdateAvailable && (
+              <span
+                className="h-2 w-2 rounded-full bg-action"
+                aria-label={t("simple.appsUpdate")}
+              />
+            )}
+            {t("settings.general.goToApps")}{" "}
+            <ChevronRight className="h-3.5 w-3.5" />
+          </Button>
+        )
+      }
+    >
+      <SettingsCard>
+        <SettingsSwitchRow
+          label={
+            view === "full"
+              ? t("settings.general.checkToolUpdates")
+              : t("simple.cliUpdates")
+          }
+          description={view === "advanced" ? t("simple.cliHelp") : undefined}
+          help={{
+            title: t("settings.general.checkToolUpdates"),
+            body: t(
+              view === "advanced"
+                ? "simple.cliHelp"
+                : "settings.general.checkToolUpdatesHelp",
+            ),
+          }}
+          checked={settings.checkToolUpdatesOnStartup ?? false}
+          onCheckedChange={(value) =>
+            void onAutoSave({ checkToolUpdatesOnStartup: value })
+          }
+        />
+      </SettingsCard>
+    </SettingsBlock>
+  );
+
+  if (view === "advanced") {
+    return (
+      <>
+        {workspace}
+        <SettingsBlock title={t("simple.officialQuota")}>
+          <p className="text-caption text-fg-2">{t("simple.officialScope")}</p>
+          <SettingsCard>
+            <CodexQuotaProtectionSettings
+              settings={settings}
+              onChange={onAutoSave}
+            />
+          </SettingsCard>
+        </SettingsBlock>
+        <SettingsBlock title={t("simple.quotaTitle")}>
+          <p className="text-caption text-fg-2">{t("simple.quotaScope")}</p>
+          <SettingsCard>{quotaRows}</SettingsCard>
+        </SettingsBlock>
+        <SettingsBlock title={t("simple.commandLine")}>
+          <SettingsCard>{terminal}</SettingsCard>
+        </SettingsBlock>
+        {updates}
+      </>
+    );
+  }
+
   return (
     <>
+      {view === "full" && workspace}
       <SettingsBlock title={t("settings.general.appearance")}>
         <SettingsCard>
           <SettingsRow
@@ -98,85 +286,25 @@ export function GeneralSection({
                   },
                   {
                     value: "light",
-                    label: t("settings.themeLight"),
+                    label: t(
+                      view === "general"
+                        ? "simple.light"
+                        : "settings.themeLight",
+                    ),
                     icon: Sun,
                   },
                   {
                     value: "dark",
-                    label: t("settings.themeDark"),
+                    label: t(
+                      view === "general" ? "simple.dark" : "settings.themeDark",
+                    ),
                     icon: Moon,
                   },
                 ]}
               />
             }
           />
-          <SettingsRow
-            label={t("settings.general.quotaDisplay")}
-            help={{
-              title: t("settings.general.quotaDisplay"),
-              body: t("settings.general.quotaDisplayHelp"),
-            }}
-            control={
-              <SegmentedControl
-                size="sm"
-                aria-label={t("settings.general.quotaDisplay")}
-                value={settings.quotaDisplay ?? "left"}
-                onValueChange={(value) =>
-                  void onAutoSave({ quotaDisplay: value })
-                }
-                items={[
-                  {
-                    value: "left",
-                    label: t("settings.general.quotaDisplayLeft"),
-                  },
-                  {
-                    value: "used",
-                    label: t("settings.general.quotaDisplayUsed"),
-                  },
-                ]}
-              />
-            }
-          />
-          <SettingsRow
-            label={t("settings.general.quotaPaceDisplay")}
-            help={{
-              title: t("settings.general.quotaPaceDisplay"),
-              body: t("settings.general.quotaPaceDisplayHelp"),
-            }}
-            control={
-              <Select
-                value={settings.quotaPaceDisplay ?? "all"}
-                onValueChange={(value) =>
-                  void onAutoSave({
-                    quotaPaceDisplay: value as NonNullable<
-                      SettingsFormState["quotaPaceDisplay"]
-                    >,
-                  })
-                }
-              >
-                <SelectTrigger
-                  className="w-[160px]"
-                  aria-label={t("settings.general.quotaPaceDisplay")}
-                >
-                  <SelectValue />
-                </SelectTrigger>
-                <SelectContent>
-                  <SelectItem value="all">
-                    {t("settings.general.quotaPaceDisplayAll")}
-                  </SelectItem>
-                  <SelectItem value="tray">
-                    {t("settings.general.quotaPaceDisplayTray")}
-                  </SelectItem>
-                  <SelectItem value="main">
-                    {t("settings.general.quotaPaceDisplayMain")}
-                  </SelectItem>
-                  <SelectItem value="off">
-                    {t("settings.general.quotaPaceDisplayOff")}
-                  </SelectItem>
-                </SelectContent>
-              </Select>
-            }
-          />
+          {view === "full" && quotaRows}
           <SettingsRow
             label={t("settings.general.density")}
             help={{
@@ -226,8 +354,12 @@ export function GeneralSection({
         </SettingsCard>
       </SettingsBlock>
 
-      <CodexDesktopSettings />
-      <ClaudeDesktopSettings />
+      {view === "full" && (
+        <>
+          <CodexDesktopSettings />
+          <ClaudeDesktopSettings />
+        </>
+      )}
 
       {advancedInterface && (
         <SettingsBlock title={t("settings.general.sidebarAndHeader")}>
@@ -275,23 +407,14 @@ export function GeneralSection({
         </SettingsBlock>
       )}
 
-      <SettingsBlock title={t("settings.general.updates")}>
-        <SettingsCard>
-          <SettingsSwitchRow
-            label={t("settings.general.checkToolUpdates")}
-            help={{
-              title: t("settings.general.checkToolUpdates"),
-              body: t("settings.general.checkToolUpdatesHelp"),
-            }}
-            checked={settings.checkToolUpdatesOnStartup ?? false}
-            onCheckedChange={(value) =>
-              void onAutoSave({ checkToolUpdatesOnStartup: value })
-            }
-          />
-        </SettingsCard>
-      </SettingsBlock>
-
-      <SettingsBlock title={t("settings.general.windowAndTerminal")}>
+      {view === "full" && updates}
+      <SettingsBlock
+        title={t(
+          view === "general"
+            ? "simple.startupTray"
+            : "settings.general.windowAndTerminal",
+        )}
+      >
         <SettingsCard>
           <SettingsSwitchRow
             label={t("settings.launchOnStartup")}
@@ -300,19 +423,14 @@ export function GeneralSection({
               void onAutoSave({ launchOnStartup: value })
             }
           />
-          {settings.launchOnStartup && (
-            <SettingsSwitchRow
-              label={t("settings.silentStartup")}
-              help={{
-                title: t("settings.silentStartup"),
-                body: t("settings.silentStartupDescription"),
-              }}
-              checked={!!settings.silentStartup}
-              onCheckedChange={(value) =>
-                void onAutoSave({ silentStartup: value })
-              }
-            />
-          )}
+          <SettingsSwitchRow
+            label={t("settings.silentStartup")}
+            description={t("settings.silentStartupDescription")}
+            checked={!!settings.silentStartup}
+            onCheckedChange={(value) =>
+              void onAutoSave({ silentStartup: value })
+            }
+          />
           <SettingsSwitchRow
             label={t("settings.minimizeToTray")}
             help={{
@@ -367,57 +485,9 @@ export function GeneralSection({
               }
             />
           )}
-          <SettingsRow
-            label={t("settings.terminal.title")}
-            help={{
-              title: t("settings.terminal.title"),
-              body: dedicatedClient
-                ? "恢复工具会话时使用的终端。"
-                : t("settings.general.terminalHelp"),
-            }}
-            control={
-              <TerminalSelect
-                className="h-8 w-[160px]"
-                value={settings.preferredTerminal}
-                onChange={(terminal) =>
-                  void onAutoSave({ preferredTerminal: terminal })
-                }
-              />
-            }
-          />
+          {view === "full" && terminal}
         </SettingsCard>
       </SettingsBlock>
-      <details className="mt-5 text-body text-fg-3">
-        <summary className="cursor-pointer select-none py-2 hover:text-fg-1">
-          高级选项
-        </summary>
-        <SettingsCard>
-          <SettingsSwitchRow
-            label="启用高级界面"
-            description="切换到完整工作区；关闭后仍保留已保存的配置。"
-            checked={advancedInterface}
-            onCheckedChange={(enabled) => {
-              void (async () => {
-                if (enabled && !settings.enableOtherProviders) {
-                  const saved = await onAutoSave({
-                    enableOtherProviders: true,
-                  });
-                  if (!saved) return;
-                }
-                setAdvancedInterface(enabled);
-              })();
-            }}
-          />
-          <SettingsSwitchRow
-            label="启用其他供应商"
-            description="显示其他供应商管理、授权和高级配置功能。关闭后保留已保存的配置。"
-            checked={settings.enableOtherProviders ?? false}
-            onCheckedChange={(enableOtherProviders) =>
-              void onAutoSave({ enableOtherProviders })
-            }
-          />
-        </SettingsCard>
-      </details>
     </>
   );
 }

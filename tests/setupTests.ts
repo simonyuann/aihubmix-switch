@@ -2,6 +2,8 @@ import "@testing-library/jest-dom";
 import { afterAll, afterEach, beforeAll, vi } from "vitest";
 import { cleanup } from "@testing-library/react";
 import i18n from "i18next";
+import zh from "@/i18n/locales/zh.json";
+import en from "@/i18n/locales/en.json";
 import { initReactI18next } from "react-i18next";
 import { server } from "./msw/server";
 import { resetProviderState } from "./msw/state";
@@ -20,9 +22,12 @@ beforeAll(async () => {
   await i18n.use(initReactI18next).init({
     lng: "zh",
     fallbackLng: "zh",
+    // Leave the default bundle empty so ensureLocaleLoaded can still load the
+    // full catalog. Component tests only need the simple UI as a fallback.
+    fallbackNS: "simpleUiTest",
     resources: {
-      zh: { translation: {} },
-      en: { translation: {} },
+      zh: { translation: {}, simpleUiTest: { simple: zh.simple } },
+      en: { translation: {}, simpleUiTest: { simple: en.simple } },
     },
     interpolation: {
       escapeValue: false,

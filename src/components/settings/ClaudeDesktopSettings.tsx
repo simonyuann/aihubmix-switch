@@ -1,3 +1,4 @@
+import { useTranslation } from "react-i18next";
 import { useState } from "react";
 import { DesktopProgramLocation } from "@/components/settings/DesktopProgramLocation";
 import {
@@ -21,18 +22,20 @@ import {
 } from "@/lib/claudeDesktop";
 
 export function ClaudeDesktopSettings() {
+  const { t } = useTranslation();
   const preferences = useClaudeDesktopPreferences();
   const [error, setError] = useState("");
   function save(updates: Parameters<typeof setClaudeDesktopPreferences>[0]) {
     setError(
-      setClaudeDesktopPreferences(updates) ? "" : "偏好保存失败，请重试。",
+      setClaudeDesktopPreferences(updates) ? "" : t("simple.saveFailed"),
     );
   }
   return (
     <SettingsBlock title="Claude Desktop">
       <SettingsCard>
         <SettingsRow
-          label="Claude 界面语言"
+          label={t("simple.claudeLanguage")}
+          description={t("simple.nextLaunch", { name: "Claude Desktop" })}
           control={
             <Select
               value={preferences.language}
@@ -42,13 +45,17 @@ export function ClaudeDesktopSettings() {
             >
               <SelectTrigger
                 className="h-8 w-[160px]"
-                aria-label="Claude 界面语言"
+                aria-label={t("simple.claudeLanguage")}
               >
                 <SelectValue />
               </SelectTrigger>
               <SelectContent>
-                <SelectItem value="zh-CN">简体中文</SelectItem>
-                <SelectItem value="system">保留原设置</SelectItem>
+                <SelectItem value="zh-CN">
+                  {t("settings.languageOptionChinese")}
+                </SelectItem>
+                <SelectItem value="system">
+                  {t("simple.keepCurrent")}
+                </SelectItem>
               </SelectContent>
             </Select>
           }

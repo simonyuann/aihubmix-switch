@@ -1,3 +1,4 @@
+import { useTranslation } from "react-i18next";
 import { useState } from "react";
 import { ChevronRight, RefreshCw, Wallet } from "lucide-react";
 import { useOptionalAccount } from "@/contexts/AccountContext";
@@ -27,17 +28,18 @@ export function SidebarWalletCard({
   collapsed: boolean;
   onRecharge?: () => void;
 }) {
+  const { t } = useTranslation();
   const account = useOptionalAccount();
   const [refreshing, setRefreshing] = useState(false);
   if (!account?.state?.account.loggedIn) return null;
 
   const amount = account.walletError
-    ? "余额暂不可用"
+    ? t("simple.balanceUnavailable")
     : formatBalance(account.wallet, true);
   if (collapsed) {
     return (
       <HoverTip
-        content={`${amount} · 充值`}
+        content={[amount, t("simple.recharge")].join(" · ")}
         side="right"
         disableHoverableContent
       >
@@ -45,7 +47,7 @@ export function SidebarWalletCard({
           size="icon"
           variant="quiet"
           className="mx-auto mb-1 h-8 w-12 shrink-0 text-fg-2"
-          aria-label={`账户余额 ${amount}，充值`}
+          aria-label={t("simple.topUpLabel", { amount })}
           onClick={onRecharge}
           disabled={!onRecharge}
         >
@@ -57,17 +59,18 @@ export function SidebarWalletCard({
 
   return (
     <section
-      aria-label="账户余额"
-      className="mx-2 mb-2 grid shrink-0 rounded-control bg-subtle px-2 py-1.5"
+      aria-label={t("simple.accountBalance")}
+      className="mx-2 mb-2 grid shrink-0 rounded-panel bg-subtle px-2.5 py-2"
     >
       <div className="flex items-center text-caption text-fg-2">
-        <span>账户余额</span>
+        <Wallet aria-hidden="true" className="me-1.5 h-3.5 w-3.5" />
+        <span>{t("simple.accountBalance")}</span>
         <Button
           type="button"
           variant="quiet"
           size="icon"
-          aria-label="刷新余额"
-          title="刷新余额"
+          aria-label={t("simple.refreshBalance")}
+          title={t("simple.refreshBalance")}
           disabled={refreshing}
           className="h-6 w-6 text-fg-3 hover:bg-selected hover:text-fg-1"
           onClick={async () => {
@@ -83,12 +86,14 @@ export function SidebarWalletCard({
             aria-hidden="true"
             className={`h-3 w-3 ${refreshing ? "animate-spin motion-reduce:animate-none" : ""}`}
           />
-          <span className="sr-only">{refreshing ? "刷新中" : "刷新"}</span>
+          <span className="sr-only">
+            {refreshing ? t("simple.refreshing") : t("simple.refresh")}
+          </span>
         </Button>
       </div>
       <div className="flex min-w-0 flex-wrap items-center gap-x-1">
         <strong
-          className={`min-w-0 max-w-full truncate font-semibold tabular-nums ${account.walletError ? "text-caption text-fg-2" : "text-[18px] leading-6 tracking-tight text-fg-1"}`}
+          className={`min-w-0 max-w-full truncate font-semibold tabular-nums ${account.walletError ? "text-caption text-fg-2" : "text-[16px] leading-6 tracking-tight text-fg-1"}`}
           title={amount}
           aria-live="polite"
         >
@@ -101,13 +106,13 @@ export function SidebarWalletCard({
           onClick={onRecharge}
           disabled={!onRecharge}
         >
-          充值
+          {t("simple.recharge")}
           <ChevronRight className="h-3 w-3 rtl:rotate-180" aria-hidden="true" />
         </Button>
       </div>
       {account.walletError && (
         <span role="status" className="sr-only">
-          余额刷新失败，请重试
+          {t("simple.balanceFailed")}
         </span>
       )}
     </section>
@@ -115,6 +120,7 @@ export function SidebarWalletCard({
 }
 
 export function BalanceDisplay() {
+  const { t } = useTranslation();
   const account = useOptionalAccount();
   const [refreshing, setRefreshing] = useState(false);
   if (!account?.state?.account.loggedIn) return null;
@@ -129,8 +135,12 @@ export function BalanceDisplay() {
       />
       <button
         type="button"
-        aria-label="刷新余额"
-        title={account.walletError ? "余额刷新失败，点击重试" : "刷新余额"}
+        aria-label={t("simple.refreshBalance")}
+        title={
+          account.walletError
+            ? t("simple.balanceRetry")
+            : t("simple.refreshBalance")
+        }
         disabled={refreshing}
         className="-ms-1 me-2 rounded p-1 text-fg-3 hover:bg-subtle hover:text-fg-1 disabled:opacity-50"
         onClick={async () => {
@@ -149,7 +159,7 @@ export function BalanceDisplay() {
       </button>
       {account.walletError && (
         <span role="status" className="sr-only">
-          余额刷新失败，请重试
+          {t("simple.balanceFailed")}
         </span>
       )}
     </div>
@@ -165,6 +175,7 @@ export function WalletBalanceDisplay({
   error?: string;
   compact?: boolean;
 }) {
+  const { t } = useTranslation();
   return (
     <div
       className={
@@ -172,10 +183,12 @@ export function WalletBalanceDisplay({
           ? "flex min-w-0 items-center justify-center gap-1 whitespace-nowrap text-[11px] text-muted-foreground"
           : "me-2 flex shrink-0 items-center gap-2 whitespace-nowrap text-body text-fg-3"
       }
-      title={error ? "余额暂不可用" : undefined}
+      title={error ? t("simple.balanceUnavailable") : undefined}
     >
       {!compact && <Wallet aria-hidden="true" className="h-4 w-4" />}
-      <span>{error ? "余额暂不可用" : "余额"}</span>
+      <span>
+        {error ? t("simple.balanceUnavailable") : t("simple.balance")}
+      </span>
       {!error && (
         <span className="tabular-nums text-fg-1">{formatBalance(wallet)}</span>
       )}

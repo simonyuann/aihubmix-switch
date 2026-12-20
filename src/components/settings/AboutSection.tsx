@@ -243,7 +243,7 @@ export function AboutSection({ isPortable }: AboutSectionProps) {
             )
           }
         >
-          手动下载安装包
+          {t("simple.manualPackage")}
         </Button>
       </div>
     </div>

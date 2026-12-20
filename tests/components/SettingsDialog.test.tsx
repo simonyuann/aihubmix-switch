@@ -195,6 +195,8 @@ describe("SettingsPage", () => {
 
   it("exposes the existing Codex configuration in basic settings only", () => {
     const { container, rerenderWith } = renderSettingsPage();
+    expect(container.querySelector("#app-config-codex")).not.toBeInTheDocument();
+    fireEvent.click(screen.getByRole("button", { name: "simple.clients" }));
     expect(container.querySelector("#app-config-codex")).toBeInTheDocument();
     expect(
       container.querySelector("#app-config-claude"),

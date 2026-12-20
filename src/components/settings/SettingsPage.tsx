@@ -27,6 +27,9 @@ import {
   DialogTitle,
 } from "@/components/ui/dialog";
 import { Button } from "@/components/ui/button";
+import { SegmentedControl } from "@/components/ui/segmented-control";
+import { CodexDesktopSettings } from "./CodexDesktopSettings";
+import { ClaudeDesktopSettings } from "./ClaudeDesktopSettings";
 import { settingsApi, type AppId } from "@/lib/api";
 import { useSettingsQuery } from "@/lib/query";
 import type { SettingsSection } from "@/lib/navigation";
@@ -77,7 +80,11 @@ const SECTION_ICON: Record<
   about: Info,
 };
 
+type SimpleTab = "general" | "clients" | "advanced" | "about";
+
 interface SettingsPageProps {
+  activeApp?: AppId;
+  appsUpdateAvailable?: boolean;
   section: SettingsSection;
   /** 从应用页的「配置目录」进入时，定位到该应用的配置区域。 */
   appConfigScrollTarget?: AppId;
@@ -95,6 +102,8 @@ interface SettingsPageProps {
  */
 export function SettingsPage({
   section,
+  activeApp,
+  appsUpdateAvailable,
   appConfigScrollTarget,
   onImportSuccess,
   onOpenApps,
@@ -103,7 +112,19 @@ export function SettingsPage({
 }: SettingsPageProps) {
   const { t, i18n } = useTranslation();
   const advancedInterface = useAdvancedInterface();
-  const showInlineCodexConfig = section === "general" && !advancedInterface;
+  const simple =
+    !advancedInterface && (section === "general" || section === "about");
+  const [tab, setTab] = useState<SimpleTab>(
+    section === "about" ? "about" : "general",
+  );
+  const [desktop, setDesktop] = useState<"codex" | "claude-desktop">(
+    activeApp === "claude-desktop" ? "claude-desktop" : "codex",
+  );
+  useLayoutEffect(() => {
+    setTab(section === "about" ? "about" : "general");
+  }, [section, advancedInterface]);
+  const showInlineCodexConfig =
+    simple && tab === "clients" && desktop === "codex";
   const {
     settings,
     isLoading,
@@ -126,7 +147,7 @@ export function SettingsPage({
   } = useSettings({
     loadDirectories:
       showInlineCodexConfig || section === "appConfig" || section === "data",
-    loadMetadata: section === "about",
+    loadMetadata: simple ? tab === "about" : section === "about",
   });
   const { data: savedSettings } = useSettingsQuery();
 
@@ -178,7 +199,7 @@ export function SettingsPage({
     if (section === "appConfig") {
       setActiveAppConfig(appConfigScrollTarget ?? firstAppConfig);
     }
-  }, [section]);
+  }, [section, tab, desktop]);
 
   useEffect(() => () => cancelAppScrollRef.current?.(), []);
 
@@ -522,22 +543,51 @@ export function SettingsPage({
     [i18n?.language, savedSettings, section, settings],
   );
 
+  const logSettings = (
+    <SettingsBlock
+      title={t("settings.advanced.logConfig.title")}
+      help={{
+        title: t("settings.advanced.logConfig.title"),
+        body: t("settings.advanced.logConfig.description"),
+      }}
+      actions={
+        <Button
+          variant="neutral"
+          size="compact"
+          onClick={() => void handleRevealLogFile()}
+        >
+          <FolderOpen className="h-3.5 w-3.5" />
+          {t("settings.advanced.logConfig.openLog")}
+        </Button>
+      }
+    >
+      <div className="rounded-panel border border-border bg-surface p-5">
+        <LogConfigPanel />
+      </div>
+    </SettingsBlock>
+  );
+
   const renderSection = () => {
     if (!settings) return null;
-    switch (section) {
-      case "general":
-        return (
-          <>
-            <AccountSettings onOpenApiManagement={onOpenApiManagement} />
-            <GeneralSection
-              dedicatedClient={!settings.enableOtherProviders}
-              settings={settings}
-              onAutoSave={handleAutoSave}
-              onOpenApps={onOpenApps}
-            />
-            {showInlineCodexConfig && (
+    if (simple && tab === "clients") {
+      return (
+        <>
+          <SegmentedControl<"codex" | "claude-desktop">
+            size="sm"
+            aria-label={t("simple.desktopSelector")}
+            value={desktop}
+            onValueChange={setDesktop}
+            items={[
+              { value: "codex", label: "Codex" },
+              { value: "claude-desktop", label: "Claude Desktop" },
+            ]}
+          />
+          {showInlineCodexConfig ? (
+            <>
+              <CodexDesktopSettings />
               <AppConfigSection
                 apps={["codex"]}
+                simpleClient
                 settings={settings}
                 savedSettings={savedSettings}
                 resolvedDirs={resolvedDirs}
@@ -548,9 +598,45 @@ export function SettingsPage({
                 onResetDirectory={resetDirectory}
                 onSaveDirectories={handleSave}
               />
-            )}
-          </>
-        );
+            </>
+          ) : (
+            <ClaudeDesktopSettings />
+          )}
+        </>
+      );
+    }
+    if (simple && tab === "about") {
+      return (
+        <>
+          <AboutSection isPortable={isPortable} />
+          <IpDiagnostics />
+          {logSettings}
+        </>
+      );
+    }
+    if (simple || section === "general") {
+      return (
+        <>
+          {(!simple || tab === "general") && (
+            <AccountSettings
+              compact={simple}
+              onOpenApiManagement={onOpenApiManagement}
+            />
+          )}
+          <GeneralSection
+            view={
+              simple ? (tab === "advanced" ? "advanced" : "general") : "full"
+            }
+            appsUpdateAvailable={appsUpdateAvailable}
+            dedicatedClient={!settings.enableOtherProviders}
+            settings={settings}
+            onAutoSave={handleAutoSave}
+            onOpenApps={onOpenApps}
+          />
+        </>
+      );
+    }
+    switch (section) {
       case "appConfig":
         return (
           <AppConfigSection
@@ -690,35 +776,11 @@ export function SettingsPage({
             >
               <PrivacyFilterConfigPanel />
             </SettingsBlock>
-            <SettingsBlock
-              title={t("settings.advanced.logConfig.title")}
-              help={{
-                title: t("settings.advanced.logConfig.title"),
-                body: t("settings.advanced.logConfig.description"),
-              }}
-              actions={
-                <Button
-                  variant="neutral"
-                  size="compact"
-                  onClick={() => void handleRevealLogFile()}
-                >
-                  <FolderOpen className="h-3.5 w-3.5" />
-                  {t("settings.advanced.logConfig.openLog")}
-                </Button>
-              }
-            >
-              <div className="rounded-panel border border-border bg-surface p-5">
-                <LogConfigPanel />
-              </div>
-            </SettingsBlock>
+            {logSettings}
           </>
         );
       case "about":
-        return (
-          <AboutSection
-            isPortable={isPortable}
-          />
-        );
+        return <AboutSection isPortable={isPortable} />;
     }
   };
 
@@ -727,13 +789,36 @@ export function SettingsPage({
   return (
     <>
       <AppPageHeader
-        icon={<SectionIcon className="h-5 w-5" strokeWidth={1.5} />}
-        title={t(`settings.sections.${section}`)}
+        icon={
+          simple ? undefined : (
+            <SectionIcon className="h-5 w-5" strokeWidth={1.5} />
+          )
+        }
+        title={
+          simple ? t("simple.settings") : t(`settings.sections.${section}`)
+        }
+        className={simple ? "aihub-home-header" : undefined}
       />
+      {simple && (
+        <div className="aihub-settings-tabs shrink-0">
+          <SegmentedControl<SimpleTab>
+            value={tab}
+            aria-label={t("simple.sections")}
+            onValueChange={setTab}
+            items={[
+              { value: "general", label: t("simple.general") },
+              { value: "clients", label: t("simple.clients") },
+              { value: "advanced", label: t("simple.advanced") },
+              { value: "about", label: t("simple.about") },
+            ]}
+          />
+        </div>
+      )}
       <div
         className={cn(
           "relative flex min-h-0 flex-1 overflow-clip",
           showAppConfigNav && "app-config-shell",
+          simple && "aihub-settings",
         )}
       >
         <div
@@ -747,7 +832,10 @@ export function SettingsPage({
             </div>
           ) : (
             <SettingsBody
-              className={showAppConfigNav ? "app-config-body" : undefined}
+              className={cn(
+                showAppConfigNav && "app-config-body",
+                simple && "aihub-settings-body",
+              )}
             >
               {renderSection()}
             </SettingsBody>

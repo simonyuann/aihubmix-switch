@@ -109,11 +109,12 @@ afterEach(() => {
 
 describe("SettingsPage integration", () => {
   it.each([undefined, "/custom/codex"])(
-    "shows the effective Codex directory on first opening basic settings with override %s",
+    "shows the effective Codex directory on first opening client settings with override %s",
     async (override) => {
       setAdvancedInterface(false);
       setSettings({ codexConfigDir: override });
       renderDialog({ section: "general" });
+      fireEvent.click(await screen.findByRole("button", { name: "客户端" }));
 
       const directory = await screen.findByPlaceholderText(
         "settings.browsePlaceholderCodex",

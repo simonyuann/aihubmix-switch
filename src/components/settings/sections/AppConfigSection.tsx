@@ -28,6 +28,7 @@ import {
 
 interface AppConfigSectionProps {
   apps?: readonly DirectoryAppId[];
+  simpleClient?: boolean;
   settings: SettingsFormState;
   savedSettings?: Settings;
   resolvedDirs: ResolvedDirectories;
@@ -63,6 +64,7 @@ export function getDirtyDirectoryApps(
  */
 export function AppConfigSection({
   apps,
+  simpleClient = false,
   settings,
   savedSettings,
   resolvedDirs,
@@ -148,7 +150,7 @@ export function AppConfigSection({
           key={app}
           id={`app-config-${app}`}
           className="scroll-mt-6 rounded-panel"
-          title={blockTitle(app)}
+          title={simpleClient ? t("simple.sessions") : blockTitle(app)}
           actions={saveButton(app)}
         >
           <SettingsCard>
@@ -184,6 +186,7 @@ export function AppConfigSection({
               <CodexAuthSettings
                 settings={settings}
                 onChange={onAutoSave}
+                showQuotaProtection={!simpleClient}
                 codexConfigDir={savedSettings?.codexConfigDir}
               />
             )}
