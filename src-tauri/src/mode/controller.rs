@@ -1200,7 +1200,7 @@ pub(crate) async fn exit_for_account_recovery(
         let _guard = lock_settled(state, app).await.map_err(|e| e.to_string())?;
         crate::product_policy::with_account_recovery(user, || exit_locked(state, app, false))?;
     }
-    if let Err(error) = state.db.clear_provider_health_for_app(&app).await {
+    if let Err(error) = state.db.clear_provider_health_for_app(app).await {
         log::warn!("清除 {} 健康状态失败: {error}", app.as_str());
     }
     stop_server_if_unused(state).await;

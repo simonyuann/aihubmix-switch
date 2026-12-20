@@ -1430,18 +1430,6 @@ pub(crate) fn set_cli_installation_policy(
     })
 }
 
-pub fn is_codex_third_party_history_provider_bucket_migrated() -> bool {
-    get_settings()
-        .local_migrations
-        .as_ref()
-        .and_then(|migrations| {
-            migrations
-                .codex_third_party_history_provider_bucket_v1
-                .as_ref()
-        })
-        .is_some_and(|m| m.scanned_history_files)
-}
-
 pub fn codex_third_party_history_marker() -> Option<CodexThirdPartyHistoryProviderBucketMigration> {
     get_settings()
         .local_migrations?

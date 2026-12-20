@@ -2,10 +2,12 @@
 //! `pricing_model`, so normal cost backfills and rollups use the same basis.
 
 use rust_decimal::Decimal;
+#[cfg(test)]
 use serde_json::Value;
 
 const TIER_MARKER: &str = ":service-tier=";
 
+#[cfg(test)]
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub(crate) enum CodexServiceTier {
     #[default]
@@ -15,6 +17,7 @@ pub(crate) enum CodexServiceTier {
     Other(String),
 }
 
+#[cfg(test)]
 impl CodexServiceTier {
     fn from_value(value: &Value) -> Self {
         if value.is_null() {

@@ -4,8 +4,7 @@ use tauri::State;
 use tauri_plugin_dialog::DialogExt;
 
 use crate::commands::sync_support::{
-    attach_warning, post_sync_warning_from_result, run_post_import_sync,
-    success_payload_with_warning,
+    post_sync_warning_from_result, run_post_import_sync, success_payload_with_warning,
 };
 use crate::database::backup::BackupEntry;
 use crate::database::Database;
@@ -192,6 +191,7 @@ pub async fn restore_db_backup(
     .map_err(|e: AppError| e.to_string())
 }
 
+#[cfg(test)]
 fn restore_result(
     safety_backup_id: String,
     warning: Option<String>,
@@ -199,7 +199,10 @@ fn restore_result(
 ) -> Value {
     // Older IPC callers expect the safety-backup ID as a string.
     if include_details {
-        attach_warning(json!({ "backupId": safety_backup_id }), warning)
+        crate::commands::sync_support::attach_warning(
+            json!({ "backupId": safety_backup_id }),
+            warning,
+        )
     } else {
         Value::String(safety_backup_id)
     }

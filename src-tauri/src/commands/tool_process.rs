@@ -725,6 +725,27 @@ fn run_wsl_tool_command(
     Ok(output)
 }
 
+pub(crate) fn probe_command_output(
+    mut command: std::process::Command,
+    timeout: std::time::Duration,
+) -> std::io::Result<std::process::Output> {
+    use std::process::Stdio;
+    #[cfg(not(windows))]
+    isolate_child_process_group(&mut command);
+    let child = command
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()?;
+    let deadline = CommandDeadline::from_timeout(Some(timeout));
+    wait_child_output(child, deadline).map_err(|error| {
+        if deadline.is_some_and(|d| error == d.timeout_error()) {
+            std::io::Error::new(std::io::ErrorKind::TimedOut, error)
+        } else {
+            std::io::Error::other(error)
+        }
+    })
+}
+
 #[cfg(test)]
 mod tests {
     #[cfg(unix)]
@@ -1070,25 +1091,4 @@ mod tests {
             assert!(!is_safe_tool_command_arg(bad), "{bad}");
         }
     }
-}
-
-pub(crate) fn probe_command_output(
-    mut command: std::process::Command,
-    timeout: std::time::Duration,
-) -> std::io::Result<std::process::Output> {
-    use std::process::Stdio;
-    #[cfg(not(windows))]
-    isolate_child_process_group(&mut command);
-    let child = command
-        .stdout(Stdio::piped())
-        .stderr(Stdio::piped())
-        .spawn()?;
-    let deadline = CommandDeadline::from_timeout(Some(timeout));
-    wait_child_output(child, deadline).map_err(|error| {
-        if deadline.is_some_and(|d| error == d.timeout_error()) {
-            std::io::Error::new(std::io::ErrorKind::TimedOut, error)
-        } else {
-            std::io::Error::other(error)
-        }
-    })
 }
