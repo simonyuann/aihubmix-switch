@@ -135,7 +135,7 @@ fn openai_display_name(id: &str) -> Option<&'static str> {
         .find_map(|(slug, name)| (*slug == id).then_some(*name))
 }
 
-fn is_known_openai_model(id: &str) -> bool {
+pub(super) fn is_known_openai_model(id: &str) -> bool {
     openai_display_name(id).is_some() || HIDDEN.contains(&id)
 }
 
@@ -558,7 +558,8 @@ mod tests {
         assert_eq!(rows[0]["contextWindow"], 272000);
         assert_eq!(rows[1]["displayName"], "GPT-6.1 Terra");
         assert_eq!(rows[1]["contextWindow"], 64000);
-        assert_eq!(rows[2]["displayName"], "Luna upstream");
+        assert_eq!(rows[2]["model"], "gpt-6-luna");
+        assert_eq!(rows[2]["displayName"], "GPT-6 Luna");
         assert_eq!(rows[3]["model"], "gpt-reserve");
         assert!(!rows.iter().any(|row| row["model"] == "gpt-image-2"));
         assert!(!rows.iter().any(|row| row["model"] == "unrelated"));
@@ -918,7 +919,15 @@ mod tests {
     }
     #[test]
     fn cli_catalogs_leave_model_selection_to_agents() {
+        // Unknown IDs alone cannot create a usable AIHub OpenAI group.
+        assert!(catalog("codex", "openai", "fixture-key", &models(), "aihubmix-test").is_err());
         for app in ["claude", "codex", "gemini", "agy"] {
+            let mut available = models();
+            if app == "codex" {
+                // Neither model is the preferred default, so leave the choice to Codex.
+                available[0].id = "gpt-6.2-astra".into();
+                available[1].id = "gpt-6.2-sol".into();
+            }
             let p = catalog(
                 app,
                 if app == "gemini" || app == "agy" {
@@ -927,7 +936,7 @@ mod tests {
                     "openai"
                 },
                 "fixture-key",
-                &models(),
+                &available,
                 "aihubmix-test",
             )
             .unwrap();

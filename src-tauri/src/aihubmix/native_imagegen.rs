@@ -1003,9 +1003,12 @@ impl LivePatch for ChatMenuPatch<'_> {
         {
             return Ok(bytes.to_vec());
         }
+        // Older saved groups can contain image or custom IDs. Only restore
+        // entries the current OpenAI chat catalog would publish.
         let current_ids: std::collections::HashSet<_> = saved
             .iter()
             .filter_map(|model| model["model"].as_str())
+            .filter(|id| super::draft::is_known_openai_model(id))
             .collect();
         let missing: Vec<_> = current_ids
             .iter()
