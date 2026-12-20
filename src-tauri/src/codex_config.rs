@@ -2892,14 +2892,7 @@ fn codex_vendor_catalog_model_entry(
     if let Some(modalities) = spec.input_modalities.as_deref() {
         entry_obj.insert("input_modalities".to_string(), json!(modalities));
     }
-    if let Some(base_instructions) = spec
-        .base_instructions
-        .as_deref()
-        .map(str::trim)
-        .filter(|text| !text.is_empty())
-    {
-        entry_obj.insert("base_instructions".to_string(), json!(base_instructions));
-    }
+    apply_catalog_base_instructions_override(entry_obj, spec);
 
     // Per-model reasoning levels win over the official vendor entry too.
     // The vendor file is the base (its own levels stay when no override is
@@ -3536,6 +3529,7 @@ fn codex_catalog_from_specs_for_row(
                 ),
             };
             if let (Some(official), Some(obj)) = (found, entry.as_object_mut()) {
+                apply_catalog_base_instructions_override(obj, spec);
                 let overridden = apply_codex_reasoning_level_override(
                     obj,
                     official

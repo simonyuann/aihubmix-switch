@@ -1503,6 +1503,7 @@ data: {\"type\":\"response.completed\",\"response\":{\"id\":\"resp_1\",\"status\
             "Images Edit Full URL".to_string(),
             json!({
                 "base_url": format!("http://{mock_addr}/v1/images/generations?api-version=test"),
+                "aihubImageChoice": {"model": "gpt-image-2.6-flare"},
                 "auth": {"OPENAI_API_KEY": "full-url-secret"}
             }),
             None,

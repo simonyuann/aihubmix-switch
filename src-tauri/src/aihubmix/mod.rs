@@ -669,7 +669,7 @@ mod wallet_tests {
             "openai",
             "fixture-key",
             &[types::Model {
-                id: "test-model".into(),
+                id: "gpt-6.2-astra".into(),
                 ..Default::default()
             }],
             "aihubmix-codex-account-1-service-7",

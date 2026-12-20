@@ -150,7 +150,7 @@ fn first_run_import(app: AppType, snapshot: &str, settings_sort: &[&str]) {
         .get_config_snippet(&app)
         .expect("read common config snippet");
     let dump = format!(
-        "{}\ncommon config snippet: {}\n",
+        "{}\n\ncommon config snippet: {}\n",
         dump_provider_rows(&app, str::to_string, settings_sort),
         snippet.as_deref().unwrap_or("NULL"),
     );

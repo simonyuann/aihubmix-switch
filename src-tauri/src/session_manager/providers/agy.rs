@@ -2160,7 +2160,13 @@ mod tests {
             scan_root(dir.path(), &ResumeMode::PrivateProfile(private))[0]
                 .resume_command
                 .as_deref(),
-            Some("agy --gemini_dir=/home/me/.aihubmix-switch/agy/relay --conversation=abc-123")
+            if cfg!(windows) {
+                Some(
+                    "agy '--gemini_dir=/home/me/.aihubmix-switch/agy/relay' --conversation=abc-123",
+                )
+            } else {
+                Some("agy --gemini_dir=/home/me/.aihubmix-switch/agy/relay --conversation=abc-123")
+            }
         );
         let messages = load_messages(&file).unwrap();
         assert_eq!(messages.len(), 2);

@@ -529,8 +529,8 @@ async fn streaming_header_wait_uses_first_byte_timeout_on_hyper_path() {
     .err()
     .expect("stalled upstream must time out");
     assert!(
-        matches!(error, ProxyError::Timeout(_)),
-        "expected timeout, got {error:?}"
+        matches!(error, ProxyError::DeliveryUnknown),
+        "a timed-out POST may already have reached the upstream, got {error:?}"
     );
     assert!(
         started.elapsed() < Duration::from_secs(3),
@@ -5589,7 +5589,7 @@ mod bookkeeping {
     }
 
     #[tokio::test]
-    async fn timeout_replays_only_for_failover() {
+    async fn timed_out_post_is_not_replayed_even_with_failover() {
         let slow_url = serve_upstream(axum::Router::new().fallback(|| async {
             tokio::time::sleep(Duration::from_secs(5)).await;
             StatusCode::OK
@@ -5620,15 +5620,12 @@ mod bookkeeping {
                     &providers,
                 )
                 .await;
-            if failover {
-                assert!(result.is_ok());
-            } else {
-                assert!(matches!(expect_err(result).error, ProxyError::Timeout(_)));
-            }
-            assert_eq!(
-                replay_count.load(std::sync::atomic::Ordering::Relaxed),
-                usize::from(failover)
-            );
+            assert!(matches!(
+                expect_err(result).error,
+                ProxyError::DeliveryUnknown
+            ));
+            assert_eq!(replay_count.load(std::sync::atomic::Ordering::Relaxed), 0);
+            assert!(healthy.requests.lock().await.is_empty());
         }
     }
 

@@ -163,6 +163,11 @@ pub fn dump_provider_rows(
         .expect("query providers");
     for row in rows {
         let row = row.expect("read provider row");
+        // Blank lines separate records. Do not add a trailing separator to
+        // single-provider snapshots with no endpoint rows.
+        if !out.is_empty() {
+            out.push('\n');
+        }
         for (column, value) in row {
             let value = match column {
                 "id" => id_filter(&value),
@@ -176,7 +181,6 @@ pub fn dump_provider_rows(
             };
             out.push_str(&format!("{column}: {value}\n"));
         }
-        out.push('\n');
     }
 
     let mut stmt = conn
@@ -190,7 +194,10 @@ pub fn dump_provider_rows(
             Ok((row.get::<_, String>(0)?, row.get::<_, String>(1)?))
         })
         .expect("query endpoints");
-    for endpoint in endpoints {
+    for (index, endpoint) in endpoints.enumerate() {
+        if index == 0 && !out.is_empty() {
+            out.push('\n');
+        }
         let (provider_id, url) = endpoint.expect("read endpoint row");
         out.push_str(&format!("endpoint: {} {url}\n", id_filter(&provider_id)));
     }

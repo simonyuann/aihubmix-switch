@@ -21,10 +21,18 @@ fn refresh_after_failed_projection_keeps_restored_prompt_and_retries() {
     };
     state.db.save_prompt(&AppType::Codex, &restored).unwrap();
     assert!(PromptService::sync_to_live(&state, AppType::Codex).is_err());
+    // A refresh while the destination is still blocked keeps the retry pending.
+    assert_eq!(
+        PromptService::get_prompts(&state, AppType::Codex).unwrap()["active"].content,
+        "restored content"
+    );
     fs::remove_dir(&path).unwrap();
     fs::write(&path, "stale editable content").unwrap();
     let prompts = PromptService::get_prompts(&state, AppType::Codex).unwrap();
     assert_eq!(prompts["active"].content, "restored content");
+    assert!(prompts
+        .values()
+        .any(|p| !p.enabled && p.content == "stale editable content"));
     assert_eq!(
         state.db.get_prompts(&AppType::Codex).unwrap()["active"].content,
         "restored content"
@@ -35,6 +43,22 @@ fn refresh_after_failed_projection_keeps_restored_prompt_and_retries() {
         PromptService::get_prompts(&state, AppType::Codex).unwrap()["active"].content,
         "new external edit"
     );
+
+    // A failed write for the old Codex directory must not follow a later
+    // switch of profile. In particular it must not create a new AGENTS.md.
+    fs::remove_file(&path).unwrap();
+    fs::create_dir(&path).unwrap();
+    assert!(PromptService::sync_to_live(&state, AppType::Codex).is_err());
+    let other = tempfile::tempdir().unwrap();
+    update_settings(AppSettings {
+        codex_config_dir: Some(other.path().to_string_lossy().into_owned()),
+        ..AppSettings::default()
+    })
+    .unwrap();
+    let refreshed = PromptService::get_prompts(&state, AppType::Codex);
+    update_settings(AppSettings::default()).unwrap();
+    assert_eq!(refreshed.unwrap()["active"].content, "new external edit");
+    assert!(!other.path().join("AGENTS.md").exists());
 }
 
 #[test]

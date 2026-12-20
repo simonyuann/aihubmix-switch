@@ -1,6 +1,7 @@
 use crate::database::Database;
 use crate::proxy::providers::codex_oauth_auth::CodexOAuthManager;
 use crate::proxy::providers::xai_oauth_auth::XaiOAuthManager;
+use crate::services::prompt::PendingPromptWrites;
 use crate::services::{ProxyService, UsageCache};
 use std::sync::{Arc, Weak};
 
@@ -10,6 +11,7 @@ use std::sync::{Arc, Weak};
 pub(crate) struct WeakAppState {
     db: Weak<Database>,
     usage_cache: Weak<UsageCache>,
+    pending_prompt_writes: Weak<PendingPromptWrites>,
     codex_oauth_manager: Weak<CodexOAuthManager>,
     xai_oauth_manager: Weak<tokio::sync::RwLock<XaiOAuthManager>>,
 }
@@ -19,6 +21,7 @@ impl WeakAppState {
         Self {
             db: Arc::downgrade(&state.db),
             usage_cache: Arc::downgrade(&state.usage_cache),
+            pending_prompt_writes: Arc::downgrade(&state.pending_prompt_writes),
             codex_oauth_manager: Arc::downgrade(&state.codex_oauth_manager),
             xai_oauth_manager: Arc::downgrade(&state.xai_oauth_manager),
         }
@@ -29,6 +32,7 @@ impl WeakAppState {
             db: self.db.upgrade()?,
             proxy_service,
             usage_cache: self.usage_cache.upgrade()?,
+            pending_prompt_writes: self.pending_prompt_writes.upgrade()?,
             codex_oauth_manager: self.codex_oauth_manager.upgrade()?,
             xai_oauth_manager: self.xai_oauth_manager.upgrade()?,
         })
@@ -41,6 +45,7 @@ pub struct AppState {
     pub db: Arc<Database>,
     pub proxy_service: ProxyService,
     pub usage_cache: Arc<UsageCache>,
+    pub(crate) pending_prompt_writes: Arc<PendingPromptWrites>,
     // 内部已使用细粒度锁（accounts/access_tokens/refresh_locks），所有方法均为
     // `&self`，无需外层 RwLock；避免持有粗粒度锁跨网络刷新导致的连锁阻塞。
     pub codex_oauth_manager: Arc<CodexOAuthManager>,
@@ -62,6 +67,7 @@ impl AppState {
             db,
             proxy_service,
             usage_cache: Arc::new(UsageCache::new()),
+            pending_prompt_writes: Arc::default(),
             codex_oauth_manager,
             xai_oauth_manager,
         };

@@ -8,6 +8,13 @@ use crate::prompt::Prompt;
 use crate::prompt_files::{prompt_file_path, validate_prompt_content};
 use crate::services::pi_prompt_files::PiAgentsFileGuard;
 use crate::store::AppState;
+use crate::sync_utils::MutexExt;
+
+// Retry state belongs to this running client, never to a synced database.
+// Bind it to the original file and selection so a change of account, edition
+// or configuration directory cannot replay a write into another profile.
+pub(crate) type PendingPromptWrites =
+    std::sync::Mutex<std::collections::HashMap<AppType, (std::path::PathBuf, String)>>;
 
 /// 安全地获取当前 Unix 时间戳
 fn get_unix_timestamp() -> Result<i64, AppError> {
@@ -52,6 +59,23 @@ fn project_prompt_set_to_path(
 }
 
 impl PromptService {
+    fn retry_pending_write(state: &AppState, app: &AppType) -> Result<bool, AppError> {
+        let pending = state.pending_prompt_writes.lock_recover().get(app).cloned();
+        let Some((path, id)) = pending else {
+            return Ok(false);
+        };
+        let prompts = state.db.get_prompts(app)?;
+        if prompt_file_path(app)? != path
+            || prompts.values().find(|p| p.enabled).map(|p| &p.id) != Some(&id)
+        {
+            state.pending_prompt_writes.lock_recover().remove(app);
+            return Ok(false);
+        }
+        // Save conflicting live text as an inactive backup before retrying.
+        Self::sync_to_live_preserving_existing(state, app.clone())?;
+        Ok(true)
+    }
+
     pub fn get_prompts(
         state: &AppState,
         app: AppType,
@@ -64,6 +88,14 @@ impl PromptService {
         let Ok(_sync_guard) = super::sync_protocol::sync_mutex().try_lock() else {
             return state.db.get_prompts(&app);
         };
+        match Self::retry_pending_write(state, &app) {
+            Ok(false) => {}
+            Ok(true) => return state.db.get_prompts(&app),
+            Err(error) => {
+                log::warn!("Could not retry {} prompt write: {error}", app.as_str());
+                return state.db.get_prompts(&app);
+            }
+        }
         let mut prompts = state.db.get_prompts(&app)?;
         // External editors change the live file without updating the saved
         // selection. Refresh only that selection; inactive templates are separate.
@@ -95,7 +127,12 @@ impl PromptService {
         }
 
         if app == AppType::Mcode {
-            return upsert_mcode_prompt(state, id, prompt, &prompt_file_path(&app)?);
+            let enabled = prompt.enabled;
+            upsert_mcode_prompt(state, id, prompt, &prompt_file_path(&app)?)?;
+            if enabled {
+                state.pending_prompt_writes.lock_recover().remove(&app);
+            }
+            return Ok(());
         }
 
         validate_prompt_content(&app, &prompt.content)?;
@@ -112,7 +149,9 @@ impl PromptService {
         if prompt.enabled {
             let target_path = prompt_file_path(&app)?;
             write_text_file(&target_path, &prompt.content)?;
+            state.pending_prompt_writes.lock_recover().remove(&app);
         } else if clear_live {
+            state.pending_prompt_writes.lock_recover().remove(&app);
             let target_path = prompt_file_path(&app)?;
             if target_path.exists() {
                 write_text_file(&target_path, "")?;
@@ -131,7 +170,9 @@ impl PromptService {
         } else {
             None
         };
-        let prompts = Self::get_prompts(state, app.clone())?;
+        // Only the enabled flag is needed here. Refreshing can retry a write
+        // and would acquire the MCode file lock a second time.
+        let prompts = state.db.get_prompts(&app)?;
 
         if let Some(prompt) = prompts.get(id) {
             if prompt.enabled {
@@ -147,6 +188,7 @@ impl PromptService {
         if matches!(app, AppType::Pi) {
             return enable_pi_prompt(state, id);
         }
+        Self::retry_pending_write(state, &app)?;
         if app == AppType::Mcode {
             return enable_mcode_prompt(state, id, &prompt_file_path(&app)?);
         }
@@ -291,7 +333,18 @@ impl PromptService {
         if let Some(prompt) = prompts.values().find(|prompt| prompt.enabled) {
             validate_prompt_content(&app, &prompt.content)?;
         }
-        if let Some(warning) = project_prompt_set_to_path(&prompts, &target_path)? {
+        let result = project_prompt_set_to_path(&prompts, &target_path);
+        if result.is_err() {
+            if let Some(prompt) = prompts.values().find(|prompt| prompt.enabled) {
+                state
+                    .pending_prompt_writes
+                    .lock_recover()
+                    .insert(app, (target_path, prompt.id.clone()));
+            }
+        } else {
+            state.pending_prompt_writes.lock_recover().remove(&app);
+        }
+        if let Some(warning) = result? {
             return Err(AppError::Message(warning));
         }
         Ok(())

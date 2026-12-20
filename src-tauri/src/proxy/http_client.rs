@@ -605,9 +605,13 @@ pub(crate) mod test_support {
         ///
         /// 没有代理时把所有地址放进 NO_PROXY：测试机上可能真开着系统代理，这样请求一定直连。
         pub(crate) fn set(&self, proxy: Option<&str>) {
-            std::env::remove_var("NO_PROXY");
             match proxy {
-                Some(proxy) => std::env::set_var("HTTP_PROXY", proxy),
+                Some(proxy) => {
+                    // A missing bypass list lets Windows inherit the user's
+                    // loopback exceptions, defeating the simulated proxy.
+                    std::env::set_var("NO_PROXY", "unused.invalid");
+                    std::env::set_var("HTTP_PROXY", proxy);
+                }
                 None => std::env::set_var("NO_PROXY", "0.0.0.0/0,::/0"),
             }
         }

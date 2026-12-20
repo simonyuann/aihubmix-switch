@@ -626,6 +626,18 @@ pub(crate) fn stage_write(
     unix_mode: Option<u32>,
     durable: bool,
 ) -> Result<StagedWrite, AppError> {
+    stage_write_with_mtime(path, data, unix_mode, durable, None)
+}
+
+/// Apply a preserved modification time through the original writable handle,
+/// before syncing and inheriting potentially read-only Unix permissions.
+pub(crate) fn stage_write_with_mtime(
+    path: &Path,
+    data: &[u8],
+    unix_mode: Option<u32>,
+    durable: bool,
+    modified: Option<std::time::SystemTime>,
+) -> Result<StagedWrite, AppError> {
     #[cfg(not(unix))]
     let _ = unix_mode;
 
@@ -680,6 +692,10 @@ pub(crate) fn stage_write(
     let written = file
         .write_all(data)
         .and_then(|_| file.flush())
+        .and_then(|_| match modified {
+            Some(time) => file.set_times(fs::FileTimes::new().set_modified(time)),
+            None => Ok(()),
+        })
         .and_then(|_| if durable { file.sync_all() } else { Ok(()) });
     if let Err(source) = written {
         drop(file);

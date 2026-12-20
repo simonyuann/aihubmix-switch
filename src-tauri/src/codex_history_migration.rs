@@ -296,19 +296,16 @@ pub fn maybe_migrate_codex_official_history_to_unified_bucket(
             ..Default::default()
         });
     }
-    match crate::codex_state_db::count_threads_with_model_provider(
+    let remaining = crate::codex_state_db::count_threads_with_model_provider(
         &codex_dir,
         &config_text,
         OFFICIAL_OPENAI_CODEX_MODEL_PROVIDER_ID,
-    ) {
-        Some(0) => {
-            return Ok(CodexHistoryProviderBucketMigrationOutcome {
-                skipped_reason: Some("nothing_to_migrate".to_string()),
-                ..Default::default()
-            });
-        }
-        Some(_) => {}
-        None => {}
+    );
+    if remaining == Some(0) {
+        return Ok(CodexHistoryProviderBucketMigrationOutcome {
+            skipped_reason: Some("nothing_to_migrate".to_string()),
+            ..Default::default()
+        });
     }
 
     let source_provider_ids: BTreeSet<String> =
@@ -319,10 +316,14 @@ pub fn maybe_migrate_codex_official_history_to_unified_bucket(
     else {
         return Ok(CodexHistoryProviderBucketMigrationOutcome::deferred_storage());
     };
-    if crate::settings::is_codex_official_history_unify_migrated_for_dir(
-        &codex_dir_key,
-        &verified_storage,
-    ) {
+    // A marker only avoids another full scan when SQLite cannot tell us
+    // whether new official sessions were created since the previous pass.
+    if remaining.is_none()
+        && crate::settings::is_codex_official_history_unify_migrated_for_dir(
+            &codex_dir_key,
+            &verified_storage,
+        )
+    {
         return Ok(CodexHistoryProviderBucketMigrationOutcome {
             skipped_reason: Some("already_migrated".to_string()),
             ..Default::default()
@@ -3186,12 +3187,18 @@ model_provider = "aihubmix"
             (0, 1)
         );
         assert_eq!(thread_provider(&db, "s1"), "custom");
+        assert!(
+            crate::settings::is_codex_official_history_unify_migrated_for_dir(
+                &canonical_dir_string(&codex_dir),
+                &[canonical_dir_string(&codex_dir), canonical_dir_string(&db)],
+            )
+        );
         assert_eq!(
             maybe_migrate_codex_official_history_to_unified_bucket()
                 .unwrap()
                 .skipped_reason
                 .as_deref(),
-            Some("already_migrated")
+            Some("nothing_to_migrate")
         );
         crate::settings::mutate_settings(|settings| settings.unify_codex_session_history = false)
             .unwrap();

@@ -11,7 +11,7 @@ use std::fs::File;
 use std::io::{self, BufRead, BufReader, Read};
 use std::path::{Path, PathBuf};
 
-use crate::config::{stage_write, StagedWrite};
+use crate::config::{stage_write_with_mtime, StagedWrite};
 use crate::error::AppError;
 
 const COMPRESSED_SUFFIX: &str = ".zst";
@@ -93,24 +93,13 @@ pub(crate) fn stage_rollout(path: &Path, bytes: &[u8]) -> Result<StagedWrite, Ap
     let modified = std::fs::metadata(path)
         .and_then(|meta| meta.modified())
         .ok();
-    let staged = if is_compressed(path) {
+    if is_compressed(path) {
         let encoded = zstd::stream::encode_all(bytes, WRITE_LEVEL)
             .map_err(|error| AppError::io(path, error))?;
-        stage_write(path, &encoded, None, true)?
+        stage_write_with_mtime(path, &encoded, None, true, modified)
     } else {
-        stage_write(path, bytes, None, true)?
-    };
-    if let Some(modified) = modified {
-        if let Err(error) = File::options()
-            .write(true)
-            .open(staged.tmp_path())
-            .and_then(|file| file.set_times(std::fs::FileTimes::new().set_modified(modified)))
-        {
-            let _ = std::fs::remove_file(staged.tmp_path());
-            return Err(AppError::io(path, error));
-        }
+        stage_write_with_mtime(path, bytes, None, true, modified)
     }
-    Ok(staged)
 }
 
 #[cfg(test)]
@@ -243,6 +232,11 @@ mod tests {
             std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o444)).expect("chmod");
 
             write_rollout(&path, b"{\"a\":2}\n").expect("rewrite");
+            assert_eq!(
+                std::fs::metadata(&path).unwrap().permissions().mode() & 0o777,
+                0o444,
+                "{name}"
+            );
 
             let modified = std::fs::metadata(&path)
                 .expect("meta")

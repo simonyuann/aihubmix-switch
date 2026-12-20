@@ -5,6 +5,9 @@
 - Choose a desktop program from the home page and see local routing status alongside the active group.
 - Manage Codex and Claude Desktop separately in the redesigned settings. The Codex configuration directory now displays the active path.
 - Refresh the Codex model menu for the selected group and keep full GPT labels visible.
+- Honor explicit instructions on Codex model aliases and keep merging new official sessions when history migration is enabled.
+- Allow the main window to fit smaller Windows screens at high display scaling.
+- Retry failed prompt writes after a restore and keep conflicting local text as an inactive backup.
 - Switch image models directly from the active group and select a replacement before removing that group.
 
 See [AIHub Switch releases](https://github.com/simonyuann/aihubmix-switch/releases) for installers and earlier versions.
