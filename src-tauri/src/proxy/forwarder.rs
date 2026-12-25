@@ -95,7 +95,7 @@ fn can_compress_platform_codex_request(
             .is_ok_and(|url| matches!(url.path(), "/v1/responses" | "/v1/responses/compact"))
 }
 
-async fn codex_zstd(input: Arc<Vec<u8>>) -> Option<Vec<u8>> {
+pub(super) async fn codex_zstd(input: Arc<Vec<u8>>) -> Option<Vec<u8>> {
     tokio::task::spawn_blocking(move || {
         let mut encoder = zstd::bulk::Compressor::new(3)?;
         encoder.set_parameter(zstd::zstd_safe::CParameter::WindowLog(

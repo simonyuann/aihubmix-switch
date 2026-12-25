@@ -62,6 +62,10 @@ pub(super) fn layout(url: &str, len: usize) -> Option<Layout> {
         return None;
     }
     let support = SUPPORT.lock().ok()?[index]?;
+    supported_layout(len, support)
+}
+
+fn supported_layout(len: usize, support: Support) -> Option<Layout> {
     if support.seen.elapsed() >= Duration::from_secs(600) {
         return None;
     }
@@ -218,6 +222,11 @@ struct Plan {
     whole: bool,
 }
 
+// Do not add plan and PUT round trips when compression is already cheap.
+fn skip_staging(prepared: Option<&bytes::Bytes>) -> bool {
+    prepared.is_some_and(|b| b.len() < 256 * 1024)
+}
+
 pub(super) async fn try_stage(
     url: &str,
     auth: &HeaderValue,
@@ -225,8 +234,7 @@ pub(super) async fn try_stage(
     layout: Layout,
     prepared: Option<bytes::Bytes>,
 ) -> Option<String> {
-    // Do not add plan and PUT round trips when compression is already cheap.
-    if prepared.as_ref().is_some_and(|b| b.len() < 256 * 1024) {
+    if skip_staging(prepared.as_ref()) {
         return None;
     }
     let client = client_for(url)?;
@@ -341,12 +349,8 @@ async fn stage(
                         Ok(res) if res.status() == StatusCode::NO_CONTENT => {
                             return Ok::<(), ()>(())
                         }
-                        Ok(res)
-                            if !(res.status().is_server_error()
-                                || matches!(res.status().as_u16(), 408 | 429)) =>
-                        {
-                            return Err(())
-                        }
+                        // As with whole uploads, fall back immediately on capacity or rate limits.
+                        Ok(res) if !retryable_block_status(res.status()) => return Err(()),
                         _ if attempt < 2 => {
                             tokio::time::sleep(Duration::from_millis(200 << attempt)).await
                         }
@@ -366,6 +370,11 @@ async fn stage(
         manifest.size
     );
     Some(plan.ticket)
+}
+
+fn retryable_block_status(status: StatusCode) -> bool {
+    status == StatusCode::REQUEST_TIMEOUT
+        || (status.is_server_error() && status != StatusCode::INSUFFICIENT_STORAGE)
 }
 
 async fn plan_upload(
@@ -404,6 +413,10 @@ async fn plan_upload(
     }
     Some(plan)
 }
+
+#[cfg(test)]
+#[path = "responses_upload_zstd_tests.rs"]
+mod zstd_tests;
 
 #[cfg(test)]
 mod tests {
