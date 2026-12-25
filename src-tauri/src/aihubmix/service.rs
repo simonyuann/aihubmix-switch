@@ -1,4 +1,4 @@
-use super::{identity::PlatformId, store::Store, types::*};
+use super::{identity::PlatformId, origin::ORIGIN, store::Store, types::*};
 use crate::proxy::http_client::{self, OutboundRoute};
 use reqwest::{Client, Method};
 use serde_json::{json, Value};
@@ -502,7 +502,7 @@ impl Backend {
             if normalize_platform_base(&mut store)? {
                 // Trusted platform variants are the same service. Normalize
                 // them without touching the account or stored credentials.
-            } else if store.settings.relay_base_url != DEFAULT_BASE {
+            } else if store.settings.relay_base_url != ORIGIN {
                 discard_cross_origin_session(&mut store)?;
             }
         }
@@ -1337,10 +1337,10 @@ fn normalize_platform_base(store: &mut Store) -> Result<bool> {
         return Ok(false);
     }
     store.migrate_platform_credentials()?;
-    if store.settings.relay_base_url == DEFAULT_BASE {
+    if store.settings.relay_base_url == ORIGIN {
         return Ok(true);
     }
-    store.settings.relay_base_url = DEFAULT_BASE.into();
+    store.settings.relay_base_url = ORIGIN.into();
     store.save()?;
     Ok(true)
 }
@@ -1349,7 +1349,7 @@ fn discard_cross_origin_session(store: &mut Store) -> Result<()> {
     // Never send a stored session from another origin to the product service.
     // Retain owner for the guarded native-configuration recovery on next login.
     store.settings.account.logged_in = false;
-    store.settings.relay_base_url = DEFAULT_BASE.into();
+    store.settings.relay_base_url = ORIGIN.into();
     store.settings.selected_key = None;
     store.save()?;
     store.set_secrets(&[
@@ -2162,7 +2162,7 @@ mod auth_tests {
         discard_cross_origin_session(&mut store).unwrap();
         assert!(!store.settings.account.logged_in);
         assert_eq!(store.settings.account.user_id, Some(17));
-        assert_eq!(store.settings.relay_base_url, DEFAULT_BASE);
+        assert_eq!(store.settings.relay_base_url, "https://csmy.fun");
         assert!(store.secret("access").is_empty());
         assert!(store.secret("refresh").is_empty());
     }
@@ -2187,7 +2187,7 @@ mod auth_tests {
         store.set_secrets(&[]).unwrap();
 
         assert!(normalize_platform_base(&mut store).unwrap());
-        assert_eq!(store.settings.relay_base_url, DEFAULT_BASE);
+        assert_eq!(store.settings.relay_base_url, "https://csmy.fun");
         assert!(store.settings.account.logged_in);
         assert_eq!(store.settings.account.user_id, Some(17));
         assert_eq!(store.secret("access"), "fixture-access");
@@ -2205,7 +2205,7 @@ mod auth_tests {
         assert!(reopened
             .secret("remote:https://csmy.fun:23457:17:user:key:42")
             .is_empty());
-        assert_eq!(reopened.settings.relay_base_url, DEFAULT_BASE);
+        assert_eq!(reopened.settings.relay_base_url, "https://csmy.fun");
         assert!(reopened.settings.account.logged_in);
         assert_eq!(reopened.secret("access"), "fixture-access");
         assert_eq!(reopened.secret("refresh"), "fixture-refresh");
@@ -2220,7 +2220,7 @@ mod auth_tests {
         store.memory_secret("access", "fixture-access");
 
         assert!(normalize_platform_base(&mut store).unwrap());
-        assert_eq!(store.settings.relay_base_url, DEFAULT_BASE);
+        assert_eq!(store.settings.relay_base_url, "https://csmy.fun");
         assert!(store.settings.account.logged_in);
         assert_eq!(store.secret("access"), "fixture-access");
     }

@@ -1,6 +1,7 @@
 //! Platform group cards around CC's providers and mode controller. No native writer lives here.
 use super::{
     identity::{provider_id, service_id, PlatformId},
+    origin::{ORIGIN, V1},
     service::{self, Backend},
     types::*,
 };
@@ -277,13 +278,13 @@ fn public_card(app: &AppType, p: &Provider) -> Value {
     } else {
         match app {
             AppType::Claude | AppType::ClaudeDesktop => {
-                json!({"env":{"ANTHROPIC_BASE_URL":DEFAULT_BASE}})
+                json!({"env":{"ANTHROPIC_BASE_URL":ORIGIN}})
             }
             AppType::Codex => json!({"auth":{"OPENAI_API_KEY":"***"},"config":""}),
             AppType::Gemini | AppType::Agy => {
-                json!({"env":{"GOOGLE_GEMINI_BASE_URL":DEFAULT_BASE,"GEMINI_API_KEY":"***"}})
+                json!({"env":{"GOOGLE_GEMINI_BASE_URL":ORIGIN,"GEMINI_API_KEY":"***"}})
             }
-            _ => json!({"baseUrl":format!("{DEFAULT_BASE}/v1")}),
+            _ => json!({"baseUrl":V1}),
         }
     };
     let mut card = json!({"provider":{"id":p.id,"name":p.name,"category":p.category,"websiteUrl":p.website_url,"icon":p.icon,"iconColor":p.icon_color,"notes":p.notes,"settingsConfig":config},"configured":!key.is_empty() || p.category.as_deref()==Some("official"),"keyMasked":masked});
@@ -577,7 +578,7 @@ pub(super) async fn dispatch(
                     id.clone(),
                     format!("AIHubMix · 分组 {group}"),
                     json!({}),
-                    Some(DEFAULT_BASE.into()),
+                    Some(ORIGIN.into()),
                 );
                 let mut card = public_card(&app, provider.unwrap_or(&fallback));
                 card["groupId"] = json!(group);
@@ -609,12 +610,8 @@ pub(super) async fn dispatch(
             let mut p = saved
                 .filter(|p| crate::product_policy::own_provider(&app, p))
                 .unwrap_or_else(|| {
-                    let mut p = Provider::with_id(
-                        id,
-                        "AIHubMix".into(),
-                        json!({}),
-                        Some(DEFAULT_BASE.into()),
-                    );
+                    let mut p =
+                        Provider::with_id(id, "AIHubMix".into(), json!({}), Some(ORIGIN.into()));
                     p.category = Some("custom".into());
                     p
                 });
@@ -1305,7 +1302,7 @@ mod tests {
         assert_ne!(service_id("claude", 1, 7), service_id("claude", 1, 8));
         for name in AGENTS {
             let app: AppType = name.parse().unwrap();
-            let p = crate::aihubmix::test_draft(name, DEFAULT_BASE);
+            let p = crate::aihubmix::test_draft(name, "https://csmy.fun");
             assert_eq!(key_of(&app, &p), "fixture-key", "{name}");
             let card = public_card(&app, &p);
             assert_eq!(card["configured"], true, "{name}");
@@ -1373,7 +1370,8 @@ mod tests {
             .settings
             .service_cards
             .contains(&service_id("pi", 2, 8)));
-        let old: Settings = serde_json::from_value(json!({"relayBaseUrl":DEFAULT_BASE})).unwrap();
+        let old: Settings =
+            serde_json::from_value(json!({"relayBaseUrl":"https://csmy.fun"})).unwrap();
         assert!(old.service_cards.is_empty());
         assert!(old.service_key_ids.is_empty());
     }

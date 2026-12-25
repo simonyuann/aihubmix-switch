@@ -1,5 +1,6 @@
 //! Stage large Responses bodies at a gateway that advertised support. Staging cannot run a model.
 use super::http_client::{platform_client_for_route, route_for_url, OutboundRoute};
+use crate::aihubmix::origin;
 use futures::{stream, StreamExt, TryStreamExt};
 use http::{header::AUTHORIZATION, HeaderMap, HeaderValue};
 use reqwest::{Client, StatusCode};
@@ -25,12 +26,8 @@ struct Support {
 static SUPPORT: Mutex<[Option<Support>; 2]> = Mutex::new([None, None]);
 
 fn origin_slot(url: &str) -> Option<usize> {
-    if !crate::product_policy::own_url(url) {
-        return None;
-    }
-    Some(usize::from(
-        url::Url::parse(url).ok()?.port() == Some(23457),
-    ))
+    let url = origin::parse(url)?;
+    Some(usize::from(url.port() == Some(origin::LEGACY_PORT)))
 }
 
 pub(crate) fn observe(url: &str, headers: &HeaderMap) {

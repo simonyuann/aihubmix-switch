@@ -1,3 +1,4 @@
+use super::origin::{LEGACY_ORIGIN, ORIGIN};
 use super::types::{Result, Settings};
 use chacha20poly1305::{
     aead::{Aead, AeadCore, KeyInit, OsRng},
@@ -186,11 +187,11 @@ impl Store {
     }
 
     pub(super) fn migrate_platform_credentials(&mut self) -> Result<()> {
-        const OLD: &str = "https://csmy.fun:23457";
+        let legacy_prefix = format!("remote:{LEGACY_ORIGIN}:");
         let mut changes = Vec::new();
         for (name, value) in &self.secrets {
-            if let Some(tail) = name.strip_prefix("remote:https://csmy.fun:23457:") {
-                let new = format!("remote:{}:{tail}", super::types::DEFAULT_BASE);
+            if let Some(tail) = name.strip_prefix(&legacy_prefix) {
+                let new = format!("remote:{ORIGIN}:{tail}");
                 if !self.secrets.contains_key(&new) {
                     changes.push((new, value.clone()));
                 }
@@ -199,10 +200,10 @@ impl Store {
         }
         let owner = self.secret("session-owner");
         if let Ok((origin, id)) = serde_json::from_str::<(String, i64)>(&owner) {
-            if origin == OLD && Some(id) == self.settings.account.user_id {
+            if origin == LEGACY_ORIGIN && Some(id) == self.settings.account.user_id {
                 changes.push((
                     "session-owner".into(),
-                    serde_json::json!([super::types::DEFAULT_BASE, id]).to_string(),
+                    serde_json::json!([ORIGIN, id]).to_string(),
                 ));
             }
         }

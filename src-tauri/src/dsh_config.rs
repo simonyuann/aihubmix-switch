@@ -623,7 +623,7 @@ fn scan_platform_traces(include_credentials: bool) -> Result<bool, AppError> {
         for marker in [
             b"aihubmix-dsh-account".as_slice(),
             b"cc_switch_dsh_aihubmix_dsh_account".as_slice(),
-            b"csmy.fun".as_slice(),
+            crate::aihubmix::origin::HOST.as_bytes(),
         ] {
             if lower.windows(marker.len()).any(|window| window == marker) {
                 return Ok(true);

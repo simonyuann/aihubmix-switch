@@ -1,4 +1,5 @@
 //! Secret-free MCP configuration with credentials resolved for each operation.
+use crate::aihubmix::origin;
 use rusqlite::{Connection, OpenFlags};
 use serde_json::{json, Value};
 use sha2::{Digest, Sha256};
@@ -11,6 +12,8 @@ use std::{
 
 const UNAVAILABLE: &str = "请在 AIHub Switch 中重新启用 Grok 分组，并重启 Codex。";
 const CHANGED: &str = "当前分组或密钥已变化，请切回创建任务时的分组后查询。";
+// 仅旧媒体配置认可此主机。它不属于通用平台地址白名单。
+const LEGACY_MEDIA_HOST: &str = "sub2api.csmy.fun";
 
 use crate::live::patch::{toml::TomlDocPatch, KeyPath, LiveWriteError};
 
@@ -108,6 +111,22 @@ struct Account {
     videos: Vec<String>,
 }
 
+impl Account {
+    fn request_base(&self) -> &str {
+        if crate::product_policy::is_platform_v1_url(&self.base) {
+            origin::V1
+        } else {
+            &self.base
+        }
+    }
+
+    // 旧媒体域名仅为选择代理映射到平台域名，实际请求仍发送到配置的地址。
+    fn routing_base(&self) -> String {
+        self.base
+            .replacen(&format!("https://{LEGACY_MEDIA_HOST}/"), origin::ROOT, 1)
+    }
+}
+
 fn fingerprint(account: &Account) -> [u8; 32] {
     let mut digest = Sha256::new();
     for value in [&account.id, &account.base, &account.key] {
@@ -197,10 +216,9 @@ fn parse_account(id: &str, config: &Value) -> Result<Account, &'static str> {
     if url.scheme() != "https"
         || !url.username().is_empty()
         || url.password().is_some()
-        || url.query().is_some()
         || url.fragment().is_some()
-        || url.path().trim_end_matches('/') != "/v1"
-        || !matches!(url.host_str(), Some("csmy.fun" | "sub2api.csmy.fun"))
+        || !origin::has_plain_v1_path(&url)
+        || !matches!(url.host_str(), Some(origin::HOST | LEGACY_MEDIA_HOST))
     {
         return Err(UNAVAILABLE);
     }
@@ -324,11 +342,7 @@ async fn request(
     endpoint: &str,
     body: Option<Value>,
 ) -> Result<Value, &'static str> {
-    let url = if crate::product_policy::is_platform_v1_url(&account.base) {
-        format!("{}/v1{endpoint}", crate::aihubmix::DEFAULT_BASE)
-    } else {
-        format!("{}{endpoint}", account.base)
-    };
+    let url = format!("{}{endpoint}", account.request_base());
     let request = match body {
         Some(body) => client.post(url).json(&body),
         None => client.get(url),
@@ -440,13 +454,8 @@ impl Server {
             ["aihubFollowSystemProxy"]
             .as_bool()
             .unwrap_or(false);
-        // Map the legacy media hostname only for route selection, never for the request.
-        let routing_base =
-            current
-                .base
-                .replacen("https://sub2api.csmy.fun/", "https://csmy.fun/", 1);
         let route = crate::proxy::http_client::OutboundRoute::resolve(
-            &routing_base,
+            &current.routing_base(),
             proxy,
             0,
             follow_system,
@@ -800,7 +809,20 @@ mod tests {
         ] {
             let account = parse_account("a", &config("fixture-key", &format!("{base}/"))).unwrap();
             assert_eq!(account.base, base);
+            assert_eq!(account.request_base(), base);
+            let route = if base == "https://sub2api.csmy.fun/v1" {
+                "https://csmy.fun/v1"
+            } else {
+                base
+            };
+            assert_eq!(account.routing_base(), route);
             assert!(!crate::product_policy::is_platform_v1_url(&account.base));
+        }
+        for base in ["https://csmy.fun:443/v1", "https://csmy.fun:23457/v1"] {
+            let account = parse_account("a", &config("fixture-key", base)).unwrap();
+            assert_eq!(account.base, base);
+            assert_eq!(account.request_base(), "https://csmy.fun/v1");
+            assert_eq!(account.routing_base(), base);
         }
         for base in [
             "https://sub2api.csmy.fun/other/v1",

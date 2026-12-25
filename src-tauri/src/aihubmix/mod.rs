@@ -5,6 +5,7 @@ mod draft;
 pub(crate) mod identity;
 pub(crate) mod image_models;
 pub(crate) mod native_imagegen;
+pub(crate) mod origin;
 mod payments;
 mod service;
 mod store;
@@ -15,7 +16,6 @@ use serde_json::Value;
 pub(crate) use service::{public_settings, record_model_failure};
 use tauri::{AppHandle, Emitter, Manager};
 use tokio::sync::Mutex;
-pub(crate) use types::DEFAULT_BASE;
 pub struct Platform {
     backend: Mutex<Option<service::Backend>>,
     payments: payments::Payments,
@@ -321,7 +321,7 @@ pub async fn aihubmix_dispatch(
                 let client = if online
                     && crate::product_policy::is_platform_origin(&settings.relay_base_url)
                 {
-                    backend.sync_proxy(DEFAULT_BASE, false).ok().cloned()
+                    backend.sync_proxy(origin::ORIGIN, false).ok().cloned()
                 } else {
                     None
                 };

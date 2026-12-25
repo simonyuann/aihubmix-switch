@@ -7178,7 +7178,7 @@ fn native_image_card(group: i64) -> Provider {
         json!({"auth":{"OPENAI_API_KEY":"fixture-own"},
             "modelCatalog":{"models":[{"model":"gpt-5.5"},{"model":"gpt-image-2.5-sunburst"}]},
             "config":"model_provider = 'custom'\nmodel = 'gpt-5.5'\n[model_providers.custom]\nname = 'AIHubMix'\nbase_url = 'https://csmy.fun:23457/v1'\nwire_api = 'responses'\nrequires_openai_auth = true\n"}),
-        Some(crate::product_policy::ORIGIN.into()),
+        Some("https://csmy.fun".into()),
     );
     own.category = Some("custom".into());
     own
@@ -7233,8 +7233,8 @@ async fn aihub_codex_direct_survives_quit_and_group_changes_until_acceleration_i
             .await
             .unwrap()
     );
-    let platform = format!("{}/v1", crate::product_policy::ORIGIN);
-    check_live(&first.id, &platform, "fixture-own");
+    let platform = "https://csmy.fun/v1";
+    check_live(&first.id, platform, "fixture-own");
     assert!(current::aihub_codex_direct().unwrap());
     assert_eq!(direct(&state, app).as_deref(), Some(first.id.as_str()));
     assert_eq!(mode(app).mode, Some(Mode::Direct));
@@ -7256,7 +7256,7 @@ async fn aihub_codex_direct_survives_quit_and_group_changes_until_acceleration_i
     assert!(current::aihub_codex_direct().unwrap());
 
     start_codex_card(&state, 17, &second.id).await.unwrap();
-    check_live(&second.id, &platform, "fixture-second");
+    check_live(&second.id, platform, "fixture-second");
     assert!(!codex_text().contains("fixture-own"));
     assert_eq!(direct(&state, app).as_deref(), Some(second.id.as_str()));
     assert!(!state.proxy_service.is_running().await);
@@ -7272,7 +7272,7 @@ async fn aihub_codex_direct_survives_quit_and_group_changes_until_acceleration_i
     check_live(&second.id, &local, PROXY_TOKEN_PLACEHOLDER);
     assert!(!codex_text().contains("fixture-second"));
     detach_all(&state).await;
-    check_live(&second.id, &platform, "fixture-second");
+    check_live(&second.id, platform, "fixture-second");
     assert!(mode(app).is_proxy() && !mode(app).attached);
     assert!(!current::aihub_codex_direct().unwrap());
 }
@@ -7782,7 +7782,7 @@ async fn reenable_current_platform_group_repairs_legacy_codex_config() {
         json!({"auth":{"OPENAI_API_KEY":"fixture-platform-key"},
             "config":"model_provider = 'custom'\n[model_providers.custom]\nname = 'AIHubMix'\nbase_url = 'https://csmy.fun:23457/v1'\nwire_api = 'responses'\n",
             "modelCatalog":{"models":[{"model":"gpt-6.1-terra","displayName":"GPT-6.1 Terra","inputModalities":["text","image"]}]}}),
-        Some(crate::product_policy::ORIGIN.into()),
+        Some("https://csmy.fun".into()),
     );
     provider.category = Some("custom".into());
     let mut other = Provider::with_id(
@@ -7951,7 +7951,7 @@ async fn free_official_login_image_route_restores_after_switch_and_migration() {
             "aihubmix-codex-account-17-service-5".into(),
             "AIHubMix · OpenAI".into(),
             json!({"auth":{"OPENAI_API_KEY":"fixture-own"}, "config":"model_provider = 'custom'\nmodel = 'gpt-5.5'\n[model_providers.custom]\nname = 'AIHubMix'\nbase_url = 'https://csmy.fun:23457/v1'\nwire_api = 'responses'\n"}),
-            Some(crate::product_policy::ORIGIN.into()),
+            Some("https://csmy.fun".into()),
         );
         own.category = Some("custom".into());
         let mut official = Provider::with_id(

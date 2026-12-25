@@ -1,4 +1,5 @@
 //! Draft construction only. Persistence and native projection belong to CC.
+use super::origin::{ORIGIN, V1};
 use super::types::{normalize, string, Result};
 use crate::provider::{
     ClaudeModelConfig, CodexModelConfig, GeminiModelConfig, Provider, UniversalProvider,
@@ -331,12 +332,9 @@ pub fn catalog(
 ) -> Result<Provider> {
     let platform = protocol(platform);
     let first = models.first().ok_or("此服务没有可用模型")?;
-    let mut p: Provider = serde_json::from_value(build(
-        &json!({"app":app,"model":first.id}),
-        super::types::DEFAULT_BASE,
-        key,
-    )?)
-    .map_err(|_| "无法生成配置")?;
+    let mut p: Provider =
+        serde_json::from_value(build(&json!({"app":app,"model":first.id}), ORIGIN, key)?)
+            .map_err(|_| "无法生成配置")?;
     p.id = id.into();
     let api = match platform {
         "anthropic" => "anthropic-messages",
@@ -414,7 +412,7 @@ pub fn catalog(
             }
             if platform == "anthropic" {
                 config["model_providers"]["custom"]["base_url"] =
-                    toml::Value::String(super::types::DEFAULT_BASE.into());
+                    toml::Value::String(ORIGIN.into());
                 p.meta.get_or_insert_with(Default::default).api_format = Some("anthropic".into());
             } else if platform == "openai_chat" {
                 p.meta.get_or_insert_with(Default::default).api_format = Some("openai_chat".into());
@@ -481,7 +479,7 @@ pub fn catalog(
                 } else {
                     p.settings_config["api"] = json!(api);
                 }
-                p.settings_config["options"]["baseURL"] = json!(super::types::DEFAULT_BASE);
+                p.settings_config["options"]["baseURL"] = json!(ORIGIN);
             } else if platform == "openai_chat" {
                 if app == "opencode" {
                     p.settings_config["npm"] = json!("@ai-sdk/openai-compatible");
@@ -494,7 +492,7 @@ pub fn catalog(
             p.settings_config["models"] = json!(entries);
             p.settings_config["api"] = json!(api);
             if platform == "anthropic" {
-                p.settings_config["baseUrl"] = json!(super::types::DEFAULT_BASE);
+                p.settings_config["baseUrl"] = json!(ORIGIN);
             }
         }
         "hermes" => {
@@ -509,13 +507,13 @@ pub fn catalog(
             p.settings_config["models"]=json!(models.iter().map(|m|(m.id.clone(),json!({"provider":id,"model":m.id,"max_context_size":m.context_window.unwrap_or(128000)}))).collect::<serde_json::Map<String,Value>>());
             if platform == "anthropic" {
                 p.settings_config["provider"]["type"] = json!("anthropic");
-                p.settings_config["provider"]["base_url"] = json!(super::types::DEFAULT_BASE);
+                p.settings_config["provider"]["base_url"] = json!(ORIGIN);
             } else if platform == "openai_chat" {
                 p.settings_config["provider"]["type"] = json!("openai");
             }
         }
         "grokbuild" => {
-            p.settings_config["config"]=json!(toml::to_string(&json!({"models":{"default":first.id},"model":models.iter().map(|m|(m.id.clone(),json!({"name":m.name,"model":m.id,"base_url":format!("{}/v1",super::types::DEFAULT_BASE),"api_key":key,"api_backend":"responses","context_window":m.context_window.unwrap_or(128000)}))).collect::<serde_json::Map<String,Value>>()})).map_err(|_|"无法生成 Grok 模型目录")?);
+            p.settings_config["config"]=json!(toml::to_string(&json!({"models":{"default":first.id},"model":models.iter().map(|m|(m.id.clone(),json!({"name":m.name,"model":m.id,"base_url":V1,"api_key":key,"api_backend":"responses","context_window":m.context_window.unwrap_or(128000)}))).collect::<serde_json::Map<String,Value>>()})).map_err(|_|"无法生成 Grok 模型目录")?);
         }
         _ => {}
     }
@@ -1021,7 +1019,7 @@ mod tests {
                     .into(),
                 _ => p.settings_config["baseUrl"].as_str().unwrap().into(),
             };
-            assert_eq!(base, super::super::types::DEFAULT_BASE, "{app}");
+            assert_eq!(base, "https://csmy.fun", "{app}");
         }
     }
     #[test]
@@ -1127,10 +1125,7 @@ mod tests {
         for platform in ["deepseek", "glm", "zhipu"] {
             let pi = catalog("pi", platform, "fixture-key", &models(), "aihubmix-test").unwrap();
             assert_eq!(pi.settings_config["api"], "openai-completions");
-            assert_eq!(
-                pi.settings_config["baseUrl"],
-                format!("{}/v1", super::super::types::DEFAULT_BASE)
-            );
+            assert_eq!(pi.settings_config["baseUrl"], "https://csmy.fun/v1");
             let codex =
                 catalog("codex", platform, "fixture-key", &models(), "aihubmix-test").unwrap();
             assert_eq!(

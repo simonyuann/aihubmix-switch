@@ -136,7 +136,7 @@ pub async fn test_proxy_url(url: String) -> Result<ProxyTestResult, String> {
         std::time::Duration::from_secs(10),
     )
     .map_err(|_| "代理配置无效")?;
-    let result = crate::aihubmix::public_settings(&client, crate::aihubmix::DEFAULT_BASE).await;
+    let result = crate::aihubmix::public_settings(&client, crate::aihubmix::origin::ORIGIN).await;
     Ok(ProxyTestResult {
         success: result.is_ok(),
         latency_ms: start.elapsed().as_millis() as u64,

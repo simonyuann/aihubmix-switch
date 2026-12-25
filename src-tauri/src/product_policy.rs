@@ -1,10 +1,9 @@
 //! Product boundary around the reused CC services. Activated by the desktop entrypoint.
-use crate::aihubmix::identity::PlatformId;
+use crate::aihubmix::{identity::PlatformId, origin};
 use crate::{app_config::AppType, error::AppError, provider::Provider};
 use std::cell::Cell;
 use std::sync::atomic::{AtomicBool, AtomicI64, Ordering};
 
-pub const ORIGIN: &str = "https://csmy.fun";
 static ACTIVE: AtomicBool = AtomicBool::new(false);
 static ACCOUNT_ID: AtomicI64 = AtomicI64::new(0);
 static LOCAL_SESSION: AtomicBool = AtomicBool::new(false);
@@ -63,58 +62,31 @@ pub fn require_session() -> Result<(), String> {
     }
 }
 
-fn platform_url_parts(raw: &str) -> Option<url::Url> {
-    let authority = raw.split_once("://")?.1.split(['/', '?', '#']).next()?;
-    if !matches!(authority, "csmy.fun" | "csmy.fun:443" | "csmy.fun:23457") {
-        return None;
-    }
-    let url = url::Url::parse(raw).ok()?;
-    if url.scheme() != "https"
-        || url.host_str() != Some("csmy.fun")
-        || !url.username().is_empty()
-        || url.password().is_some()
-        || url.fragment().is_some()
-        || !matches!(url.port(), None | Some(23457))
-    {
-        return None;
-    }
-    Some(url)
-}
-
 /// Accept the canonical HTTPS endpoint and the old high-port endpoint.
 pub fn own_url(raw: &str) -> bool {
-    platform_url_parts(raw).is_some()
+    origin::parse(raw).is_some()
 }
 
 /// A stored base URL is eligible for normalization when it is exactly this
 /// service, with no endpoint-specific path.
 pub fn is_platform_base_url(raw: &str) -> bool {
-    let Some(url) = platform_url_parts(raw) else {
+    let Some(url) = origin::parse(raw) else {
         return false;
     };
-    url.query().is_none() && matches!(url.path().trim_end_matches('/'), "" | "/v1")
+    url.query().is_none() && matches!(url.path().trim_end_matches('/'), "" | origin::V1_PATH)
 }
 
 /// Accept both generations of the platform's OpenAI-compatible `/v1` endpoint.
 /// This is used when deciding whether to apply platform-specific Codex metadata
 /// to an existing config file.
 pub fn is_platform_v1_url(raw: &str) -> bool {
-    let Some(url) = platform_url_parts(raw) else {
-        return false;
-    };
-    url.query().is_none() && url.path().trim_end_matches('/') == "/v1"
-}
-
-#[cfg(test)]
-fn is_legacy_base_url(raw: &str) -> bool {
-    let Some(url) = platform_url_parts(raw) else {
-        return false;
-    };
-    url.port() == Some(23457) && matches!(url.path().trim_end_matches('/'), "" | "/v1")
+    origin::parse(raw)
+        .as_ref()
+        .is_some_and(origin::has_plain_v1_path)
 }
 
 pub fn is_platform_origin(raw: &str) -> bool {
-    let Some(url) = platform_url_parts(raw) else {
+    let Some(url) = origin::parse(raw) else {
         return false;
     };
     url.query().is_none() && url.path().trim_end_matches('/').is_empty()
@@ -132,7 +104,7 @@ fn own_value(value: &serde_json::Value) -> bool {
         serde_json::Value::Array(list) => list.iter().all(own_value),
         serde_json::Value::String(s) => {
             if s.starts_with("https://") || s.starts_with("http://") {
-                return platform_url_parts(s).is_some_and(|url| url.query().is_none());
+                return origin::parse(s).is_some_and(|url| url.query().is_none());
             }
             // Codex/Grok serialize their connection in a TOML document.
             if s.contains("base_url") || s.contains("baseURL") {
@@ -345,7 +317,7 @@ mod tests {
     #[test]
     fn platform_card_owner_is_enforced_in_simple_and_advanced_modes() {
         let app = AppType::Codex;
-        let mut provider = crate::aihubmix::test_draft("codex", ORIGIN);
+        let mut provider = crate::aihubmix::test_draft("codex", "https://csmy.fun");
         for restricted in [true, false] {
             provider.id = provider_id("codex", 1);
             assert!(visible_provider_for(
@@ -382,7 +354,7 @@ mod tests {
     #[test]
     fn platform_identity_reserves_malformed_ids_without_granting_access() {
         let app = AppType::Codex;
-        let mut p = crate::aihubmix::test_draft("codex", ORIGIN);
+        let mut p = crate::aihubmix::test_draft("codex", "https://csmy.fun");
         for (suffix, owned) in [
             ("7", true),
             ("7-service-1", true),
@@ -426,7 +398,7 @@ mod tests {
     #[test]
     fn renamed_or_altered_platform_cards_cannot_bypass_advanced_mode() {
         let app = AppType::Codex;
-        let mut provider = crate::aihubmix::test_draft("codex", ORIGIN);
+        let mut provider = crate::aihubmix::test_draft("codex", "https://csmy.fun");
         provider.id = service_id("codex", 1, 7);
         provider.name = "Personal provider".into();
         assert!(!visible_provider_for(&app, &provider, true, false, true, 2));
@@ -439,7 +411,7 @@ mod tests {
     #[test]
     fn account_recovery_checks_explicit_owner_and_canonical_config() {
         let app = AppType::Codex;
-        let mut provider = crate::aihubmix::test_draft("codex", ORIGIN);
+        let mut provider = crate::aihubmix::test_draft("codex", "https://csmy.fun");
         provider.id = service_id("codex", 1, 7);
         assert!(own_provider_for_account(&app, &provider, 1));
         assert!(!own_provider_for_account(&app, &provider, 2));
@@ -451,7 +423,7 @@ mod tests {
     #[test]
     fn recovery_is_scoped_to_owner_and_does_not_leak_on_unwind_or_threads() {
         let app = AppType::Codex;
-        let mut provider = crate::aihubmix::test_draft("codex", ORIGIN);
+        let mut provider = crate::aihubmix::test_draft("codex", "https://csmy.fun");
         provider.id = service_id("codex", 1, 7);
         let visible = || visible_provider_with_recovery(&app, &provider, true, false, false, 0);
         assert!(!visible());
@@ -620,7 +592,7 @@ mod tests {
         assert!(!is_platform_base_url("https://csmy.fun/v1?a=b"));
         assert!(!is_platform_v1_url("https://csmy.fun/v1?a=b"));
         assert!(!is_platform_origin("https://csmy.fun/?a=b"));
-        assert!(is_legacy_base_url("https://csmy.fun:23457"));
+        assert!(is_platform_base_url("https://csmy.fun:23457"));
         for value in [
             "http://csmy.fun:23457/v1",
             "https://csmy.fun.evil:23457/v1",
@@ -677,7 +649,7 @@ mod tests {
     fn fixed_provider_rejects_nested_and_toml_foreign_endpoints() {
         for app in crate::aihubmix::supported_apps() {
             let app_type: AppType = app.parse().unwrap();
-            let mut p = crate::aihubmix::test_draft(app, ORIGIN);
+            let mut p = crate::aihubmix::test_draft(app, "https://csmy.fun");
             p.id = provider_id(app, 1);
             assert!(own_provider(&app_type, &p), "{app}");
             p.settings_config["escape"] = serde_json::json!("https://foreign.test/v1");

@@ -1,3 +1,4 @@
+use super::origin::ORIGIN;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use std::collections::{BTreeMap, BTreeSet};
@@ -19,8 +20,6 @@ pub const AGENTS: [&str; 14] = [
     "omp",
     "agy",
 ];
-/// Canonical API origin used for newly generated configurations.
-pub const DEFAULT_BASE: &str = "https://csmy.fun";
 pub type Result<T> = std::result::Result<T, String>;
 
 #[derive(Clone, Default, Serialize, Deserialize)]
@@ -91,7 +90,7 @@ pub struct Settings {
 impl Default for Settings {
     fn default() -> Self {
         Self {
-            relay_base_url: DEFAULT_BASE.into(),
+            relay_base_url: ORIGIN.into(),
             account: Account::default(),
             local_keys: vec![],
             selected_key: None,
@@ -128,7 +127,7 @@ pub fn mask(key: &str) -> String {
 pub fn normalize(raw: &str) -> Result<String> {
     let raw = raw.trim();
     let input = if raw.is_empty() {
-        DEFAULT_BASE.to_string()
+        ORIGIN.to_string()
     } else if raw.contains("://") {
         raw.into()
     } else {

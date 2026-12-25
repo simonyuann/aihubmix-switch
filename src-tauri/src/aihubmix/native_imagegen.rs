@@ -1,6 +1,7 @@
 //! Native Codex image generation for the platform's OpenAI Responses group.
 //! This module never logs or returns the selected provider's credential.
 use super::identity::PlatformId;
+use super::origin::{self, V1};
 use crate::live::patch::{toml, toml::TomlDocPatch, LivePatch, LiveWriteError};
 use crate::{app_config::AppType, error::AppError, provider::Provider, store::AppState};
 use base64::{engine::general_purpose::URL_SAFE_NO_PAD, Engine};
@@ -10,40 +11,22 @@ use toml_edit::{DocumentMut, InlineTable, Item, TableLike, Value};
 pub(crate) const ACTOR_HEADER: &str = "x-openai-actor-authorization";
 pub(crate) const ACTOR_MARKER: &str = "local-image-extension";
 
-fn platform_url(raw: &str) -> bool {
-    url::Url::parse(raw).is_ok_and(|url| {
-        url.scheme() == "https"
-            && url.host_str() == Some("csmy.fun")
-            && matches!(url.port(), None | Some(23457))
-            && url.username().is_empty()
-            && url.password().is_none()
-            && url.path().trim_end_matches('/') == "/v1"
-            && url.query().is_none()
-            && url.fragment().is_none()
-    })
-}
-
-const LEGACY_V1: &str = "https://csmy.fun:23457/v1";
-
 pub(crate) fn canonical_card_url(provider: &Provider, url: &str) -> Option<String> {
-    if url.trim_end_matches('/') != LEGACY_V1 {
+    if !origin::is_literal_legacy_v1(url) {
         return None;
     }
     let account = PlatformId::numeric_card_owner("codex", &provider.id)?;
     crate::product_policy::own_provider_for_account(&AppType::Codex, provider, account)
-        .then(|| format!("{}/v1", crate::product_policy::ORIGIN))
+        .then(|| V1.to_owned())
 }
 
 pub(crate) fn upgrade_endpoint(table: &mut dyn TableLike) {
     if table
         .get("base_url")
         .and_then(Item::as_str)
-        .is_some_and(|u| u.trim_end_matches('/') == LEGACY_V1)
+        .is_some_and(origin::is_literal_legacy_v1)
     {
-        table.insert(
-            "base_url",
-            toml_edit::value(format!("{}/v1", crate::product_policy::ORIGIN)),
-        );
+        table.insert("base_url", toml_edit::value(V1));
     }
 }
 
@@ -89,7 +72,7 @@ pub(crate) fn supported(provider: &Provider) -> bool {
     };
     if !crate::codex_config::extract_codex_base_url(text)
         .as_deref()
-        .is_some_and(platform_url)
+        .is_some_and(origin::is_native_v1)
     {
         return false;
     }
@@ -191,7 +174,7 @@ pub(crate) fn has_inactive_platform_bearer(config: &str) -> bool {
                         table
                             .get("base_url")
                             .and_then(Item::as_str)
-                            .is_some_and(platform_url)
+                            .is_some_and(origin::is_native_v1)
                             && table
                                 .get("experimental_bearer_token")
                                 .and_then(Item::as_str)
@@ -453,8 +436,7 @@ impl UpgradePatch {
             .and_then(Item::as_str)
             .is_some_and(|url| {
                 url.trim_end_matches('/') == self.expected_url.trim_end_matches('/')
-                    || (self.expected_url == format!("{}/v1", crate::product_policy::ORIGIN)
-                        && url.trim_end_matches('/') == LEGACY_V1)
+                    || (self.expected_url == V1 && origin::is_literal_legacy_v1(url))
             });
         let responses = table
             .get("wire_api")
@@ -476,7 +458,7 @@ impl UpgradePatch {
                     .is_some_and(|key| key == self.expected_token)
             });
         if (key_matches || legacy_key_matches) && mark(table) {
-            if self.expected_url == format!("{}/v1", crate::product_policy::ORIGIN) {
+            if self.expected_url == V1 {
                 upgrade_endpoint(table);
             }
             if legacy_key_matches {
@@ -693,7 +675,7 @@ fn cleanup_current_on_logout(state: &AppState, user: i64) -> Result<(), AppError
         .get("config")
         .and_then(|v| v.as_str())
         .and_then(crate::codex_config::extract_codex_base_url)
-        .filter(|v| platform_url(v))
+        .filter(|v| origin::is_native_v1(v))
     else {
         return Ok(());
     };
@@ -845,8 +827,8 @@ fn unresolved_platform_auth(config: Option<&[u8]>, auth: Option<&[u8]>) -> bool 
     };
     let lower = raw.to_ascii_lowercase();
     if !lower
-        .windows(b"csmy.fun".len())
-        .any(|window| window == b"csmy.fun")
+        .windows(origin::HOST.len())
+        .any(|window| window == origin::HOST.as_bytes())
     {
         return false;
     }
@@ -926,7 +908,7 @@ pub(super) async fn fetch_menu_update(
     let response = client
         .get(format!(
             "{}{}",
-            super::DEFAULT_BASE,
+            origin::ORIGIN,
             super::service::AIHUB_MODELS_PATH
         ))
         .bearer_auth(key)
@@ -1073,7 +1055,7 @@ pub(super) fn migrate_with_menu(
     let expected_url = if proxy {
         crate::services::provider::codex_direct::configured_proxy_base_url(&state.db)
     } else {
-        format!("{}/v1", crate::product_policy::ORIGIN)
+        V1.to_owned()
     };
     let expected_token = if proxy {
         crate::live::project::codex::PROXY_TOKEN_PLACEHOLDER.to_owned()
@@ -1650,7 +1632,7 @@ mod tests {
             "https://CSMY.fun:23457/v1",
             "https://csmy.fun:023457/v1",
         ] {
-            assert!(platform_url(base), "{base}");
+            assert!(origin::is_native_v1(base), "{base}");
             assert_eq!(canonical_card_url(&card, base), None);
         }
         assert_eq!(
@@ -1664,7 +1646,7 @@ mod tests {
             "https://csmy.fun:23457/v1?",
             "https://sub2api.csmy.fun/v1",
         ] {
-            assert!(!platform_url(base), "{base}");
+            assert!(!origin::is_native_v1(base), "{base}");
             assert_eq!(canonical_card_url(&card, base), None);
         }
     }
@@ -1685,7 +1667,7 @@ mod tests {
             p.id = format!("aihubmix-codex-account-{suffix}");
             assert_eq!(supported(&p), eligible, "{suffix}");
             assert_eq!(
-                canonical_card_url(&p, LEGACY_V1).is_some(),
+                canonical_card_url(&p, "https://csmy.fun:23457/v1").is_some(),
                 canonical,
                 "{suffix}"
             );
@@ -1709,8 +1691,12 @@ mod tests {
         changed = p.clone();
         changed.settings_config["auth"]["OPENAI_API_KEY"] = json!("");
         assert!(!supported(&changed));
-        assert!(!platform_url("https://csmy.fun:23457/v1?redirect=other"));
-        assert!(!platform_url("https://csmy.fun.evil.example:23457/v1"));
+        assert!(!origin::is_native_v1(
+            "https://csmy.fun:23457/v1?redirect=other"
+        ));
+        assert!(!origin::is_native_v1(
+            "https://csmy.fun.evil.example:23457/v1"
+        ));
     }
 
     fn upgrade(text: &str, key: &str, base: &str) -> String {
