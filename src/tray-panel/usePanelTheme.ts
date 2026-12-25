@@ -1,9 +1,10 @@
-import { useEffect, useState } from "react";
+import { useEffect, useLayoutEffect, useMemo, useReducer, useState } from "react";
 import {
-  observeTheme,
   readTheme,
   resolveTheme,
   setThemeClasses,
+  subscribeMediaChange,
+  systemDarkQuery,
   THEME_STORAGE_KEY,
 } from "@/lib/theme";
 
@@ -19,21 +20,28 @@ export interface PanelTheme {
  * `refreshKey` 变化（每次弹出）时也重新读一次。
  */
 export function usePanelTheme(refreshKey: unknown): PanelTheme {
-  const [{ choice, dark }, setTheme] = useState(() => resolveTheme(readTheme()));
+  const [media] = useState(systemDarkQuery);
+  const [revision, refresh] = useReducer((value: number) => value + 1, 0);
+  // The first layout sent for a placement reveals the native window. Resolve
+  // during that render, even if no storage event arrived while it was hidden.
+  const { choice, dark } = useMemo(
+    () => resolveTheme(readTheme(), media),
+    [media, refreshKey, revision],
+  );
 
   useEffect(() => {
-    return observeTheme(readTheme, setTheme);
-  }, [refreshKey]);
-
-  useEffect(() => {
+    const unsubscribe = subscribeMediaChange(media, refresh);
     const onStorage = (event: StorageEvent) => {
-      if (event.key === THEME_STORAGE_KEY) setTheme(resolveTheme(readTheme()));
+      if (event.key === THEME_STORAGE_KEY) refresh();
     };
     window.addEventListener("storage", onStorage);
-    return () => window.removeEventListener("storage", onStorage);
-  }, []);
+    return () => {
+      unsubscribe?.();
+      window.removeEventListener("storage", onStorage);
+    };
+  }, [media]);
 
-  useEffect(() => {
+  useLayoutEffect(() => {
     setThemeClasses(document.documentElement, dark);
   }, [dark]);
 

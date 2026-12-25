@@ -26,6 +26,7 @@ import {
 import { emitTauriEvent } from "../msw/tauriMocks";
 import { createTestQueryClient } from "../utils/testQueryClient";
 import { dispatch, type WalletBalance } from "@/lib/api/aihubmix";
+import { THEME_STORAGE_KEY } from "@/lib/theme";
 
 vi.mock("@/tray-panel/api", async (importOriginal) => ({
   ...(await importOriginal<typeof import("@/tray-panel/api")>()),
@@ -155,6 +156,8 @@ async function openPanel(placement: PanelPlacement) {
 }
 
 describe("TrayPanel window layout", () => {
+  const initialClass = document.documentElement.className;
+
   beforeEach(() => {
     frames.clear();
     vi.spyOn(window, "requestAnimationFrame").mockImplementation((callback) => {
@@ -187,8 +190,46 @@ describe("TrayPanel window layout", () => {
     vi.restoreAllMocks();
     vi.unstubAllGlobals();
     window.localStorage.removeItem("cc-switch-tray-tab");
+    window.localStorage.removeItem(THEME_STORAGE_KEY);
+    document.documentElement.className = initialClass;
     delete document.documentElement.dataset.glass;
     delete document.documentElement.dataset.layout;
+  });
+
+  it("uses the current appearance for the first layout of each show", async () => {
+    const root = document.documentElement;
+    vi.stubGlobal("matchMedia", (query: string) =>
+      Object.assign(new EventTarget(), {
+        matches: query === "(prefers-color-scheme: dark)",
+      }),
+    );
+    const first = new Map<number, { dark: boolean | null; cssDark: boolean }>();
+    vi.mocked(trayPanelApi.layout).mockImplementation(async ({ seq, dark }) => {
+      if (!first.has(seq)) {
+        first.set(seq, { dark, cssDark: root.classList.contains("dark") });
+      }
+    });
+    localStorage.setItem(THEME_STORAGE_KEY, "light");
+    vi.mocked(trayPanelApi.state).mockImplementationOnce(async () => {
+      // The preference changed while the cold placement was waiting for data.
+      localStorage.setItem(THEME_STORAGE_KEY, "dark");
+      return state;
+    });
+    await openPanel(windows);
+    expect(first.get(1)).toEqual({ dark: true, cssDark: true });
+
+    for (const [seq, choice] of [
+      [2, "light"],
+      [3, "system"],
+    ] as const) {
+      // A hidden webview may miss the storage event.
+      localStorage.setItem(THEME_STORAGE_KEY, choice);
+      await act(async () => {
+        emitTauriEvent(SHOW_EVENT, { ...windows, seq });
+      });
+    }
+    expect(first.get(2)).toEqual({ dark: false, cssDark: false });
+    expect(first.get(3)).toEqual({ dark: null, cssDark: true });
   });
 
   it("updates Wayland glass in place when compositor blur is withdrawn and restored", async () => {
@@ -721,6 +762,48 @@ describe("TrayPanel window layout", () => {
       );
     },
   );
+
+  it("rearms legacy WebKit resolution changes without duplicating the theme listener", async () => {
+    const ratio = vi.spyOn(window, "devicePixelRatio", "get");
+    ratio.mockReturnValue(1);
+    const legacy = () => ({
+      matches: false,
+      addListener: vi.fn(),
+      removeListener: vi.fn(),
+    });
+    const color = legacy();
+    const initial = legacy();
+    const scaled = legacy();
+    vi.stubGlobal("matchMedia", (query: string) => {
+      if (query === "(prefers-color-scheme: dark)") return color;
+      if (query === "(resolution: 1dppx)") return initial;
+      if (query === "(resolution: 2dppx)") return scaled;
+      throw new Error(query);
+    });
+
+    const { container, unmount } = await openPanel(windows);
+    expect(initial.addListener).toHaveBeenCalledTimes(1);
+    act(() => {
+      ratio.mockReturnValue(2);
+      initial.addListener.mock.calls[0][0]();
+    });
+    expect(container.querySelector(".tp-card")).toHaveStyle({ width: "160px" });
+    expect(initial.removeListener.mock.calls).toEqual(
+      initial.addListener.mock.calls,
+    );
+    expect(scaled.addListener).toHaveBeenCalledTimes(1);
+    expect(color.addListener).toHaveBeenCalledTimes(1);
+    act(() => {
+      color.matches = true;
+      color.addListener.mock.calls[0][0]();
+    });
+    expect(document.documentElement).toHaveClass("dark");
+    unmount();
+    expect(scaled.removeListener.mock.calls).toEqual(
+      scaled.addListener.mock.calls,
+    );
+    expect(color.removeListener.mock.calls).toEqual(color.addListener.mock.calls);
+  });
 
   it.each([
     [1, 1.5, 2],

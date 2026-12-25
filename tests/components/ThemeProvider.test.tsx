@@ -177,7 +177,8 @@ it("keeps tray appearance read-only and rechecks storage each time it is shown",
   expect(localStorage.getItem(key)).toBe("unknown");
   expect(hostApi.setWindowTheme).not.toHaveBeenCalled();
   expect(frames).toHaveLength(0);
-  expect(add.mock.calls.length - remove.mock.calls.length).toBe(1);
+  expect(add).toHaveBeenCalledTimes(1);
+  expect(remove).not.toHaveBeenCalled();
   unmount();
   expect(remove.mock.calls).toEqual(add.mock.calls);
   setSystemDark(true);

@@ -18,34 +18,25 @@ export function readTheme(
   return fallback;
 }
 
-function darkPreference() {
+export function systemDarkQuery() {
   if (typeof window === "undefined") return undefined;
   return window.matchMedia?.("(prefers-color-scheme: dark)");
 }
 
 export function resolveTheme(
   choice: WindowTheme,
-  media = choice === "system" ? darkPreference() : undefined,
+  media = choice === "system" ? systemDarkQuery() : undefined,
 ) {
   const dark =
     choice === "system" ? (media?.matches ?? false) : choice === "dark";
   return { choice, dark };
 }
 
-/** The main window owns its preference. A persistent tray reads it on demand. */
-export function observeTheme(
-  source: WindowTheme | (() => WindowTheme),
-  apply: (theme: ReturnType<typeof resolveTheme>) => void,
+/** Older WebKit exposes only the MediaQueryList listener API. */
+export function subscribeMediaChange(
+  media: MediaQueryList | undefined,
+  update: () => void,
 ) {
-  const media =
-    typeof source === "function" || source === "system"
-      ? darkPreference()
-      : undefined;
-  const update = () => {
-    const choice = typeof source === "function" ? source() : source;
-    apply(resolveTheme(choice, media));
-  };
-  update();
   if (typeof media?.addEventListener === "function") {
     media.addEventListener("change", update);
     return () => media.removeEventListener("change", update);
@@ -55,6 +46,16 @@ export function observeTheme(
     return () => media.removeListener(update);
   }
   return undefined;
+}
+
+export function observeTheme(
+  choice: WindowTheme,
+  apply: (theme: ReturnType<typeof resolveTheme>) => void,
+) {
+  const media = choice === "system" ? systemDarkQuery() : undefined;
+  const update = () => apply(resolveTheme(choice, media));
+  update();
+  return subscribeMediaChange(media, update);
 }
 
 export function setThemeClasses(root: HTMLElement, dark: boolean) {
