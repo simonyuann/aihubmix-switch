@@ -11,9 +11,7 @@ use tauri::State;
 pub(crate) async fn get_pi_current_state(
     state: State<'_, AppState>,
 ) -> Result<PiCurrentState, String> {
-    state
-        .run_db_task(|state| PiStateService::current(state).map_err(|error| error.to_string()))
-        .await
+    state.run_db_task(PiStateService::current).await
 }
 
 #[tauri::command]

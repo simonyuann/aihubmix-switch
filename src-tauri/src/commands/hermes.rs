@@ -23,7 +23,7 @@ pub async fn import_hermes_providers_from_live(
     state: State<'_, AppState>,
 ) -> Result<usize, String> {
     state
-        .run_db_task(|state| crate::services::provider::import_hermes_providers_from_live(state))
+        .run_db_task(crate::services::provider::import_hermes_providers_from_live)
         .await
 }
 

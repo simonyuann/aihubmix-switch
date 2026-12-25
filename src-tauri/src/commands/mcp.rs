@@ -61,9 +61,7 @@ pub async fn get_unreadable_mcp_servers(
 pub async fn scan_unmanaged_mcp_servers(
     state: State<'_, AppState>,
 ) -> Result<crate::services::mcp::McpDiscoveryResult, String> {
-    state
-        .run_db_task(|state| McpService::scan_unmanaged(state).map_err(|e| e.to_string()))
-        .await
+    state.run_db_task(McpService::scan_unmanaged).await
 }
 
 #[tauri::command]

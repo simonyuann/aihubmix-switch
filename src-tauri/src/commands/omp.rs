@@ -23,9 +23,7 @@ fn current_state(state: &AppState) -> Result<PiCurrentState, AppError> {
 pub(crate) async fn get_omp_current_state(
     state: State<'_, AppState>,
 ) -> Result<PiCurrentState, String> {
-    state
-        .run_db_task(|state| current_state(state).map_err(|error| error.to_string()))
-        .await
+    state.run_db_task(current_state).await
 }
 
 #[cfg(test)]
