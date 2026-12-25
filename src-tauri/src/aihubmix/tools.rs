@@ -1,5 +1,6 @@
 //! Platform group cards around CC's providers and mode controller. No native writer lives here.
 use super::{
+    identity::{provider_id, service_id, PlatformId},
     service::{self, Backend},
     types::*,
 };
@@ -35,12 +36,6 @@ fn requires_local_route(app: &AppType, official: bool) -> bool {
     !official && matches!(app, AppType::Claude | AppType::ClaudeDesktop)
 }
 
-fn service_id(app: &str, user: i64, group: i64) -> String {
-    format!(
-        "{}-service-{group}",
-        crate::product_policy::provider_id(app, user)
-    )
-}
 fn persist_key_binding(store: &mut super::store::Store, id: &str, key_id: i64) -> Result<()> {
     if store.settings.service_key_ids.get(id) == Some(&key_id) {
         return Ok(());
@@ -123,12 +118,10 @@ pub(super) struct CodexBindingChecks {
 impl CodexBindingChecks {
     fn refresh(&mut self, settings: &Settings, user: i64, groups: &[Value], keys: &Value) {
         self.until.clear();
-        let prefix = format!(
-            "{}-service-",
-            crate::product_policy::provider_id("codex", user)
-        );
         for (id, &key_id) in &settings.service_key_ids {
-            let Some(group) = id.strip_prefix(&prefix).and_then(|v| v.parse::<i64>().ok()) else {
+            let Some(group) =
+                PlatformId::group_for("codex", user, id).and_then(PlatformId::group_number)
+            else {
                 continue;
             };
             let eligible = keys
@@ -148,11 +141,7 @@ impl CodexBindingChecks {
     }
 
     pub(super) fn check(&self, settings: &Settings, user: i64, id: &str) -> Result<()> {
-        let prefix = format!(
-            "{}-service-",
-            crate::product_policy::provider_id("codex", user)
-        );
-        if !id.starts_with(&prefix) {
+        if PlatformId::group_for("codex", user, id).is_none() {
             return Ok(());
         }
         let key = settings
@@ -370,7 +359,7 @@ async fn remove_local_card(
     settings.service_key_ids.remove(id);
     settings
         .manually_managed_card_sets
-        .insert(crate::product_policy::provider_id(app.as_str(), user));
+        .insert(provider_id(app.as_str(), user));
     if let Err(e) = backend.store.save() {
         backend.store.settings = previous;
         return Err(e);
@@ -525,26 +514,23 @@ pub(super) async fn dispatch(
         } else {
             None
         };
-        let prefix = format!(
-            "{}-service-",
-            crate::product_policy::provider_id(&app_name, user)
-        );
+        let in_group_scope = |id: &str| PlatformId::group_for(&app_name, user, id).is_some();
         let has_cards = backend
             .store
             .settings
             .service_cards
             .iter()
-            .any(|id| id.starts_with(&prefix))
+            .any(|id| in_group_scope(id))
             || saved_providers
                 .values()
-                .any(|p| p.id.starts_with(&prefix) && crate::product_policy::own_provider(&app, p));
+                .any(|p| in_group_scope(&p.id) && crate::product_policy::own_provider(&app, p));
         // Keep the existing first service as the default. Additional groups are added by the user.
         if !has_cards
             && !backend
                 .store
                 .settings
                 .manually_managed_card_sets
-                .contains(&crate::product_policy::provider_id(&app_name, user))
+                .contains(&provider_id(&app_name, user))
         {
             if let Some(group) = groups
                 .iter()
@@ -578,9 +564,8 @@ pub(super) async fn dispatch(
                     .map(|p| p.id.clone()),
             );
             for id in ids {
-                let Some(group) = id
-                    .strip_prefix(&prefix)
-                    .and_then(|s| s.parse::<i64>().ok())
+                let Some(group) = PlatformId::group_for(&app_name, user, &id)
+                    .and_then(PlatformId::group_number)
                     .filter(|g| *g > 0)
                 else {
                     continue;
@@ -713,10 +698,7 @@ pub(super) async fn dispatch(
                 .db
                 .get_provider_by_id(next, &app)
                 .map_err(|e| e.to_string())?;
-            let scoped = next.starts_with(&format!(
-                "{}-service-",
-                crate::product_policy::provider_id(&app_name, user)
-            ));
+            let scoped = PlatformId::group_for(&app_name, user, next).is_some();
             let available = match saved {
                 Some(p) => {
                     crate::product_policy::official_provider(&app, &p)
@@ -967,7 +949,12 @@ mod tests {
         settings.service_key_ids.insert(first.into(), 1);
         settings.service_key_ids.insert(alias.into(), 2);
         settings.service_key_ids.insert(malformed.into(), 3);
-        let keys = json!([{"id":1, "groupId":9, "local":false, "status":"active"}]);
+        // A duplicate key entry in another group must not shadow the eligible row.
+        let keys = json!([
+            {"id":1, "groupId":8, "local":false, "status":"active"},
+            {"id":1, "groupId":9, "local":false, "status":"active"},
+            {"id":2, "groupId":8, "local":false, "status":"active"}
+        ]);
         checks.refresh(&settings, 7, &[json!({"id":9})], &keys);
         assert!(checks.check(&settings, 7, first).is_ok());
         assert!(checks.check(&settings, 7, alias).is_err());
@@ -1056,7 +1043,7 @@ mod tests {
         assert!(persisted
             .settings
             .manually_managed_card_sets
-            .contains(&crate::product_policy::provider_id("codex", 12345)));
+            .contains(&provider_id("codex", 12345)));
         let backend = tokio::sync::Mutex::new(Some(Backend::new(persisted).unwrap()));
         let list = dispatch(
             &state,

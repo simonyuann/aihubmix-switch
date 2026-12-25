@@ -1,4 +1,5 @@
 //! Product boundary around the reused CC services. Activated by the desktop entrypoint.
+use crate::aihubmix::identity::PlatformId;
 use crate::{app_config::AppType, error::AppError, provider::Provider};
 use std::cell::Cell;
 use std::sync::atomic::{AtomicBool, AtomicI64, Ordering};
@@ -125,9 +126,6 @@ pub fn require_url(raw: &str) -> Result<(), String> {
         Err("仅支持本平台 API，服务地址不可更改".into())
     }
 }
-pub fn provider_id(app: &str, user: i64) -> String {
-    format!("aihubmix-{app}-account-{user}")
-}
 fn own_value(value: &serde_json::Value) -> bool {
     match value {
         serde_json::Value::Object(map) => map.values().all(own_value),
@@ -149,20 +147,12 @@ fn own_value(value: &serde_json::Value) -> bool {
     }
 }
 pub(crate) fn reserved_platform_id(id: &str) -> bool {
-    AppType::all().any(|app| id.starts_with(&format!("aihubmix-{}-account-", app.as_str())))
+    AppType::all().any(|app| PlatformId::split(app.as_str(), id).is_some())
 }
 
 fn own_provider_for(app: &AppType, p: &Provider, active: bool, account: i64) -> bool {
-    (!active || {
-        let prefix = provider_id(app.as_str(), account);
-        account > 0
-            && (p.id == prefix
-                || p.id
-                    .strip_prefix(&format!("{prefix}-service-"))
-                    .is_some_and(|id| id.parse::<i64>().is_ok_and(|id| id > 0)))
-    }) && p
-        .id
-        .starts_with(&format!("aihubmix-{}-account-", app.as_str()))
+    PlatformId::split(app.as_str(), &p.id)
+        .is_some_and(|id| !active || (account > 0 && id.matches_account(account)))
         && (p.name == "AIHubMix" || p.name.starts_with("AIHubMix · "))
         && p.category.as_deref() == Some("custom")
         && p.website_url.as_deref().is_some_and(is_platform_origin)
@@ -323,6 +313,7 @@ fn command_allowed(command: &str, signed_in: bool, other_providers: bool) -> Res
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::aihubmix::identity::{provider_id, service_id};
 
     #[test]
     #[serial_test::serial]
@@ -360,7 +351,7 @@ mod tests {
             assert!(visible_provider_for(
                 &app, &provider, true, restricted, true, 1
             ));
-            provider.id = format!("{}-service-7", provider_id("codex", 1));
+            provider.id = service_id("codex", 1, 7);
             assert!(visible_provider_for(
                 &app, &provider, true, restricted, true, 1
             ));
@@ -373,11 +364,11 @@ mod tests {
             assert!(!visible_provider_for(
                 &app, &provider, true, restricted, true, 0
             ));
-            provider.id = format!("{}-service-0", provider_id("codex", 1));
+            provider.id = service_id("codex", 1, 0);
             assert!(!visible_provider_for(
                 &app, &provider, true, restricted, true, 1
             ));
-            provider.id = format!("{}-service-7", provider_id("claude", 1));
+            provider.id = service_id("claude", 1, 7);
             assert!(!visible_provider_for(
                 &app, &provider, true, restricted, true, 1
             ));
@@ -436,7 +427,7 @@ mod tests {
     fn renamed_or_altered_platform_cards_cannot_bypass_advanced_mode() {
         let app = AppType::Codex;
         let mut provider = crate::aihubmix::test_draft("codex", ORIGIN);
-        provider.id = format!("{}-service-7", provider_id("codex", 1));
+        provider.id = service_id("codex", 1, 7);
         provider.name = "Personal provider".into();
         assert!(!visible_provider_for(&app, &provider, true, false, true, 2));
         assert!(!visible_provider_for(&app, &provider, true, false, true, 1));
@@ -449,7 +440,7 @@ mod tests {
     fn account_recovery_checks_explicit_owner_and_canonical_config() {
         let app = AppType::Codex;
         let mut provider = crate::aihubmix::test_draft("codex", ORIGIN);
-        provider.id = format!("{}-service-7", provider_id("codex", 1));
+        provider.id = service_id("codex", 1, 7);
         assert!(own_provider_for_account(&app, &provider, 1));
         assert!(!own_provider_for_account(&app, &provider, 2));
         assert!(!own_provider_for_account(&app, &provider, 0));
@@ -461,7 +452,7 @@ mod tests {
     fn recovery_is_scoped_to_owner_and_does_not_leak_on_unwind_or_threads() {
         let app = AppType::Codex;
         let mut provider = crate::aihubmix::test_draft("codex", ORIGIN);
-        provider.id = format!("{}-service-7", provider_id("codex", 1));
+        provider.id = service_id("codex", 1, 7);
         let visible = || visible_provider_with_recovery(&app, &provider, true, false, false, 0);
         assert!(!visible());
         with_account_recovery(1, || {

@@ -2,6 +2,7 @@
 pub(crate) mod claude_models;
 pub(crate) use draft::normalize_openai_chat_menu;
 mod draft;
+pub(crate) mod identity;
 pub(crate) mod image_models;
 pub(crate) mod native_imagegen;
 mod payments;
@@ -9,6 +10,7 @@ mod service;
 mod store;
 mod tools;
 mod types;
+use identity::PlatformId;
 use serde_json::Value;
 pub(crate) use service::{public_settings, record_model_failure};
 use tauri::{AppHandle, Emitter, Manager};
@@ -432,11 +434,7 @@ fn detach_gemini(
     let write = AppWrite::begin(&state.db, app.as_str())?;
     let rows = state.db.get_all_providers(&app)?;
     let owned = |p: &crate::Provider| {
-        let Some(id) =
-            p.id.strip_prefix("aihubmix-gemini-account-")
-                .and_then(|suffix| suffix.split('-').next())
-                .and_then(|id| id.parse::<i64>().ok())
-        else {
+        let Some(id) = PlatformId::numeric_card_owner(app.as_str(), &p.id) else {
             return false;
         };
         owner.is_none_or(|owner| owner == id)
@@ -515,38 +513,22 @@ fn cleanup_dsh_account(
     // Serialize with DSH native provider mutations, while the dispatch still
     // holds the account lock. Files are held locked through the DB commit.
     let _guard = futures::executor::block_on(state.proxy_service.lock_switch_for_app("dsh"));
-    let rows = state
-        .db
-        .get_all_providers(&crate::app_config::AppType::Dsh)?;
-    let base_id = format!("aihubmix-dsh-account-{user}");
-    let prefix = format!("{base_id}-service-");
-    for (id, p) in &rows {
-        let managed = p.meta.as_ref().and_then(|meta| meta.live_config_managed) == Some(true);
-        if managed && id.starts_with("aihubmix-dsh-account-") {
-            let current = id == &base_id
-                || id
-                    .strip_prefix(&prefix)
-                    .is_some_and(|n| n.parse::<i64>().is_ok_and(|n| n > 0));
-            if !current || !crate::product_policy::own_provider(&crate::app_config::AppType::Dsh, p)
-            {
-                return Err(crate::error::AppError::Config(
-                    "无法确认 DeepSeek Harness 已管理配置归属".into(),
-                ));
-            }
+    let app = crate::app_config::AppType::Dsh;
+    let mut expected = indexmap::IndexMap::new();
+    for (id, p) in state.db.get_all_providers(&app)? {
+        if p.meta.as_ref().and_then(|meta| meta.live_config_managed) != Some(true) {
+            continue;
         }
+        let Some(parts) = PlatformId::split(app.as_str(), &id) else {
+            continue;
+        };
+        if !parts.matches_account(user) || !crate::product_policy::own_provider(&app, &p) {
+            return Err(crate::error::AppError::Config(
+                "无法确认 DeepSeek Harness 已管理配置归属".into(),
+            ));
+        }
+        expected.insert(id, p.settings_config);
     }
-    let expected: indexmap::IndexMap<String, Value> = rows
-        .into_iter()
-        .filter(|(id, p)| {
-            (id == &base_id
-                || id
-                    .strip_prefix(&prefix)
-                    .is_some_and(|n| n.parse::<i64>().is_ok_and(|n| n > 0)))
-                && crate::product_policy::own_provider(&crate::app_config::AppType::Dsh, p)
-                && p.meta.as_ref().and_then(|meta| meta.live_config_managed) == Some(true)
-        })
-        .map(|(id, p)| (id, p.settings_config))
-        .collect();
     // When no platform DSH row exists, leave unrelated installations untouched.
     // A detectable residual still takes the strict, fail-closed path.
     if expected.is_empty() && !crate::dsh_config::has_platform_traces()? {

@@ -1,4 +1,4 @@
-use super::{store::Store, types::*};
+use super::{identity::PlatformId, store::Store, types::*};
 use crate::proxy::http_client::{self, OutboundRoute};
 use reqwest::{Client, Method};
 use serde_json::{json, Value};
@@ -328,12 +328,10 @@ pub(crate) fn record_model_failure(
     status: u16,
     headers: &http::HeaderMap,
 ) {
-    let prefix = format!("aihubmix-{}-account-", app.as_str());
-    let Some(user) = provider
-        .id
-        .strip_prefix(&prefix)
-        .and_then(|s| s.split_once("-service-"))
-        .and_then(|(id, _)| id.parse::<i64>().ok())
+    // Diagnostics only belong to group cards, never to a legacy account ID.
+    let Some(user) = PlatformId::split(app.as_str(), &provider.id)
+        .filter(|id| id.has_group())
+        .and_then(PlatformId::account_number)
     else {
         return;
     };

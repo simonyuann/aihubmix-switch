@@ -1,5 +1,6 @@
 //! Native Codex image generation for the platform's OpenAI Responses group.
 //! This module never logs or returns the selected provider's credential.
+use super::identity::PlatformId;
 use crate::live::patch::{toml, toml::TomlDocPatch, LivePatch, LiveWriteError};
 use crate::{app_config::AppType, error::AppError, provider::Provider, store::AppState};
 use base64::{engine::general_purpose::URL_SAFE_NO_PAD, Engine};
@@ -8,19 +9,6 @@ use toml_edit::{DocumentMut, InlineTable, Item, TableLike, Value};
 
 pub(crate) const ACTOR_HEADER: &str = "x-openai-actor-authorization";
 pub(crate) const ACTOR_MARKER: &str = "local-image-extension";
-
-fn account_id(id: &str) -> Option<i64> {
-    let tail = id.strip_prefix("aihubmix-codex-account-")?;
-    let (account, group) = match tail.split_once("-service-") {
-        Some((account, group)) => (account, Some(group)),
-        None => (tail, None),
-    };
-    let account = account.parse::<i64>().ok().filter(|id| *id > 0)?;
-    if group.is_some_and(|value| !value.parse::<i64>().is_ok_and(|id| id > 0)) {
-        return None;
-    }
-    Some(account)
-}
 
 fn platform_url(raw: &str) -> bool {
     url::Url::parse(raw).is_ok_and(|url| {
@@ -41,7 +29,7 @@ pub(crate) fn canonical_card_url(provider: &Provider, url: &str) -> Option<Strin
     if url.trim_end_matches('/') != LEGACY_V1 {
         return None;
     }
-    let account = account_id(&provider.id)?;
+    let account = PlatformId::numeric_card_owner("codex", &provider.id)?;
     crate::product_policy::own_provider_for_account(&AppType::Codex, provider, account)
         .then(|| format!("{}/v1", crate::product_policy::ORIGIN))
 }
@@ -72,7 +60,7 @@ fn openai_model(name: &str) -> bool {
 
 /// Scope automatic behavior to our own, key-backed OpenAI Responses card.
 pub(crate) fn supported(provider: &Provider) -> bool {
-    if account_id(&provider.id).is_none()
+    if PlatformId::numeric_card_owner("codex", &provider.id).is_none()
         || !(provider.name == "AIHubMix" || provider.name.starts_with("AIHubMix · "))
         || provider.category.as_deref() != Some("custom")
         || !provider
@@ -695,7 +683,7 @@ fn cleanup_current_on_logout(state: &AppState, user: i64) -> Result<(), AppError
     let Some(provider) = crate::mode::current::provider_in_use(&state.db, &app)? else {
         return Ok(());
     };
-    if account_id(&provider.id) != Some(user)
+    if PlatformId::numeric_card_owner("codex", &provider.id) != Some(user)
         || !crate::product_policy::own_provider(&app, &provider)
     {
         return Ok(());
@@ -810,7 +798,7 @@ fn verify_detached_credentials(state: &AppState, user: i64) -> Result<(), AppErr
         .get_all_providers(&crate::app_config::AppType::Codex)?;
     let keys: Vec<String> = providers
         .values()
-        .filter(|provider| account_id(&provider.id) == Some(user))
+        .filter(|provider| PlatformId::numeric_card_owner("codex", &provider.id) == Some(user))
         .filter_map(|provider| {
             provider
                 .settings_config
@@ -1064,7 +1052,9 @@ pub(super) fn migrate_with_menu(
     // Older versions removed the credentials but left the previous direct
     // selection. Clear only its pointer after verifying the files again.
     if !crate::mode::current::is_proxy(&app) && crate::product_policy::signed_in_as(user) {
-        if let Some(owner) = account_id(&provider.id).filter(|id| *id != user) {
+        if let Some(owner) =
+            PlatformId::numeric_card_owner("codex", &provider.id).filter(|id| *id != user)
+        {
             if crate::product_policy::own_provider_for_account(&app, &provider, owner) {
                 verify_detached_credentials(state, owner)?;
                 return clear_detached_pointer(state);
@@ -1678,7 +1668,7 @@ mod tests {
     fn only_own_openai_responses_cards_are_eligible() {
         let p = provider("openai", "gpt-6.1-terra");
         assert!(supported(&p));
-        assert_eq!(account_id(&p.id), Some(17));
+        assert_eq!(PlatformId::numeric_card_owner("codex", &p.id), Some(17));
         assert!(!supported(&provider("deepseek", "deepseek-v4")));
         let mut changed = p.clone();
         changed.id = "aihubmix-codex-account-17-service-5-extra".into();

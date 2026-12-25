@@ -2,6 +2,7 @@
 //! `web` and `desktop` profile, plus initialized `headless` and `acp` profiles;
 //! `sdk` / `sdk-minimal` are for embedding and stay native-owned. All
 //! profiles share `$DSH_HOME`'s credentials, sessions, skills and `AGENTS.md`.
+use crate::aihubmix::identity::PlatformId;
 use crate::config::{atomic_write_private, get_home_dir};
 use crate::error::AppError;
 use indexmap::IndexMap;
@@ -544,19 +545,14 @@ fn ensure_no_other_platform_account<'a>(
     profiles: impl IntoIterator<Item = &'a str>,
     user: i64,
 ) -> Result<(), AppError> {
-    const PREFIX: &str = "aihubmix-dsh-account-";
     for text in profiles {
         let entry = provider_entry(text)?;
         for (key, node) in entry["config"]["providers"].as_mapping().unwrap() {
             let id = key
                 .as_str()
                 .ok_or_else(|| AppError::Config("Invalid provider identifier".into()))?;
-            if let Some(suffix) = id.strip_prefix(PREFIX) {
-                let owner = suffix
-                    .split_once("-service-")
-                    .map(|(owner, _)| owner)
-                    .unwrap_or(suffix);
-                if owner.parse::<i64>().ok() != Some(user) {
+            if let Some(parts) = PlatformId::split("dsh", id) {
+                if parts.account_number() != Some(user) {
                     return Err(AppError::Config(
                         "检测到其他账号的 AIHubMix 配置；请检查 DeepSeek Harness 配置后重试".into(),
                     ));
@@ -573,15 +569,6 @@ fn ensure_no_other_platform_account<'a>(
         }
     }
     Ok(())
-}
-
-fn platform_provider_owner(id: &str) -> Option<i64> {
-    let rest = id.strip_prefix("aihubmix-dsh-account-")?;
-    let owner = rest
-        .split_once("-service-")
-        .map(|(owner, _)| owner)
-        .unwrap_or(rest);
-    owner.parse::<i64>().ok().filter(|owner| *owner > 0)
 }
 
 /// Read-only conservative check for installations that have never been managed
@@ -1062,7 +1049,8 @@ fn save_paths_and_commit_with_home<T>(
                 ensure_home_patch_safe(&texts[1])?;
             }
             let profile_texts = &texts[offset..];
-            if let Some(owner) = platform_provider_owner(id) {
+            if let Some(owner) = PlatformId::split("dsh", id).and_then(PlatformId::positive_account)
+            {
                 ensure_no_other_platform_account(profile_texts.iter().map(String::as_str), owner)?;
                 ensure_platform_credential_unshared(id, &config, &texts[0], profile_texts)?;
             }
@@ -1473,7 +1461,9 @@ fn detach_platform_paths<T>(
                     let id = key
                         .as_str()
                         .ok_or_else(|| AppError::Config("无效的 DeepSeek Harness 供应商".into()))?;
-                    if platform_provider_owner(id) != Some(user) {
+                    if PlatformId::split("dsh", id).and_then(PlatformId::positive_account)
+                        != Some(user)
+                    {
                         continue;
                     }
                     let config = expected.get(id).ok_or_else(|| {
