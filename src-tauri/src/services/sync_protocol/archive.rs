@@ -462,7 +462,6 @@ fn zip_dir_recursive(
                 *first = path;
             }
         } else {
-            require_regular_file(&real_path, &metadata)?;
             // Reserve files immediately, including siblings waiting while we recurse.
             state.entries += 1;
             entries.push((path, real_path, false));
@@ -552,6 +551,19 @@ fn require_regular_file(path: &Path, metadata: &fs::Metadata) -> Result<(), AppE
 }
 
 fn open_regular_file(path: &Path) -> Result<(fs::File, fs::Metadata), AppError> {
+    // O_NOFOLLOW only guards the final component. Recheck its canonical parent
+    // after sorting, including for plain files that could not be canonicalized.
+    let parent = path.parent().unwrap_or(path);
+    let resolved = fs::canonicalize(parent).map_err(|e| AppError::io(parent, e))?;
+    if resolved.as_path() != parent {
+        return Err(localized(
+            "sync.skills_path_changed",
+            "打包期间 Skills 文件路径发生变化，请重试。",
+            "A Skills file path changed during archiving. Please retry.",
+        ));
+    }
+    let metadata = fs::symlink_metadata(path).map_err(|e| AppError::io(path, e))?;
+    require_regular_file(path, &metadata)?;
     let mut options = fs::OpenOptions::new();
     options.read(true);
     #[cfg(unix)]
@@ -844,6 +856,28 @@ mod tests {
                 .map(|index| archive.by_index(index).unwrap().name().to_owned())
                 .collect();
             assert_eq!(names, ["a/", "z/", "z/file", "middle"]);
+        }
+
+        #[test]
+        fn upload_rechecks_the_resolved_parent_before_opening_a_queued_file() {
+            let temp = tempdir().unwrap();
+            let root = temp.path().join("skills");
+            let parent = root.join("child");
+            let outside = temp.path().join("outside");
+            fs::create_dir_all(&parent).unwrap();
+            fs::create_dir(&outside).unwrap();
+            fs::write(parent.join("file"), b"inside").unwrap();
+            fs::write(outside.join("file"), b"outside").unwrap();
+            let queued = fs::canonicalize(parent.join("file")).unwrap();
+            fs::rename(&parent, root.join("old")).unwrap();
+            symlink(&outside, &parent).unwrap();
+            assert!(matches!(
+                super::super::open_regular_file(&queued),
+                Err(AppError::Localized {
+                    key: "sync.skills_path_changed",
+                    ..
+                })
+            ));
         }
 
         #[test]
