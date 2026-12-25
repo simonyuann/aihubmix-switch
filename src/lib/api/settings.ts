@@ -1,4 +1,5 @@
 import { invoke } from "@tauri-apps/api/core";
+import { hostApi } from "./host";
 import type {
   Settings,
   WebDavSyncSettings,
@@ -55,6 +56,10 @@ export interface DesktopAppStatus {
 }
 
 export const settingsApi = {
+  takeMigrationResult(): Promise<boolean> {
+    return invoke("get_migration_result");
+  },
+
   async get(): Promise<Settings> {
     return await invoke("get_settings");
   },
@@ -66,6 +71,12 @@ export const settingsApi = {
   /** 是否存在统一 Codex 会话历史的迁移备份（关闭弹窗据此显示"恢复备份"勾选） */
   async hasCodexUnifyHistoryBackup(): Promise<boolean> {
     return await invoke("has_codex_unify_history_backup");
+  },
+
+  setupCodexImagegenGuide(): Promise<{
+    status: "waiting" | "written" | "conflict";
+  }> {
+    return invoke("codex_imagegen_guide");
   },
 
   /** Codex 的 config.toml 是否用 [features] multi_agent_v2 强制了新版子 agent 工具 */
@@ -95,6 +106,10 @@ export const settingsApi = {
 
   async restart(): Promise<boolean> {
     return await invoke("restart_app");
+  },
+
+  checkAppUpdateAvailable(): Promise<string | null> {
+    return invoke("check_app_update_available");
   },
 
   async installUpdateAndRestart(): Promise<boolean> {
@@ -322,7 +337,7 @@ export const settingsApi = {
     } catch {
       throw new Error("Invalid URL");
     }
-    await invoke("open_external", { url });
+    await hostApi.openExternalLink(url);
   },
 
   async setAutoLaunch(enabled: boolean): Promise<boolean> {

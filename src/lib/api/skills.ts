@@ -205,6 +205,10 @@ export interface SkillRepo {
 // ========== API ==========
 
 export const skillsApi = {
+  takeMigrationResult(): Promise<{ count: number; error?: string } | null> {
+    return invoke("get_skills_migration_result");
+  },
+
   // ========== 统一管理 API (v3.10.0+) ==========
 
   /** 获取所有已安装的 Skills */

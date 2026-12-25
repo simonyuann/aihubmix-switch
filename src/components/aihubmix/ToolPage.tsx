@@ -4,7 +4,6 @@ import { proxyKeys, useAppMode, useProxyStatusQuery } from "@/lib/query/proxy";
 import type { StartupAttachFailure } from "@/types/proxy";
 import { useRef, useState } from "react";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
-import { invoke } from "@tauri-apps/api/core";
 import { ChevronDown, Layers, Plus, RefreshCw, Undo2, X } from "lucide-react";
 import { APP_IDS } from "@/config/appSpecs";
 import { AppPageHeader } from "@/components/shell/AppPageHeader";
@@ -405,9 +404,7 @@ export function ToolPage({
       setKeyId("");
       if (start && app === "codex" && card.provider.category !== "official") {
         try {
-          const setup = await invoke<{ status: string }>(
-            "codex_imagegen_guide",
-          );
+          const setup = await settingsApi.setupCodexImagegenGuide();
           setImagegenNote(
             setup.status === "written"
               ? t("simple.cliSetup")

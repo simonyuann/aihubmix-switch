@@ -1,41 +1,7 @@
 import { useEffect, useRef } from "react";
-import { invoke } from "@tauri-apps/api/core";
 import { listen, type UnlistenFn } from "@tauri-apps/api/event";
+import { trayApi, type TrayNavigation } from "@/lib/api/tray";
 import type { AppId } from "@/lib/api/types";
-import { SETTINGS_SECTIONS, type SettingsSection } from "@/lib/navigation";
-import { APP_IDS } from "@/config/appSpecs";
-
-/** 托盘让主界面去的地方（后端 `tray::TrayNavigation`）。 */
-export interface TrayNavigation {
-  app?: AppId;
-  section?: SettingsSection;
-  /** `needsRoute`：弹「需要路由」对话框；`add`：开始添加供应商 */
-  intent?: "needsRoute" | "add";
-  providerId?: string;
-}
-
-interface RawTrayNavigation {
-  app?: string;
-  section?: string;
-  intent?: string;
-  providerId?: string;
-}
-
-export function parseTrayNavigation(
-  raw: RawTrayNavigation | null | undefined,
-): TrayNavigation | null {
-  if (!raw) return null;
-  const section = SETTINGS_SECTIONS.find((s) => s === raw.section);
-  if (section) return { section };
-  const app = APP_IDS.find((id) => id === raw.app);
-  if (!app) return null;
-  const intent =
-    raw.intent === "needsRoute" || raw.intent === "add"
-      ? raw.intent
-      : undefined;
-  if (intent === "needsRoute" && !raw.providerId) return { app };
-  return { app, intent, providerId: raw.providerId };
-}
 
 /**
  * 托盘里点「打开 X 页面」「（需要路由）…」「添加供应商…」和问题区：后端先打开主窗口，留下一条
@@ -53,10 +19,7 @@ export function useTrayNavigation(
 
     const take = async () => {
       try {
-        const raw = await invoke<RawTrayNavigation | null>(
-          "take_tray_navigation",
-        );
-        const navigation = parseTrayNavigation(raw);
+        const navigation = await trayApi.takeNavigation();
         if (navigation && !disposed) handlerRef.current(navigation);
       } catch (error) {
         console.error("Failed to take tray navigation", error);
@@ -92,7 +55,7 @@ export function useTrayAppPageSeen(app: AppId | null): void {
   useEffect(() => {
     if (!app) return;
     const report = () => {
-      invoke("tray_app_page_seen", { appType: app }).catch((error) =>
+      trayApi.reportAppPageSeen(app).catch((error) =>
         console.error("Failed to report app page to tray", error),
       );
     };

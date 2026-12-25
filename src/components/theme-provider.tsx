@@ -5,9 +5,7 @@ import React, {
   useMemo,
   useState,
 } from "react";
-import { invoke } from "@tauri-apps/api/core";
-
-type Theme = "light" | "dark" | "system";
+import { hostApi, type WindowTheme as Theme } from "@/lib/api/host";
 
 interface ThemeProviderProps {
   children: React.ReactNode;
@@ -119,10 +117,10 @@ export function ThemeProvider({
 
     let isCancelled = false;
 
-    const updateNativeTheme = async (nativeTheme: string) => {
+    const updateNativeTheme = async (nativeTheme: Theme) => {
       if (isCancelled) return;
       try {
-        await invoke("set_window_theme", { theme: nativeTheme });
+        await hostApi.setWindowTheme(nativeTheme);
       } catch (e) {
         // Ignore errors (e.g., when not running in Tauri)
         console.debug("Failed to set native window theme:", e);

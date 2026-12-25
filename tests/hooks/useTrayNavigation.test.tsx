@@ -2,10 +2,10 @@ import { renderHook, waitFor } from "@testing-library/react";
 import { http, HttpResponse } from "msw";
 import { describe, expect, it, vi } from "vitest";
 import {
-  parseTrayNavigation,
   useTrayAppPageSeen,
   useTrayNavigation,
 } from "@/hooks/useTrayNavigation";
+import { parseTrayNavigation } from "@/lib/api/tray";
 import { server } from "../msw/server";
 import { emitTauriEvent } from "../msw/tauriMocks";
 

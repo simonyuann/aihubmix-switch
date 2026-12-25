@@ -1,9 +1,9 @@
-import { invoke } from "@tauri-apps/api/core";
 import { FileText, FolderOpen } from "lucide-react";
 import { memo, useCallback, type ReactNode } from "react";
 import { useTranslation } from "react-i18next";
 
 import { HoverTip } from "@/components/ui/hover-tip";
+import { hostApi } from "@/lib/api/host";
 import { copyText } from "@/lib/clipboard";
 import { toast } from "@/lib/toast";
 import { cn } from "@/lib/utils";
@@ -94,7 +94,7 @@ export const PathChip = memo(function PathChip({
   // 「在 Finder 中显示」
   const handleReveal = useCallback(async () => {
     try {
-      await invoke("reveal_session_path", { path: localPath });
+      await hostApi.revealSessionPath(localPath);
     } catch (error) {
       toast.error(
         error instanceof Error && error.message

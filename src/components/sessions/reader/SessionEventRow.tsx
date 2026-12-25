@@ -2,6 +2,7 @@ import { messageText } from "@/lib/sessionTurns";
 import { memo, useState, type ReactNode } from "react";
 import { ChevronRight, ExternalLink } from "lucide-react";
 
+import { hostApi } from "@/lib/api/host";
 import { toast } from "@/lib/toast";
 import { cn } from "@/lib/utils";
 import type { EventBlock, SessionMessage } from "@/types";
@@ -9,7 +10,7 @@ import { highlightText } from "../utils";
 import { useReaderContext } from "./context";
 import { READER_DEFAULTS, useReaderT } from "./i18n";
 import { GlyphCell } from "./rowStyles";
-import { openSessionLink, SessionPlainText } from "./SessionMarkdown";
+import { SessionPlainText } from "./SessionMarkdown";
 import { BlockText } from "./SessionStepDetails";
 import type { Translate } from "./toolSummary";
 
@@ -123,7 +124,7 @@ const LinkButton = ({
       title={url}
       aria-label={rt("link.openExternal", { url })}
       onClick={() => {
-        openSessionLink(url).catch((error: unknown) =>
+        hostApi.openExternalLink(url).catch((error: unknown) =>
           toast.error(error instanceof Error ? error.message : String(error)),
         );
       }}

@@ -1,5 +1,4 @@
 import { markdownLanguage } from "@codemirror/lang-markdown";
-import { invoke } from "@tauri-apps/api/core";
 import { ArrowUpRight } from "lucide-react";
 import {
   createContext,
@@ -13,6 +12,7 @@ import {
 } from "react";
 import { useTranslation } from "react-i18next";
 
+import { hostApi } from "@/lib/api/host";
 import { toast } from "@/lib/toast";
 import { cn } from "@/lib/utils";
 import { highlightText } from "../utils";
@@ -578,11 +578,6 @@ export const hasHighlightableMarkdownMatch = (
 // 交互：链接打开、路径显示、远程图片加载。经 Context 下发，回调变化不触发重新渲染整棵树。
 // ---------------------------------------------------------------------------
 
-/** 默认的外链打开：后端 `open_external` 只放行 http/https/mailto */
-export const openSessionLink = async (url: string) => {
-  await invoke("open_external", { url });
-};
-
 interface MarkdownActions {
   openLink: (url: string) => void;
   autoLoadRemoteImages: boolean;
@@ -590,7 +585,7 @@ interface MarkdownActions {
 }
 
 const defaultOpenLink = (url: string) => {
-  openSessionLink(url).catch((error: unknown) => {
+  hostApi.openExternalLink(url).catch((error: unknown) => {
     toast.error(
       error instanceof Error && error.message ? error.message : String(error),
     );
