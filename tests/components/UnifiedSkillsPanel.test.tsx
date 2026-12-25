@@ -1051,6 +1051,49 @@ describe("UnifiedSkillsPanel", () => {
     ).not.toBeInTheDocument();
   });
 
+  it("returns focus to the backup dialog when the deleted row disappears", async () => {
+    m.backups = [
+      {
+        backupId: "last",
+        backupPath: "/backups/last",
+        createdAt: 1,
+        skill: makeSkill(),
+      },
+    ];
+    let finishRefresh!: (result: { data: SkillBackupEntry[] }) => void;
+    m.refetchBackups
+      .mockResolvedValueOnce({ data: m.backups })
+      .mockReturnValueOnce(
+        new Promise((resolve) => {
+          finishRefresh = resolve;
+        }),
+      );
+    const view = renderPanel();
+    await openMenu("skills.moreActions", "skillsPage.moreMenu.restore");
+    const parent = await screen.findByRole("dialog", {
+      name: "skills.restoreFromBackup.title",
+    });
+    const name = "skills.restoreFromBackup.delete";
+    await userEvent.click(within(parent).getByRole("button", { name }));
+    const confirm = screen.getByRole("dialog", {
+      name: "skills.restoreFromBackup.deleteConfirmTitle",
+    });
+    await userEvent.click(within(confirm).getByRole("button", { name }));
+    // The refreshed list can replace the row before the confirmation closes.
+    m.backups = [];
+    view.rerender(<UnifiedSkillsPanel />);
+    expect(
+      within(parent).getByText("skills.restoreFromBackup.empty"),
+    ).toBeInTheDocument();
+    expect(confirm).toBeInTheDocument();
+    await act(async () => finishRefresh({ data: [] }));
+    await waitFor(() => expect(parent).toHaveFocus());
+    await userEvent.tab();
+    expect(
+      within(parent).getByRole("button", { name: "common.close" }),
+    ).toHaveFocus();
+  });
+
   it("does not report a completed backup deletion as failed when refresh rejects", async () => {
     const consoleErrorSpy = vi
       .spyOn(console, "error")

@@ -22,6 +22,19 @@ function dialogOpener() {
     : active;
 }
 
+function restoreDialogFocus(...targets: (HTMLElement | null | undefined)[]) {
+  for (const target of targets) {
+    // A successor dialog or the user may already have taken focus.
+    if (document.activeElement !== document.body) return;
+    if (
+      target?.isConnected &&
+      !target.closest('[inert], [aria-hidden="true"], :disabled')
+    ) {
+      target.focus({ preventScroll: true });
+    }
+  }
+}
+
 /** Controlled action dialog with a default maximum width of 480px. */
 export function ActionDialog({
   open,
@@ -31,6 +44,7 @@ export function ActionDialog({
   children,
   describedBy,
   returnFocusRef,
+  fallbackFocusRef,
 }: {
   open: boolean;
   onOpenChange: (open: boolean) => void;
@@ -41,11 +55,19 @@ export function ActionDialog({
   describedBy?: string | null;
   /** Use a stable target when async work can blur the opener before mount. */
   returnFocusRef?: RefObject<HTMLElement | null>;
+  /** A page control to use if the original opener is no longer available. */
+  fallbackFocusRef?: RefObject<HTMLElement | null>;
 }) {
   const opener = useRef<HTMLElement | null>(null);
+  const parentDialog = useRef<HTMLElement | null>(null);
   useLayoutEffect(() => {
+    if (!open) return;
     // Capture before the portal mounts its autoFocus controls.
-    if (open) opener.current = returnFocusRef?.current ?? dialogOpener();
+    opener.current = returnFocusRef?.current ?? dialogOpener();
+    // A nested confirmation can remove its own row. Radix makes the parent
+    // focusable even when all its buttons are disabled during the operation.
+    parentDialog.current =
+      opener.current?.closest<HTMLElement>('[role="dialog"]') ?? null;
   }, [open, returnFocusRef]);
 
   return (
@@ -57,18 +79,14 @@ export function ActionDialog({
             "aria-describedby": describedBy ?? undefined,
           })}
           onCloseAutoFocus={(event) => {
-            // A new dialog may have focus by the time Radix calls this.
-            if (document.activeElement !== document.body) return;
-            const target = opener.current;
-            opener.current = null;
-            if (
-              !target?.isConnected ||
-              target.closest('[inert], [aria-hidden="true"], :disabled')
-            ) {
-              return;
-            }
             event.preventDefault();
-            target.focus({ preventScroll: true });
+            restoreDialogFocus(
+              opener.current,
+              fallbackFocusRef?.current,
+              parentDialog.current,
+            );
+            opener.current = null;
+            parentDialog.current = null;
           }}
           style={{ maxWidth: width }}
           className={cn(

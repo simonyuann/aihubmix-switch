@@ -179,6 +179,7 @@ const UnifiedMcpPanel: React.FC<UnifiedMcpPanelProps> = ({
   >(null);
   const [deleteId, setDeleteId] = useState<string | null>(null);
   const [importReport, setImportReport] = useState<ImportReport | null>(null);
+  const importButtonRef = useRef<HTMLButtonElement>(null);
   const [discoveryImportOpen, setDiscoveryImportOpen] = useState(false);
   /** 「忽略」时记下那一批未纳管的名字；名单变了提示再出现（同 Skills 页） */
   const [dismissedDiscovery, setDismissedDiscovery] = useState<string | null>(
@@ -679,6 +680,7 @@ const UnifiedMcpPanel: React.FC<UnifiedMcpPanelProps> = ({
               {t("mcpPage.checkConnectivity")}
             </Button>
             <Button
+              ref={importButtonRef}
               type="button"
               variant="quiet"
               size="regular"
@@ -1276,6 +1278,7 @@ const UnifiedMcpPanel: React.FC<UnifiedMcpPanelProps> = ({
           if (!open) setImportReport(null);
         }}
         describedBy="mcp-import-lead"
+        fallbackFocusRef={importButtonRef}
       >
         {importReport && (
           <>

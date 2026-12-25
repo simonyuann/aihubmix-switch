@@ -747,9 +747,10 @@ describe("UnifiedMcpPanel", () => {
       },
     });
     renderPanel();
-    await userEvent.click(
-      screen.getAllByRole("button", { name: "mcpPage.importFromApps" })[0],
-    );
+    const [, emptyStateImport] = screen.getAllByRole("button", {
+      name: "mcpPage.importFromApps",
+    });
+    await userEvent.click(emptyStateImport);
     await waitFor(() =>
       expect(screen.getByText("mcpPage.import.title")).toBeInTheDocument(),
     );
@@ -771,6 +772,8 @@ describe("UnifiedMcpPanel", () => {
     expect(report).toContainElement(
       document.getElementById("mcp-import-files"),
     );
+    await userEvent.keyboard("{Escape}");
+    await waitFor(() => expect(emptyStateImport).toHaveFocus());
   });
 
   it("locks navigation while the editor page is saving", async () => {
@@ -843,6 +846,9 @@ describe("MCP local discovery", () => {
 
   it("discovers local MCPs and imports only the ones ticked in the dialog", async () => {
     renderPanel();
+    const importButton = screen.getByRole("button", {
+      name: "mcpPage.importFromApps",
+    });
     expect(screen.getByText("mcpPage.discovery.available")).toBeInTheDocument();
     expect(rowNames()).toEqual(["managed"]);
     expect(
@@ -869,6 +875,9 @@ describe("MCP local discovery", () => {
     expect(
       await screen.findByRole("button", { name: "mcpPage.import.ok" }),
     ).toHaveFocus();
+    await userEvent.keyboard("{Enter}");
+    await waitFor(() => expect(importButton).toHaveFocus());
+    expect(mocks.importServers).toHaveBeenCalledTimes(1);
   });
 
   it("hides the notice after Ignore until the unmanaged list changes", async () => {
