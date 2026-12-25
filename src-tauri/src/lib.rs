@@ -29,6 +29,9 @@ mod copilot_vscode;
 mod database;
 mod deeplink;
 mod desktop_app;
+// The updater and the Codex marketplace share a single range downloader.
+#[path = "commands/download.rs"]
+mod download;
 mod dsh_config;
 mod error;
 #[cfg(test)]

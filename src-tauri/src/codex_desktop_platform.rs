@@ -274,7 +274,7 @@ pub(crate) async fn launch(
         command.env("PATH", path);
     }
     let public_plugins =
-        crate::commands::codex_market::desktop_public_plugins_script(plugins).await;
+        crate::services::codex_market::desktop_public_plugins_script(plugins).await;
     let (renderer, inspector) = desktop_debug_ports(language, public_plugins.is_some())?;
     if let Some(port) = renderer {
         // Use upstream's X11 mode when XWayland or X11 is available; preserve
@@ -443,7 +443,7 @@ impl WindowsInstall {
 
     fn matches_selection(&self, selected: &std::path::Path) -> bool {
         if !self.exe.is_empty()
-            && crate::commands::codex_market::paths_match_or_canonicalize(
+            && crate::services::codex_market::paths_match_or_canonicalize(
                 selected,
                 std::path::Path::new(&self.exe),
             )
@@ -810,7 +810,7 @@ fn windows_desktop_profile(install: &WindowsInstall) -> Result<PathBuf, String> 
     let profile = crate::codex_config::get_codex_config_dir();
     let default = crate::config::get_home_dir().join(".codex");
     if !install.app_id.is_empty()
-        && !crate::commands::codex_market::paths_match_or_canonicalize(&profile, &default)
+        && !crate::services::codex_market::paths_match_or_canonicalize(&profile, &default)
     {
         return Err("Microsoft Store 版 Codex 使用默认数据目录。请在 AIHub 设置中恢复默认 Codex 目录，或选择独立安装的 Codex Desktop。".into());
     }

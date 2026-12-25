@@ -968,7 +968,7 @@ pub(crate) async fn optional_plugin_path<T>(
     if !enabled {
         return (false, None);
     }
-    let runtime = crate::commands::codex_market::needs_private_runtime().await;
+    let runtime = crate::services::codex_market::needs_private_runtime().await;
     resolve_plugin_runtime(runtime, prepare)
 }
 
@@ -1018,8 +1018,6 @@ async fn launch_macos(
     crate::mode::controller::prepare_codex_launch(state, platform).await?;
     installation.launch(language, plugins, restart).await
 }
-
-pub(crate) const COMPUTER_USE_PLUGIN_LINK: &str = "codex://plugins/computer-use@openai-bundled";
 
 #[tauri::command]
 pub async fn copy_codex_desktop_installation(

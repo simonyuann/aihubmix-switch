@@ -19,7 +19,7 @@ const CANCELLED: &str = "CODEX_MARKET_CANCELLED";
 type Cancel = tokio::sync::oneshot::Sender<()>;
 static DOWNLOAD: std::sync::Mutex<Option<(u32, Cancel)>> = std::sync::Mutex::new(None);
 
-pub(super) fn cancel(id: u32) -> bool {
+pub(crate) fn cancel(id: u32) -> bool {
     let mut active = DOWNLOAD.lock().unwrap_or_else(|e| e.into_inner());
     active
         .take_if(|(current, _)| *current == id)
@@ -27,13 +27,14 @@ pub(super) fn cancel(id: u32) -> bool {
 }
 
 pub(super) async fn cancellable<T>(
-    channel: &tauri::ipc::Channel<Progress>,
+    channel_id: u32,
+    report: &Report<'_>,
     task: impl std::future::Future<Output = Result<T, String>>,
 ) -> Result<T, String> {
     // MARKET_LOCK serializes installs. Stop accepting cancellation before mutating the manifest.
     let (tx, rx) = tokio::sync::oneshot::channel();
-    *DOWNLOAD.lock().unwrap_or_else(|e| e.into_inner()) = Some((channel.id(), tx));
-    progress(Some(channel), "checking", 0, 0);
+    *DOWNLOAD.lock().unwrap_or_else(|e| e.into_inner()) = Some((channel_id, tx));
+    progress(Some(report), "checking", 0, 0);
     let result = tokio::select! {
         biased;
         _ = rx => Err(CANCELLED.into()),
@@ -58,14 +59,16 @@ pub struct Progress {
     total: u64,
 }
 
+pub(crate) type Report<'a> = dyn Fn(Progress) + Sync + 'a;
+
 pub(super) fn progress(
-    channel: Option<&tauri::ipc::Channel<Progress>>,
+    report: Option<&Report<'_>>,
     phase: &'static str,
     downloaded: u64,
     total: u64,
 ) {
-    if let Some(channel) = channel {
-        let _ = channel.send(Progress {
+    if let Some(report) = report {
+        report(Progress {
             phase,
             downloaded,
             total,
@@ -487,7 +490,7 @@ fn verify_cache(snapshot: &Snapshot, root: &Path) -> Result<(), String> {
 pub(super) async fn prepare(
     root: &Path,
     snapshot: &Snapshot,
-    channel: Option<&tauri::ipc::Channel<Progress>>,
+    report: Option<&Report<'_>>,
 ) -> Result<(PathBuf, bool), String> {
     fs::create_dir_all(root).map_err(|e| access::cache(e, "无法创建插件目录"))?;
     let prefix = format!("catalog-{}-", snapshot.index.revision);
@@ -498,7 +501,7 @@ pub(super) async fn prepare(
         .map(|e| e.path())
         .collect();
     if !candidates.is_empty() {
-        progress(channel, "checking", 0, 0);
+        progress(report, "checking", 0, 0);
         let index = snapshot.clone();
         if let Some(found) = tokio::task::spawn_blocking(move || {
             candidates
@@ -517,9 +520,9 @@ pub(super) async fn prepare(
         .map_err(|e| access::cache(e, "无法创建插件临时目录"))?;
     let bundle = stage.path().join("bundle.tar.gz");
     let url = format!("{BASE}{}", snapshot.archive);
-    progress(channel, "downloading", 0, snapshot.size);
-    let parts = crate::commands::download::segmented(&url, Some(snapshot.size), |count, total| {
-        progress(channel, "downloading", count, total);
+    progress(report, "downloading", 0, snapshot.size);
+    let parts = crate::download::segmented(&url, Some(snapshot.size), |count, total| {
+        progress(report, "downloading", count, total);
     })
     .await;
     if let Some(bytes) = parts {
@@ -528,9 +531,9 @@ pub(super) async fn prepare(
         }
         fs::write(&bundle, bytes).map_err(|e| access::cache(e, "无法保存插件包"))?;
     } else {
-        download_single(&url, &bundle, snapshot, channel).await?;
+        download_single(&url, &bundle, snapshot, report).await?;
     }
-    progress(channel, "verifying", snapshot.size, snapshot.size);
+    progress(report, "verifying", snapshot.size, snapshot.size);
     let destination = stage.path().join("plugins");
     fs::create_dir(&destination).map_err(|e| access::cache(e, "无法创建插件目录"))?;
     let unpack_snapshot = snapshot.clone();
@@ -566,7 +569,7 @@ async fn download_single(
     url: &str,
     bundle: &Path,
     snapshot: &Snapshot,
-    channel: Option<&tauri::ipc::Channel<Progress>>,
+    report: Option<&Report<'_>>,
 ) -> Result<(), String> {
     let request = crate::proxy::http_client::get_for_url(url)
         .get(url)
@@ -582,7 +585,7 @@ async fn download_single(
     let mut hash = Sha256::new();
     let mut count = 0u64;
     let mut last_emit = std::time::Instant::now();
-    progress(channel, "downloading", 0, total);
+    progress(report, "downloading", 0, total);
     while let Some(chunk) = tokio::time::timeout(IDLE, response.chunk())
         .await
         .map_err(|_| STALLED)?
@@ -596,7 +599,7 @@ async fn download_single(
         out.write_all(&chunk)
             .map_err(|e| access::cache(e, "无法保存插件包"))?;
         if last_emit.elapsed() >= std::time::Duration::from_millis(150) || count == total {
-            progress(channel, "downloading", count, total);
+            progress(report, "downloading", count, total);
             last_emit = std::time::Instant::now();
         }
     }
@@ -611,17 +614,25 @@ mod tests {
     use super::*;
     #[tokio::test]
     async fn cancel_only_the_active_download_before_registration() {
-        let channel = tauri::ipc::Channel::new(|_| Ok(()));
-        let id = channel.id();
-        let task = cancellable(&channel, async {
+        let events = std::sync::Mutex::new(Vec::new());
+        let report = |event: Progress| {
+            events
+                .lock()
+                .unwrap()
+                .push(serde_json::to_value(event).unwrap());
+        };
+        let id = 42u32;
+        let task = cancellable(id, &report, async {
             assert!(!cancel(id.wrapping_add(1)));
             assert!(cancel(id));
             assert!(!cancel(id));
             Ok(())
         });
         assert_eq!(task.await.unwrap_err(), CANCELLED);
-        assert!(cancellable(&channel, async { Ok(()) }).await.is_ok());
+        assert!(cancellable(id, &report, async { Ok(()) }).await.is_ok());
         assert!(!cancel(id));
+        let checking = serde_json::json!({"phase": "checking", "downloaded": 0, "total": 0});
+        assert_eq!(events.into_inner().unwrap(), [checking.clone(), checking]);
     }
 
     #[test]

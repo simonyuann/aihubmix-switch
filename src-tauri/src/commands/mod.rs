@@ -13,7 +13,6 @@ mod copilot;
 mod copilot_vscode;
 mod custom_icon;
 mod deeplink;
-mod download;
 mod dsh;
 mod env;
 mod failover;

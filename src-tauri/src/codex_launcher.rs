@@ -140,7 +140,7 @@ impl Installation {
         restart: bool,
     ) -> Result<LaunchOutcome, String> {
         let public_plugins =
-            crate::commands::codex_market::desktop_public_plugins_script(plugins).await;
+            crate::services::codex_market::desktop_public_plugins_script(plugins).await;
         let (renderer, inspector) = desktop_debug_ports(language, public_plugins.is_some())?;
         let action = if restart { "--restart" } else { "--launch" };
         let pid = match self.run(action, language, renderer, inspector).await? {

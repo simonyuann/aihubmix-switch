@@ -6,12 +6,14 @@ use std::{collections::HashSet, sync::LazyLock};
 
 pub(super) const REPO: &str = "openai/plugins";
 static CATALOG: LazyLock<Catalog> = LazyLock::new(|| {
-    let mut catalog: Catalog =
-        serde_json::from_str(include_str!("../../resources/openai-plugin-catalog.json"))
-            .expect("checked-in official plugin catalog");
-    let extra: Vec<Entry> =
-        serde_json::from_str(include_str!("../../resources/github-plugin-catalog.json"))
-            .expect("checked-in pinned GitHub plugins");
+    let mut catalog: Catalog = serde_json::from_str(include_str!(
+        "../../../resources/openai-plugin-catalog.json"
+    ))
+    .expect("checked-in official plugin catalog");
+    let extra: Vec<Entry> = serde_json::from_str(include_str!(
+        "../../../resources/github-plugin-catalog.json"
+    ))
+    .expect("checked-in pinned GitHub plugins");
     for entry in extra {
         if !catalog
             .plugins
@@ -25,8 +27,10 @@ static CATALOG: LazyLock<Catalog> = LazyLock::new(|| {
 });
 
 static HOSTED: LazyLock<Vec<HostedEntry>> = LazyLock::new(|| {
-    serde_json::from_str(include_str!("../../resources/openai-hosted-plugins.json"))
-        .expect("checked-in official category metadata")
+    serde_json::from_str(include_str!(
+        "../../../resources/openai-hosted-plugins.json"
+    ))
+    .expect("checked-in official category metadata")
 });
 
 #[derive(Deserialize)]

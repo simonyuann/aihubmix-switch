@@ -530,7 +530,7 @@ pub async fn install_update_and_restart(app: AppHandle) -> Result<bool, String> 
     let parts = if url.starts_with("https://dl.csmy.fun/github-updates/gh-2dfe2a292f49bc85/v")
         || url.starts_with("https://dl.csmy.fun/updates/aihubmix-switch/v")
     {
-        super::download::segmented(url, None, |n, total| report(n, Some(total))).await
+        crate::download::segmented(url, None, |n, total| report(n, Some(total))).await
     } else {
         None
     };
