@@ -39,7 +39,11 @@ pub(super) fn recover_locked(ctx: &Ctx<'_>) -> Result<Option<Journal>, AppError>
             if owner.is_none() && journal.before_owner.is_some() {
                 return Ok(Some(journal));
             }
-            owner.as_deref() == Some(journal.target.as_str()) || owner == journal.before_owner
+            // 同组织时，切换前那份凭据原样回来了就不能推断为目标账号刷新。
+            // 资料暂不可读时仍按上面的规则保留日志。
+            now_account != journal.before_account
+                && (owner.as_deref() == Some(journal.target.as_str())
+                    || owner == journal.before_owner)
         };
     if exact || refreshed {
         // T 之后在授权中心重新登录过：旧目录已删，资料在它现在的目录里

@@ -807,6 +807,41 @@ fn recovery_finishes_a_committed_switch_after_a_refresh() {
 }
 
 #[test]
+fn recovery_distinguishes_the_previous_login_from_a_refresh_in_the_same_org() {
+    for restored in [true, false] {
+        let fx = Fixture::new();
+        fx.sign_in_default("me", "team", "rt-me");
+        let profile = fx.default_profile();
+        let (work, dir) = fx.account("work", "team", "rt-work");
+        commit_without_finishing(&fx, &work, &dir);
+
+        // The profile is still the old one. Shared keys may have changed independently.
+        let mut live = secret("team", if restored { "rt-me" } else { "rt-rotated" });
+        live.0.insert("mcpOAuth".into(), json!({"new": true}));
+        fx.store.put(&fx.default(), live.clone());
+        let path = fx.default().global_config();
+        std::fs::write(&path, b"{").unwrap();
+        assert!(recover(&fx.ctx()).is_err());
+        assert!(unfinished(&fx.data));
+        std::fs::write(path, serde_json::to_vec(&profile).unwrap()).unwrap();
+
+        let recovered = recover(&fx.ctx()).unwrap();
+        assert_eq!(fx.store.get(&fx.default()), Some(live));
+        let slot = Slot::Account(dir);
+        if restored {
+            assert!(recovered.is_none());
+            assert!(load_state(&fx.data).unwrap().journal.is_none());
+            assert_eq!(fx.default_profile(), profile);
+            assert_eq!(fx.refresh_of(&slot).as_deref(), Some("rt-work"));
+        } else {
+            assert_eq!(recovered.unwrap().step, Step::Done);
+            assert_eq!(default_owner(&fx.default()), Some(work));
+            assert!(fx.refresh_of(&slot).is_none());
+        }
+    }
+}
+
+#[test]
 fn recovery_leaves_a_later_login_in_the_same_org_alone() {
     // 提交后崩溃，用户之后在 Claude Code 里登了同一个 Team 组织的另一个号：组织一样，但资料
     // 是那个号的，不能当成 work 被刷新过
