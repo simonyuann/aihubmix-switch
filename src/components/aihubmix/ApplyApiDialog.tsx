@@ -30,7 +30,7 @@ export function ApplyApiDialog({
   const active = useRef(true);
   useEffect(() => {
     active.current = true;
-    dispatch<GroupInfo[]>("groups")
+    dispatch("groups")
       .then((value) => {
         if (active.current) {
           setGroups(value);
@@ -54,7 +54,7 @@ export function ApplyApiDialog({
     setBusy(true);
     setError("");
     try {
-      const result = await dispatch<{ warning?: string }>("create-key", {
+      const result = await dispatch("create-key", {
         name: name.trim(),
         groupId: Number(group),
       });

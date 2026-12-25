@@ -68,7 +68,7 @@ export function AnnouncementProvider({ children }: { children: ReactNode }) {
     const isCurrent = () =>
       generation.current === current && latestRefresh.current === request;
     try {
-      const next = await dispatch<Announcement[]>("announcements");
+      const next = await dispatch("announcements");
       if (!isCurrent()) return;
       if (!Array.isArray(next)) throw new Error("Invalid announcements");
       // An earlier read acknowledgement must survive a stale server response.

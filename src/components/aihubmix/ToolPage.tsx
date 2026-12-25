@@ -22,9 +22,8 @@ import {
   DialogTitle,
 } from "@/components/ui/dialog";
 import { settingsApi } from "@/lib/api/settings";
-import { dispatch, type GroupInfo, type KeyInfo } from "@/lib/api/aihubmix";
+import { dispatch, type ToolCard, type ToolCards } from "@/lib/api/aihubmix";
 import type { AppId } from "@/lib/api";
-import type { Provider } from "@/types";
 import { ApplyApiDialog } from "./ApplyApiDialog";
 import { groupBrandIcon } from "./groupBrandIcon";
 import { AnnouncementBanner } from "./Announcements";
@@ -32,24 +31,7 @@ import { HomeGroupRow } from "./HomeGroupRow";
 import { CodexDesktopControls } from "./CodexDesktopControls";
 import { ClaudeDesktopControls } from "./ClaudeDesktopControls";
 import { friendlyError } from "./friendlyError";
-interface ToolCard {
-  provider: Provider;
-  configured: boolean;
-  keyMasked: string;
-  verificationPending?: boolean;
-  platform?: string;
-  groupId?: number;
-  selectedKeyId?: number | null;
-  imageModel?: string | null;
-  inLive?: boolean | null;
-}
-interface ToolCards {
-  cards: ToolCard[];
-  groups: GroupInfo[];
-  currentProviderId: string | null;
-  codexDirect?: boolean;
-  warning?: string;
-}
+
 export function ToolPage({
   app,
   onOpenProviders,
@@ -81,7 +63,7 @@ export function ToolPage({
     queryKey: ["tool-cards", app],
     networkMode: "always",
     refetchOnReconnect: "always",
-    queryFn: () => dispatch<ToolCards>("tool-cards", { app }),
+    queryFn: () => dispatch("tool-cards", { app }),
   });
   const codexHome = simple && app === "codex";
   // Check the live mode even when the saved Codex preference is direct.
@@ -157,7 +139,7 @@ export function ToolPage({
   const gate = useRef(false);
   const keyQuery = useQuery({
     queryKey: ["platform-keys"],
-    queryFn: () => dispatch<KeyInfo[]>("keys"),
+    queryFn: () => dispatch("keys"),
     enabled: editing !== null,
   });
   const keys = (keyQuery.data ?? []).filter(
@@ -212,10 +194,11 @@ export function ToolPage({
     setNotice("");
     setImagegenNote("");
     try {
-      const { restartRequired } = await dispatch<{ restartRequired: boolean }>(
-        "set-codex-connection",
-        { app: "codex", direct, providerId: data.currentProviderId ?? null },
-      );
+      const { restartRequired } = await dispatch("set-codex-connection", {
+        app: "codex",
+        direct,
+        providerId: data.currentProviderId ?? null,
+      });
       // This command preserves the selected group and its binding. Do not
       // wait for a network round trip to show a completed local change.
       const queryKey = ["tool-cards", app] as const;
@@ -325,21 +308,22 @@ export function ToolPage({
     setRemoving(card);
   }
   async function removeCard() {
-    if (!removing || gate.current || (needsReplacement && !validReplacement))
+    if (
+      removing?.groupId == null ||
+      gate.current ||
+      (needsReplacement && !validReplacement)
+    )
       return;
     gate.current = true;
     setBusy(true);
     setError("");
     try {
-      const result = await dispatch<{ warnings?: string[] }>(
-        "remove-tool-card",
-        {
-          app,
-          groupId: removing.groupId,
-          providerId: removing.provider.id,
-          ...(needsReplacement ? { replacementId: replacement } : {}),
-        },
-      );
+      const result = await dispatch("remove-tool-card", {
+        app,
+        groupId: removing.groupId,
+        providerId: removing.provider.id,
+        ...(needsReplacement ? { replacementId: replacement } : {}),
+      });
       setRemoving(null);
       setNotice(
         [
@@ -358,16 +342,19 @@ export function ToolPage({
     }
   }
   async function changeImageModel(card: ToolCard, model: string | null) {
-    if (gate.current || card.provider.id !== data?.currentProviderId) return;
+    if (
+      app !== "codex" ||
+      card.groupId == null ||
+      gate.current ||
+      card.provider.id !== data?.currentProviderId
+    )
+      return;
     gate.current = true;
     setBusy(true);
     setError("");
     setNotice("");
     try {
-      const result = await dispatch<{
-        model: string | null;
-        restartRequired: boolean;
-      }>("set-tool-image-model", {
+      const result = await dispatch("set-tool-image-model", {
         app,
         groupId: card.groupId,
         providerId: card.provider.id,
@@ -409,10 +396,7 @@ export function ToolPage({
     setNotice("");
     setImagegenNote("");
     try {
-      const result = await dispatch<{
-        warnings?: string[];
-        selectedModel?: string | null;
-      }>(start ? "start-tool-card" : "save-tool-key", {
+      const result = await dispatch(start ? "start-tool-card" : "save-tool-key", {
         app,
         providerId: card.provider.id,
         ...(selectedKey ? { keyId: Number(selectedKey) } : {}),

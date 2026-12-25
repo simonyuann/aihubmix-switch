@@ -21,6 +21,7 @@ import {
 } from "@/components/ui/collapsible";
 import {
   dispatch,
+  type DispatchArgs,
   type RechargeOrder,
   type RechargeOverview,
 } from "@/lib/api/aihubmix";
@@ -116,7 +117,7 @@ export function RechargeDialog({
   const refresh = useCallback(async () => {
     setLoading(true);
     try {
-      const next = await dispatch<RechargeOverview>("payment-overview");
+      const next = await dispatch("payment-overview");
       if (!mounted.current) return;
       setOverview({ ...next, orders: next.orders.map(preservePaymentLinks) });
       setMethod((current) =>
@@ -176,7 +177,7 @@ export function RechargeDialog({
       polling = true;
       const rev = revision.current;
       try {
-        const next = await dispatch<RechargeOrder>("payment-order", {
+        const next = await dispatch("payment-order", {
           id: order.id,
         });
         if (!stopped && mounted.current && rev === revision.current)
@@ -217,14 +218,19 @@ export function RechargeDialog({
       active = false;
     };
   }, [order?.id, order?.status, order?.qrCode, order?.payUrl]);
-  async function operate(command: string, payload: unknown, creation = false) {
+  async function operate(
+    ...args: DispatchArgs<
+      "payment-create" | "payment-order" | "payment-verify" | "payment-cancel"
+    >
+  ) {
     if (gate.current) return;
+    const creation = args[0] === "payment-create";
     gate.current = true;
     revision.current++;
     setBusy(true);
     setError("");
     try {
-      const next = await dispatch<RechargeOrder>(command, payload);
+      const next = await dispatch(...args);
       if (mounted.current) {
         apply(next);
         if (next.checkoutWarning) setError(next.checkoutWarning);
@@ -378,7 +384,7 @@ export function RechargeDialog({
                 className="w-full"
                 disabled={!!blockReason}
                 onClick={() =>
-                  void operate("payment-create", { amount, method }, true)
+                  void operate("payment-create", { amount, method })
                 }
               >
                 {t("simple.wallet.create")}

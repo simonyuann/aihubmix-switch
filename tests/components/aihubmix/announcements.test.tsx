@@ -179,7 +179,13 @@ describe("platform announcements", () => {
     );
     render(<HomeAndAnnouncements />);
     fireEvent.click(screen.getByRole("button", { name: "公告" }));
-    fireEvent.click(await screen.findByRole("button", { name: /维护通知/ }));
+    const article = await screen.findByRole("button", { name: /维护通知/ });
+    await act(async () => {
+      fireEvent.click(article);
+    });
+    expect(mocks.dispatch).toHaveBeenCalledWith("announcement-read", {
+      id: notice.id,
+    });
     expect(
       screen.getByRole("heading", { name: "使用指南" }),
     ).toBeInTheDocument();

@@ -24,7 +24,7 @@ export function AccountPage() {
     setBusy(true);
     setError("");
     try {
-      const value = await dispatch<KeyInfo[]>("keys");
+      const value = await dispatch("keys");
       if (rev === revision.current)
         setKeys(value.filter((k) => k.id > 0 && !k.local));
     } catch (e) {
@@ -48,7 +48,7 @@ export function AccountPage() {
     setNotice("");
     const rev = revision.current;
     try {
-      const value = await dispatch<string>("get-key", { id: key.id });
+      const value = await dispatch("get-key", { id: key.id });
       if (rev !== revision.current) return;
       await navigator.clipboard.writeText(value);
       setNotice("API Key 已复制");

@@ -32,14 +32,14 @@ export function HelpPage() {
   const [notice, setNotice] = useState("");
   const diagnostics = useQuery({
     queryKey: ["help-network-diagnostics"],
-    queryFn: () => dispatch<string>("registration-diagnostics"),
+    queryFn: () => dispatch("registration-diagnostics"),
     enabled: false,
     retry: false,
     networkMode: "always",
   });
   const contact = useQuery({
     queryKey: ["platform-support-contact"],
-    queryFn: () => dispatch<{ contactInfo: string }>("support-contact"),
+    queryFn: () => dispatch("support-contact"),
     retry: false,
     staleTime: 60_000,
   });

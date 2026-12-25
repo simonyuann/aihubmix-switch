@@ -43,7 +43,7 @@ export function HomeImageModelSelect({
   const catalog = useQuery({
     queryKey: ["tool-image-models", providerId, keyId],
     queryFn: () =>
-      dispatch<{ id: string; name: string }[]>("tool-image-models", {
+      dispatch("tool-image-models", {
         app: "codex",
         groupId,
         providerId,

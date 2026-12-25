@@ -5,7 +5,7 @@ import { ArrowLeft, ArrowRight, Check, Loader2 } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { useAccount } from "@/contexts/AccountContext";
-import { dispatch, type LogoutResult } from "@/lib/api/aihubmix";
+import { dispatch, type AuthSettings } from "@/lib/api/aihubmix";
 import {
   DRAG_REGION_ATTR,
   DRAG_REGION_STYLE,
@@ -29,14 +29,6 @@ const loginNetworkErrors = new Set([
   "读取平台响应失败",
 ]);
 
-interface AuthSettings {
-  registrationEnabled: boolean;
-  emailVerifyEnabled: boolean;
-  passwordResetEnabled: boolean;
-  invitationCodeEnabled: boolean;
-  captchaRequired: boolean;
-  agreements?: { title: string; content: string }[];
-}
 export function LoginPage() {
   const { t } = useTranslation();
   const session = useAccount();
@@ -54,7 +46,7 @@ export function LoginPage() {
   const [changingProxy, setChangingProxy] = useState(false);
   const proxyCheck = useQuery({
     queryKey: ["auth-proxy-enabled", settingsAttempt],
-    queryFn: () => dispatch<boolean>("auth-proxy-enabled"),
+    queryFn: () => dispatch("auth-proxy-enabled"),
     enabled: canChangeProxy,
     networkMode: "always",
     retry: false,
@@ -97,7 +89,7 @@ export function LoginPage() {
     mode === "login" && remember && !!savedEmail && savedEmail === email.trim();
   useEffect(() => {
     let current = true;
-    void dispatch<string | null>("remembered-login")
+    void dispatch("remembered-login")
       .then((saved) => {
         if (current && typeof saved === "string" && saved) {
           setSavedEmail(saved);
@@ -139,7 +131,7 @@ export function LoginPage() {
     if (settingsRequest.current?.attempt !== settingsAttempt) {
       settingsRequest.current = {
         attempt: settingsAttempt,
-        request: dispatch<AuthSettings>("auth-settings"),
+        request: dispatch("auth-settings"),
       };
     }
     settingsRequest.current.request
@@ -297,7 +289,7 @@ export function LoginPage() {
     gate.current = true;
     setBusy(true);
     try {
-      const result = await dispatch<LogoutResult>("logout");
+      const result = await dispatch("logout");
       setError("");
       setNotice(
         result?.logoutNotice ||

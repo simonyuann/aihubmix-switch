@@ -9,7 +9,6 @@ import { beforeEach, afterEach, describe, expect, it, vi } from "vitest";
 const mocks = vi.hoisted(() => ({
   dispatch: vi.fn(),
   add: vi.fn(),
-  draft: vi.fn(),
   account: vi.fn(),
 }));
 vi.mock("@/contexts/AccountContext", async (importOriginal) => ({
@@ -18,7 +17,6 @@ vi.mock("@/contexts/AccountContext", async (importOriginal) => ({
 }));
 vi.mock("@/lib/api/aihubmix", () => ({
   dispatch: mocks.dispatch,
-  aihubmixApi: { draft: mocks.draft },
 }));
 vi.mock("@/lib/api/providers", () => ({ providersApi: { add: mocks.add } }));
 vi.mock("@/components/shell/AppGlyph", () => ({

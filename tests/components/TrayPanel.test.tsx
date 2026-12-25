@@ -25,7 +25,7 @@ import {
 } from "@/tray-panel/api";
 import { emitTauriEvent } from "../msw/tauriMocks";
 import { createTestQueryClient } from "../utils/testQueryClient";
-import { dispatch } from "@/lib/api/aihubmix";
+import { dispatch, type WalletBalance } from "@/lib/api/aihubmix";
 
 vi.mock("@/tray-panel/api", async (importOriginal) => ({
   ...(await importOriginal<typeof import("@/tray-panel/api")>()),
@@ -38,13 +38,16 @@ vi.mock("@/tray-panel/api", async (importOriginal) => ({
   },
 }));
 vi.mock("@/tray-panel/UsageTab", () => ({ UsageTab: () => <div>Usage</div> }));
-vi.mock("@/lib/api/aihubmix", () => ({
-  dispatch: vi.fn().mockResolvedValue({
-    email: "account@example.test",
-    balance: 12.34,
-    currency: "USD",
-  }),
-}));
+vi.mock("@/lib/api/aihubmix", () => ({ dispatch: vi.fn() }));
+
+const wallet: WalletBalance = {
+  email: "account@example.test",
+  balance: 12.34,
+  currency: "USD",
+};
+beforeEach(() => {
+  vi.mocked(dispatch).mockResolvedValue(wallet);
+});
 
 const texts: PanelTexts = {
   switchProvider: "Switch provider",
@@ -153,11 +156,6 @@ async function openPanel(placement: PanelPlacement) {
 
 describe("TrayPanel window layout", () => {
   beforeEach(() => {
-    vi.mocked(dispatch).mockResolvedValue({
-      email: "account@example.test",
-      balance: 12.34,
-      currency: "USD",
-    });
     frames.clear();
     vi.spyOn(window, "requestAnimationFrame").mockImplementation((callback) => {
       frames.set(++frameId, callback);
@@ -418,13 +416,9 @@ describe("TrayPanel window layout", () => {
   });
 
   it("shows wallet balance between the title and settings and refreshes on every popup", async () => {
-    vi.mocked(dispatch).mockResolvedValue({
-      email: "account@example.test",
-      balance: 12.34,
-      currency: "USD",
-    });
     await openPanel(windows);
     const balance = await screen.findByText("USD 12.34");
+    expect(dispatch).toHaveBeenCalledWith("payment-balance");
     const heading = screen.getByText("AIHub Switch");
     const settings = screen.getByRole("button", { name: "Settings" });
     expect(heading.parentElement).toContainElement(balance);
@@ -437,11 +431,7 @@ describe("TrayPanel window layout", () => {
       balance.compareDocumentPosition(settings) &
         Node.DOCUMENT_POSITION_FOLLOWING,
     ).toBeTruthy();
-    vi.mocked(dispatch).mockResolvedValue({
-      email: "account@example.test",
-      balance: 10,
-      currency: "USD",
-    });
+    vi.mocked(dispatch).mockResolvedValue({ ...wallet, balance: 10 });
     await act(async () => emitTauriEvent(SHOW_EVENT, { ...windows, seq: 2 }));
     expect(await screen.findByText("USD 10.00")).toBeInTheDocument();
     vi.mocked(dispatch).mockRejectedValueOnce(new Error("balance unavailable"));

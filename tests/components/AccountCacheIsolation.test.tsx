@@ -6,6 +6,7 @@ import {
 import { fireEvent, render, screen, waitFor } from "@testing-library/react";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import { AccountProvider, useAccount } from "@/contexts/AccountContext";
+import { dispatch, type ToolCards } from "@/lib/api/aihubmix";
 import { AccountBoundary } from "@/App";
 
 const mocks = vi.hoisted(() => ({ dispatch: vi.fn() }));
@@ -23,6 +24,12 @@ const account = (id: number) => ({
   legacyData: false,
   storageError: null,
 });
+const cards = (id: number): ToolCards => ({
+  cards: [],
+  groups: [],
+  currentProviderId: `cards-${id}`,
+  warning: null,
+});
 let current = 1;
 function Controls() {
   const { refresh, logout, authenticate } = useAccount();
@@ -30,7 +37,16 @@ function Controls() {
     <>
       <button onClick={() => void refresh()}>刷新</button>
       <button onClick={() => void logout()}>退出</button>
-      <button onClick={() => void authenticate("login", {})}>登录</button>
+      <button
+        onClick={() =>
+          void authenticate("login", {
+            email: "user2@example.test",
+            password: "test",
+          })
+        }
+      >
+        登录
+      </button>
     </>
   );
 }
@@ -38,13 +54,13 @@ function Content() {
   const { state } = useAccount();
   const { data } = useQuery({
     queryKey: ["tool-cards", "codex"],
-    queryFn: () => mocks.dispatch("tool-cards"),
+    queryFn: () => dispatch("tool-cards", { app: "codex" }),
     staleTime: Infinity,
   });
   return (
     <>
       <span>{state?.account.email}</span>
-      <span>{data as string}</span>
+      <span>{data?.currentProviderId}</span>
       <input aria-label="临时编辑" defaultValue="" />
     </>
   );
@@ -66,7 +82,7 @@ beforeEach(() => {
   mocks.dispatch.mockReset();
   mocks.dispatch.mockImplementation((command) => {
     if (command === "session") return Promise.resolve(account(current));
-    if (command === "tool-cards") return Promise.resolve(`cards-${current}`);
+    if (command === "tool-cards") return Promise.resolve(cards(current));
     return Promise.resolve(null);
   });
 });
@@ -95,7 +111,7 @@ describe("account cache isolation", () => {
       command === "session"
         ? Promise.resolve(account(1))
         : command === "tool-cards"
-          ? Promise.resolve("cards-1")
+          ? Promise.resolve(cards(1))
           : command === "logout"
             ? new Promise<void>((resolve) => {
                 finish = resolve;
@@ -122,15 +138,15 @@ describe("account cache isolation", () => {
     expect(client.getQueryData(["tool-cards", "codex"])).toBeUndefined();
   });
   it("does not restore an old pending response after the account changes", async () => {
-    let resolveOld!: (value: string) => void;
+    let resolveOld!: (value: ToolCards) => void;
     mocks.dispatch.mockImplementation((command) => {
       if (command === "session") return Promise.resolve(account(current));
       if (command === "tool-cards")
         return current === 1
-          ? new Promise<string>((resolve) => {
+          ? new Promise<ToolCards>((resolve) => {
               resolveOld = resolve;
             })
-          : Promise.resolve("cards-2");
+          : Promise.resolve(cards(2));
       return Promise.resolve(null);
     });
     const client = new QueryClient({
@@ -142,9 +158,9 @@ describe("account cache isolation", () => {
     current = 2;
     fireEvent.click(screen.getByText("刷新"));
     await screen.findByText("cards-2");
-    resolveOld("cards-1");
+    resolveOld(cards(1));
     await waitFor(() =>
-      expect(client.getQueryData(["tool-cards", "codex"])).toBe("cards-2"),
+      expect(client.getQueryData(["tool-cards", "codex"])).toEqual(cards(2)),
     );
     expect(screen.queryByText("cards-1")).not.toBeInTheDocument();
   });
@@ -167,7 +183,7 @@ describe("account cache isolation", () => {
         return Promise.resolve(account(current));
       }
       if (command === "session") return Promise.resolve(account(current));
-      if (command === "tool-cards") return Promise.resolve(`cards-${current}`);
+      if (command === "tool-cards") return Promise.resolve(cards(current));
       return Promise.resolve(null);
     });
     const client = new QueryClient({

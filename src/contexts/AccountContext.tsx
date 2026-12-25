@@ -12,9 +12,11 @@ import { useTauriEvent } from "@/hooks/useTauriEvent";
 import {
   dispatch,
   type AccountState,
-  type LogoutResult,
+  type DispatchArgs,
   type WalletBalance,
 } from "@/lib/api/aihubmix";
+
+type Authentication = DispatchArgs<"login" | "register">;
 
 interface AccountSession {
   state: AccountState | null;
@@ -24,10 +26,7 @@ interface AccountSession {
   walletError: string;
   refresh: () => Promise<void>;
   refreshWallet: () => Promise<void>;
-  authenticate: (
-    command: "login" | "register",
-    payload: unknown,
-  ) => Promise<void>;
+  authenticate: (...args: Authentication) => Promise<void>;
   logout: () => Promise<void>;
 }
 const Context = createContext<AccountSession | null>(null);
@@ -69,7 +68,7 @@ export function AccountProvider({ children }: { children: ReactNode }) {
     if (loggingOut.current) return;
     const rev = ++revision.current;
     try {
-      const next = await dispatch<AccountState>("session");
+      const next = await dispatch("session");
       if (rev !== revision.current) return;
       if (!next.account.loggedIn) throw new Error("请先登录账号");
       const identity = accountIdentity(next);
@@ -122,7 +121,7 @@ export function AccountProvider({ children }: { children: ReactNode }) {
     const rev = ++walletRevision.current;
     setWalletError("");
     try {
-      const value = await dispatch<WalletBalance>("payment-balance");
+      const value = await dispatch("payment-balance");
       if (rev === walletRevision.current) setWallet(value);
     } catch (e) {
       if (rev === walletRevision.current) {
@@ -168,12 +167,12 @@ export function AccountProvider({ children }: { children: ReactNode }) {
     refresh,
     refreshWallet,
   ]);
-  async function authenticate(command: "login" | "register", payload: unknown) {
+  async function authenticate(...args: Authentication) {
     const rev = ++revision.current;
     // The server's successful login response already identifies the account.
     // A second request here could fail after the backend saved the session and
     // leave the frontend stuck on the login page with an active backend.
-    const next = await dispatch<AccountState>(command, payload);
+    const next = await dispatch(...args);
     if (rev !== revision.current) return;
     if (!next.account.loggedIn) throw new Error("请重新登录");
     walletRevision.current++;
@@ -193,7 +192,7 @@ export function AccountProvider({ children }: { children: ReactNode }) {
     setChecking(true);
     let logoutNotice = "";
     try {
-      const result = await dispatch<LogoutResult>("logout");
+      const result = await dispatch("logout");
       logoutNotice = result?.logoutNotice ?? result?.revocationWarning ?? "";
     } catch (error) {
       const message = String(error);
