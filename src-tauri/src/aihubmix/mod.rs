@@ -328,7 +328,10 @@ pub async fn aihubmix_dispatch(
                 // A platform route must wait for account verification in both
                 // modes. Keep the account lock through the local write.
                 if let Err(error) = resume_bound_codex(app_state.inner(), backend).await {
-                    log::warn!("Codex 路由恢复失败: {}", crate::error_for_log(&error));
+                    log::warn!(
+                        "Codex 路由恢复失败: {}",
+                        crate::log_safety::error_for_log(&error)
+                    );
                 }
                 migrate_codex_for_user(app_state.inner().clone(), user, client);
             }

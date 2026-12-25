@@ -174,7 +174,7 @@ pub fn import_provider_from_deeplink(
             ) {
                 log::warn!(
                     "Failed to add custom endpoint '{}': {e}",
-                    crate::url_for_log(&normalized)
+                    crate::log_safety::url_for_log(&normalized)
                 );
             }
         }

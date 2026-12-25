@@ -9,6 +9,7 @@ use std::error::Error;
 use std::time::Duration;
 
 use crate::error::AppError;
+use crate::log_safety::redact_url_for_log;
 use crate::proxy::http_client;
 use crate::services::sync_protocol::{
     transfer_timeout, transport_failure_reason, TRANSFER_IDLE_TIMEOUT,
@@ -113,7 +114,7 @@ fn webdav_transport_error(
 ) -> AppError {
     let (zh_reason, en_reason) = transport_failure_reason(err);
 
-    let safe_url = redact_url(target_url);
+    let safe_url = redact_url_for_log(target_url);
     AppError::localized(
         key,
         format!("WebDAV {op_zh}失败（{zh_reason}）: {safe_url}"),
@@ -123,7 +124,7 @@ fn webdav_transport_error(
 
 fn webdav_stalled_error(key: &'static str, op_zh: &str, op_en: &str, target_url: &str) -> AppError {
     let secs = TRANSFER_IDLE_TIMEOUT.as_secs();
-    let safe_url = redact_url(target_url);
+    let safe_url = redact_url_for_log(target_url);
     AppError::localized(
         key,
         format!("WebDAV {op_zh}失败（{secs} 秒未收到数据）: {safe_url}"),
@@ -207,7 +208,7 @@ pub async fn ensure_remote_directories(
         let status = resp.status();
         match status {
             s if s == StatusCode::CREATED || s.is_success() => {
-                log::info!("[WebDAV] MKCOL ok: {}", redact_url(&dir_url));
+                log::info!("[WebDAV] MKCOL ok: {}", redact_url_for_log(&dir_url));
             }
             // Ambiguous — verify directory actually exists via PROPFIND.
             // Some servers (e.g. several NAS WebDAV implementations) return
@@ -402,7 +403,7 @@ async fn propfind_exists(
         Err(e) => {
             log::warn!(
                 "[WebDAV] PROPFIND check failed for {}: {e}",
-                redact_url(url)
+                redact_url_for_log(url)
             );
             Ok(false)
         }
@@ -422,7 +423,7 @@ pub fn is_jianguoyun(url: &str) -> bool {
 
 /// Build an `AppError` with service-specific hints for WebDAV failures.
 pub fn webdav_status_error(op: &str, status: StatusCode, url: &str) -> AppError {
-    let safe_url = redact_url(url);
+    let safe_url = redact_url_for_log(url);
     let mut zh = format!("WebDAV {op} 失败: {status} ({safe_url})");
     let mut en = format!("WebDAV {op} failed: {status} ({safe_url})");
     let jgy = is_jianguoyun(url);
@@ -455,10 +456,6 @@ pub fn webdav_status_error(op: &str, status: StatusCode, url: &str) -> AppError 
     AppError::localized("webdav.http.status", zh, en)
 }
 
-fn redact_url(raw: &str) -> String {
-    crate::redact_url_for_log(raw)
-}
-
 fn response_too_large_error(url: &str, max_bytes: usize) -> AppError {
     let max_mb = max_bytes / 1024 / 1024;
     AppError::localized(
@@ -466,12 +463,12 @@ fn response_too_large_error(url: &str, max_bytes: usize) -> AppError {
         format!(
             "WebDAV 响应体超过上限（{} MB）: {}",
             max_mb,
-            redact_url(url)
+            redact_url_for_log(url)
         ),
         format!(
             "WebDAV response body exceeds limit ({} MB): {}",
             max_mb,
-            redact_url(url)
+            redact_url_for_log(url)
         ),
     )
 }
@@ -594,7 +591,8 @@ mod tests {
     #[test]
     fn redact_url_hides_credentials_and_query_values() {
         // userinfo 与整个 query 一并剥离，host+path 保留用于诊断。
-        let redacted = redact_url("https://alice:secret@example.com:8443/dav?token=abc&foo=1");
+        let redacted =
+            redact_url_for_log("https://alice:secret@example.com:8443/dav?token=abc&foo=1");
         assert_eq!(redacted, "https://example.com:8443/dav");
         assert!(!redacted.contains("secret"));
         assert!(!redacted.contains("abc"));

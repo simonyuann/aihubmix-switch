@@ -31,7 +31,7 @@ fn usage_error_for_log(
         None => text,
     };
     let without_urls = URL_RE.replace_all(text, |caps: &regex::Captures<'_>| {
-        crate::redact_url_origin_for_log(&caps[0])
+        crate::log_safety::redact_url_origin_for_log(&caps[0])
     });
     let secrets: Vec<String> = [Some(api_key), access_token, user_id]
         .into_iter()
@@ -39,7 +39,7 @@ fn usage_error_for_log(
         .filter(|s| !s.is_empty())
         .map(str::to_string)
         .collect();
-    crate::redact_known_secrets_strict(&without_urls, &secrets)
+    crate::log_safety::redact_known_secrets_strict(&without_urls, &secrets)
 }
 
 /// Execute usage script and format result (private helper method)
@@ -67,7 +67,7 @@ pub(crate) async fn execute_and_format_usage_result(
             let format_error = |e: serde_json::Error| {
                 log::warn!(
                     "[Usage] 用量脚本返回的数据格式错误 ({}): {}",
-                    crate::redact_url_origin_for_log(base_url),
+                    crate::log_safety::redact_url_origin_for_log(base_url),
                     usage_error_for_log(&e.to_string(), api_key, access_token, user_id)
                 );
                 AppError::localized(
@@ -94,7 +94,7 @@ pub(crate) async fn execute_and_format_usage_result(
             // 错误文本按已知凭据脱敏。
             log::warn!(
                 "[Usage] 用量脚本查询失败 ({}): {}",
-                crate::redact_url_origin_for_log(base_url),
+                crate::log_safety::redact_url_origin_for_log(base_url),
                 usage_error_for_log(&err.to_string(), api_key, access_token, user_id)
             );
 

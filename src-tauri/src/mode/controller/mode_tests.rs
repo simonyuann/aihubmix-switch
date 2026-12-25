@@ -6286,7 +6286,7 @@ async fn failure_logs_drop_the_config_line_a_broken_row_quotes() {
         .unwrap_err();
     for error in [switch_error, enter_error] {
         assert!(error.contains(secret), "前提：错误里带配置原文 {error}");
-        let logged = crate::error_for_log(&error);
+        let logged = crate::log_safety::error_for_log(&error);
         assert!(!logged.contains(secret), "{logged}");
         assert!(logged.contains("line 1"), "{logged}");
     }

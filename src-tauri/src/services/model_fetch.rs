@@ -184,7 +184,7 @@ pub async fn fetch_models(
     for url in &candidates {
         log::debug!(
             "[ModelFetch] Trying endpoint: {}",
-            crate::url_for_log_with_secrets(url, &known_secrets)
+            crate::log_safety::url_for_log_with_secrets(url, &known_secrets)
         );
         let request = crate::proxy::http_client::get_for_url(url)
             .get(url)
@@ -235,7 +235,10 @@ pub async fn fetch_models(
 }
 
 fn redact_model_fetch_error_body(body: String, known_secrets: &[String]) -> String {
-    truncate_body(crate::redact_known_secrets_strict(&body, known_secrets))
+    truncate_body(crate::log_safety::redact_known_secrets_strict(
+        &body,
+        known_secrets,
+    ))
 }
 
 fn build_model_fetch_headers(

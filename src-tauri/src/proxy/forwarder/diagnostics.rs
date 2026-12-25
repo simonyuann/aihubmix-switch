@@ -172,7 +172,7 @@ pub(super) fn log_prompt_cache_trace(
         app_type.as_str(),
         provider.id,
         // Gemini 的 endpoint 带 ?key=<API_KEY>；脱敏剥掉 query 再落盘。
-        crate::redact_url_for_log(endpoint),
+        crate::log_safety::redact_url_for_log(endpoint),
         api_format.unwrap_or("native"),
         session_client_provided,
         prompt_cache_key,

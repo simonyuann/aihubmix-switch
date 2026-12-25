@@ -399,7 +399,7 @@ pub async fn fetch_deeplink_icon(raw_url: &str) -> Option<String> {
         Err(reason) => {
             log::info!(
                 "Skipped deep link icon {}: {reason}",
-                crate::url_for_log(raw_url)
+                crate::log_safety::url_for_log(raw_url)
             );
             None
         }

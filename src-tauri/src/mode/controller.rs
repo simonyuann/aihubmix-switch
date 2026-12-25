@@ -972,7 +972,7 @@ pub async fn enter_with_route(
             app.as_str(),
             mode_label(true, stack_mode),
             route.unwrap_or("沿用上次"),
-            crate::error_for_log(error)
+            crate::log_safety::error_for_log(error)
         );
     }
     result
@@ -1291,7 +1291,7 @@ fn exit_locked(state: &AppState, app: &AppType, keep_mode: bool) -> Result<(), S
         Err(error) => log::error!(
             "[MODE] {} {op_name} 失败: {}",
             app.as_str(),
-            crate::error_for_log(error)
+            crate::log_safety::error_for_log(error)
         ),
     }
     result

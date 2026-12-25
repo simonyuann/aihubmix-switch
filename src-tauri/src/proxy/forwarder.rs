@@ -2707,9 +2707,9 @@ impl RequestForwarder {
         // - 无已知密钥：凭据可能整个内嵌在 path 里且无从脱敏，只记 origin，
         //   避免默认 Info 级把形如 https://gw/<KEY>/v1 的 path 完整落盘。
         let target_for_log = if log_secrets.is_empty() {
-            crate::redact_url_origin_for_log(&url)
+            crate::log_safety::redact_url_origin_for_log(&url)
         } else {
-            crate::redact_url_for_log_with_secrets(&url, &log_secrets)
+            crate::log_safety::redact_url_for_log_with_secrets(&url, &log_secrets)
         };
 
         // 输出请求信息日志
