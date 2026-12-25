@@ -6,6 +6,7 @@ use tauri::State;
 
 use super::run_db_task;
 use crate::app_config::AppType;
+use crate::services::mcp::run_mcp_task;
 use crate::services::McpService;
 use crate::store::AppState;
 
@@ -72,12 +73,18 @@ pub async fn upsert_mcp_server(
     state: State<'_, AppState>,
     server: McpServer,
 ) -> Result<(), AppError> {
-    McpService::upsert_server(&state, server)
+    run_mcp_task(&state, None, move |state| {
+        McpService::upsert_server(state, server)
+    })
+    .await
 }
 
 #[tauri::command]
 pub async fn delete_mcp_server(state: State<'_, AppState>, id: String) -> Result<bool, AppError> {
-    McpService::delete_server(&state, &id)
+    run_mcp_task(&state, None, move |state| {
+        McpService::delete_server(state, &id)
+    })
+    .await
 }
 
 /// 切换 MCP 服务器在指定应用的启用状态
@@ -100,7 +107,7 @@ pub async fn import_mcp_from_apps(
     ids: Option<Vec<String>>,
 ) -> Result<usize, AppError> {
     let selection = ids.map(|ids| ids.into_iter().collect::<std::collections::HashSet<_>>());
-    McpService::import_selected_locked(&state, selection.as_ref()).await
+    McpService::import_selected_locked(&state, selection).await
 }
 
 /// 按数据库里的开关把 MCP 重新写进各应用的 live 配置，逐应用返回结果。
@@ -115,8 +122,12 @@ pub async fn resync_mcp_to_apps(
     let targets = McpService::resync_targets(apps.as_deref())?;
     let mut outcomes = Vec::with_capacity(targets.len());
     for app in targets {
-        let _guard = state.proxy_service.lock_switch_for_app(app.as_str()).await;
-        outcomes.push(McpService::resync_app(&state, &app));
+        let target = app.clone();
+        let outcome = run_mcp_task(&state, Some(&app), move |state| {
+            Ok(McpService::resync_app(state, &target))
+        })
+        .await?;
+        outcomes.push(outcome);
     }
     Ok(outcomes)
 }

@@ -1,5 +1,6 @@
 use indexmap::IndexMap;
 use std::collections::HashSet;
+use std::sync::{Arc, Mutex};
 
 use crate::app_config::{AppType, McpServer, MultiAppConfig};
 use crate::database::UnreadableEntry;
@@ -9,6 +10,32 @@ use crate::store::AppState;
 
 /// MCP 相关业务逻辑（v3.7.0 统一结构）
 pub struct McpService;
+
+// Save/delete span several native files. In particular, legacy file cleanup
+// follows the DB delete. Protect that whole interval against single-app imports.
+// Lock order: optional app switch, this mutex, native writers, DB transaction.
+// Never hold this mutex across an await or acquire it inside a nested callback.
+static MCP_MUTATION: Mutex<()> = Mutex::new(());
+
+/// Keep file I/O and synchronous lock waits off the async executor. The worker
+/// owns the app guard even if the calling command is cancelled after dispatch.
+pub(crate) async fn run_mcp_task<T: Send + 'static>(
+    state: &AppState,
+    app: Option<&AppType>,
+    task: impl FnOnce(&AppState) -> Result<T, AppError> + Send + 'static,
+) -> Result<T, AppError> {
+    let switch = match app {
+        Some(app) => Some(state.proxy_service.lock_switch_for_app(app.as_str()).await),
+        None => None,
+    };
+    let state = state.clone();
+    tauri::async_runtime::spawn_blocking(move || {
+        let _switch = switch;
+        task(&state)
+    })
+    .await
+    .map_err(|e| AppError::Message(format!("MCP 后台任务失败: {e}")))?
+}
 
 /// 「重新同步到各应用」里单个应用的结果
 #[derive(Debug, Clone, PartialEq, Eq, serde::Serialize)]
@@ -196,6 +223,7 @@ impl McpService {
 
     /// 添加或更新 MCP 服务器
     pub fn upsert_server(state: &AppState, server: McpServer) -> Result<(), AppError> {
+        let _mutation = crate::sync_utils::lock_file_operation(&MCP_MUTATION);
         // 读取旧状态：用于处理“编辑时取消勾选某个应用”的场景（需要从对应 live 配置中移除）。
         // 别的服务器读不出来不影响；这个 id 本身读不出来就在写任何 live 之前拒绝。
         let previous = state.db.get_mcp_server_rows()?.get(&server.id)?.cloned();
@@ -358,6 +386,7 @@ impl McpService {
 
     /// 删除 MCP 服务器
     pub fn delete_server(state: &AppState, id: &str) -> Result<bool, AppError> {
+        let _mutation = crate::sync_utils::lock_file_operation(&MCP_MUTATION);
         // 读不出来的行只删库里这一行：不知道它往各应用写过什么，不碰 live，也不写回任何东西。
         if state.db.get_unreadable_mcp_server(id)?.is_some() {
             state.db.delete_mcp_server(id)?;
@@ -484,8 +513,12 @@ impl McpService {
         app: AppType,
         enabled: bool,
     ) -> Result<(), AppError> {
-        let _guard = state.proxy_service.lock_switch_for_app(app.as_str()).await;
-        Self::toggle_app(state, server_id, app, enabled)
+        let id = server_id.to_owned();
+        let target = app.clone();
+        run_mcp_task(state, Some(&app), move |state| {
+            Self::toggle_app(state, &id, target, enabled)
+        })
+        .await
     }
 
     /// 切换指定应用的启用状态。调用方负责先拿这个应用的切换锁（见 [`Self::toggle_app_locked`]）。
@@ -495,6 +528,7 @@ impl McpService {
         app: AppType,
         enabled: bool,
     ) -> Result<(), AppError> {
+        let _mutation = crate::sync_utils::lock_file_operation(&MCP_MUTATION);
         if commits_with_db(&app) {
             if let Some(server) = state.db.get_mcp_server_rows()?.get(server_id)? {
                 let spec = enabled.then_some(&server.server);
@@ -737,6 +771,7 @@ impl McpService {
     /// 把数据库里的启用状态重新投影到一个应用的 live 配置，结果按应用报告。
     /// 调用方负责先拿这个应用的切换锁。
     pub fn resync_app(state: &AppState, app: &AppType) -> McpAppSyncOutcome {
+        let _mutation = crate::sync_utils::lock_file_operation(&MCP_MUTATION);
         match Self::sync_enabled_for_app(state, app) {
             Ok(()) => McpAppSyncOutcome {
                 app: app.as_str().to_string(),
@@ -813,6 +848,7 @@ impl McpService {
         app: &AppType,
         selection: Option<&HashSet<String>>,
     ) -> Result<usize, AppError> {
+        let _mutation = crate::sync_utils::lock_file_operation(&MCP_MUTATION);
         let read_live: fn(&mut MultiAppConfig) -> Result<usize, AppError> = match app {
             AppType::Claude => mcp::import_from_claude,
             AppType::Codex => mcp::import_from_codex,
@@ -890,12 +926,18 @@ impl McpService {
     /// Wait before reading each app. Never carry its guard into the next await.
     pub(crate) async fn import_selected_locked(
         state: &AppState,
-        selection: Option<&HashSet<String>>,
+        selection: Option<HashSet<String>>,
     ) -> Result<usize, AppError> {
+        let selection = selection.map(Arc::new);
         let mut summary = ImportSummary::default();
         for app in MCP_IMPORT_APPS {
-            let _guard = state.proxy_service.lock_switch_for_app(app.as_str()).await;
-            summary.record(&app, Self::import_selected_from_app(state, &app, selection));
+            let selected = selection.clone();
+            let source = app.clone();
+            let result = run_mcp_task(state, Some(&app), move |state| {
+                Self::import_selected_from_app(state, &source, selected.as_deref())
+            })
+            .await;
+            summary.record(&app, result);
         }
         summary.finish()
     }
@@ -907,7 +949,6 @@ mod tests {
     use crate::app_config::McpApps;
     use crate::database::Database;
     use crate::test_support::{EnvVars, TestHome};
-    use std::sync::Arc;
 
     fn server(id: &str) -> McpServer {
         McpServer {
@@ -952,7 +993,7 @@ mod tests {
         let _codex = state.proxy_service.lock_switch_for_app("codex").await;
         let selection = HashSet::from(["old", "new"].map(String::from));
         let mut pending =
-            std::pin::pin!(McpService::import_selected_locked(&state, Some(&selection)));
+            std::pin::pin!(McpService::import_selected_locked(&state, Some(selection)));
         assert!(pending.as_mut().now_or_never().is_none());
         assert!(state.db.get_all_mcp_servers().unwrap().is_empty());
 
@@ -961,14 +1002,123 @@ mod tests {
         // Codex is still locked. Claude must have committed from the new file
         // and released its guard without waiting for the rest of the batch.
         assert!(pending.as_mut().now_or_never().is_none());
+        let _claude = tokio::time::timeout(
+            std::time::Duration::from_secs(5),
+            state.proxy_service.lock_switch_for_app("claude"),
+        )
+        .await
+        .expect("the Claude worker must release its switch lock");
+        assert!(pending.as_mut().now_or_never().is_none());
         let rows = state.db.get_all_mcp_servers().unwrap();
         assert_eq!(rows.len(), 1);
         assert!(rows["new"].apps.claude);
+    }
+
+    #[test]
+    #[serial_test::serial]
+    fn import_waits_for_delete_to_remove_the_old_claude_file_entry() {
+        use std::sync::{mpsc, TryLockError};
+        use std::time::Duration;
+
+        let home = TestHome::new();
+        let _agents = mcp::isolated_agent_dirs();
+        let state = AppState::new(Arc::new(Database::memory().unwrap()));
+        let mut existing = server("removed");
+        existing.apps.claude = true;
+        state.db.save_mcp_server(&existing).unwrap();
+        let path = home.path().join(".claude.json");
+        let original = r#"{"mcpServers":{"removed":{"command":"npx"}}}"#;
+        std::fs::write(&path, original).unwrap();
+        let (committing, committed) = mpsc::channel();
+        state.db.conn.lock().unwrap().commit_hook(Some(move || {
+            let _ = committing.send(());
+            false
+        }));
+
+        std::thread::scope(|scope| {
+            // Disabled OMP cleanup runs after the DB delete, before Claude cleanup.
+            let pause_cleanup = mcp::omp::lock_write();
+            let delete = scope.spawn(|| McpService::delete_server(&state, "removed"));
+            committed.recv_timeout(Duration::from_secs(5)).unwrap();
+            assert!(state.db.get_all_mcp_servers().unwrap().is_empty());
+            assert_eq!(std::fs::read_to_string(&path).unwrap(), original);
+            assert!(matches!(
+                MCP_MUTATION.try_lock(),
+                Err(TryLockError::WouldBlock)
+            ));
+            let import = scope.spawn(|| McpService::import_from_app(&state, &AppType::Claude));
+            let enable =
+                scope.spawn(|| McpService::toggle_app(&state, "removed", AppType::Omp, true));
+            drop(pause_cleanup);
+            assert!(delete.join().unwrap().unwrap());
+            assert_eq!(import.join().unwrap().unwrap(), 0);
+            enable.join().unwrap().unwrap();
+        });
+        assert!(state.db.get_all_mcp_servers().unwrap().is_empty());
+        assert!(!std::fs::read_to_string(path).unwrap().contains("removed"));
+        assert!(!crate::omp_config::get_omp_mcp_path().unwrap().exists());
+    }
+
+    #[test]
+    #[serial_test::serial]
+    fn saves_and_native_imports_share_the_service_lock_through_commit() {
+        use std::sync::TryLockError;
+
+        let home = TestHome::new();
+        let _agents = mcp::isolated_agent_dirs();
+        let _env = EnvVars::new().set("DSH_HOME", home.path().join(".dsh"));
+        let state = AppState::new(Arc::new(Database::memory().unwrap()));
+        let zcode = home.path().join(".zcode/cli/config.json");
+        let dsh = home.path().join(".dsh/profiles/web/cordis.patch.yml");
+        for path in [&zcode, &dsh] {
+            std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+        }
+        std::fs::write(&zcode, r#"{"mcp":{"servers":{"z":{"command":"node"}}}}"#).unwrap();
+        std::fs::write(&dsh, "- id: dsh-demo\n  name: '@deepseek-ai/dsh-mcp-client'\n  config: {serverName: d, transport: stdio, command: node}\n").unwrap();
+        // Veto an unlocked transaction without waiting on a service lock from SQLite.
+        state.db.conn.lock().unwrap().commit_hook(Some(|| {
+            !matches!(MCP_MUTATION.try_lock(), Err(TryLockError::WouldBlock))
+        }));
+        McpService::upsert_server(&state, server("saved")).unwrap();
+        McpService::toggle_app(&state, "saved", AppType::Omp, true).unwrap();
+        for app in [AppType::ZCode, AppType::Dsh] {
+            assert_eq!(McpService::import_from_app(&state, &app).unwrap(), 1);
+        }
+        let servers = state.db.get_all_mcp_servers().unwrap();
+        assert_eq!(servers.len(), 3);
+        assert!(servers["saved"].apps.omp);
+    }
+
+    #[tokio::test]
+    #[serial_test::serial]
+    async fn cancelled_command_keeps_the_switch_until_its_worker_exits() {
+        use futures::FutureExt;
+        use std::time::Duration;
+
+        let _home = TestHome::new();
+        let _agents = mcp::isolated_agent_dirs();
+        let state = AppState::new(Arc::new(Database::memory().unwrap()));
+        let (started, running) = tokio::sync::oneshot::channel();
+        let (release, resume) = std::sync::mpsc::channel();
+        let limit = Duration::from_secs(5);
+        let mut command = Box::pin(run_mcp_task(&state, Some(&AppType::Claude), move |_| {
+            started.send(std::thread::current().id()).unwrap();
+            resume.recv_timeout(limit).unwrap();
+            Ok(())
+        }));
+        assert!(command.as_mut().now_or_never().is_none());
+        let worker = tokio::time::timeout(limit, running).await.unwrap().unwrap();
+        assert_ne!(worker, std::thread::current().id());
+        drop(command);
         assert!(state
             .proxy_service
             .lock_switch_for_app("claude")
             .now_or_never()
-            .is_some());
+            .is_none());
+        release.send(()).unwrap();
+        let _guard = tokio::time::timeout(limit, state.proxy_service.lock_switch_for_app("claude"))
+            .await
+            .expect("worker must release the switch on exit");
     }
 
     #[test]

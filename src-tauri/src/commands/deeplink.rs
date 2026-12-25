@@ -59,7 +59,10 @@ pub async fn import_from_deeplink_unified(
             }))
         }
         "mcp" => {
-            let result = import_mcp_from_deeplink(&state, request)?;
+            let result = super::run_db_task(&state, move |state| {
+                import_mcp_from_deeplink(state, request)
+            })
+            .await?;
             // Add type field to the result
             Ok(serde_json::json!({
                 "type": "mcp",
