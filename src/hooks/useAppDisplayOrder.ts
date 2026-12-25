@@ -107,6 +107,7 @@ export function isToolPresent(
         version?: string | null;
         installed_but_broken?: boolean;
         desktop_installation?: unknown;
+        env_type?: ToolVersion["env_type"];
       }
     | undefined,
   report:
@@ -114,11 +115,11 @@ export function isToolPresent(
     | Pick<ToolInstallationReport, "installs">
     | undefined,
 ): boolean {
+  if (info?.version || info?.installed_but_broken) return true;
+  // The Windows report can list a native copy even when the distro has none.
+  if (info?.env_type === "wsl") return false;
   return Boolean(
-    info?.version ||
-      info?.installed_but_broken ||
-      info?.desktop_installation ||
-      (report?.installs?.length ?? 0) > 0,
+    info?.desktop_installation || (report?.installs?.length ?? 0) > 0,
   );
 }
 
@@ -163,22 +164,16 @@ export function resolveCliInstalledStatus(
   const overview = ctx.overviews?.[tool];
   const report = ctx.installReports?.[tool];
   const reportIsWsl = Boolean(report && "is_wsl" in report && report.is_wsl);
-  if (overview && !overview.is_wsl) {
-    return (
-      Boolean(overview.desktop_installed) ||
-      overview.installs.length > 0 ||
-      isToolPresent(info, report)
-    );
+  if (info?.env_type === "wsl" || overview?.is_wsl || reportIsWsl) {
+    // WSL stays unknown until its own version probe returns.
+    return info ? isToolPresent(info, undefined) : null;
   }
-  if (report && !overview?.is_wsl && !reportIsWsl) {
-    return report.installs.length > 0 || isToolPresent(info, report);
-  }
-  if (!info) {
-    // 版本结果逐个写入；别的工具先返回不能说明当前工具已完成探测。
-    // 尤其 WSL 不能靠本机安装清单判断，未知时继续沿用缓存。
-    return null;
-  }
-  return isToolPresent(info, report);
+  if (!info && !overview && !report) return null;
+  return Boolean(
+    overview?.desktop_installed ||
+      overview?.installs.length ||
+      isToolPresent(info, report),
+  );
 }
 
 function resolveAppInstalledStatus(

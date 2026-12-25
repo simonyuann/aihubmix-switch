@@ -43,6 +43,13 @@ function version(name: string, installed = false): ToolVersion {
   };
 }
 
+const windowsCodex = {
+  tool: "codex",
+  installs: [
+    { path: "C:/npm/codex.cmd", source: "npm", is_path_default: true },
+  ],
+};
+
 beforeEach(() => {
   localStorage.removeItem("cc-switch-cache:installed-apps");
   vi.resetModules();
@@ -55,6 +62,27 @@ beforeEach(() => {
 });
 
 describe("useAppDisplayOrder during asynchronous probes", () => {
+  it("ignores Windows paths for WSL in cards and the install dialog", async () => {
+    const { isToolPresent, resolveCliInstalledStatus } = await import(
+      "@/hooks/useAppDisplayOrder"
+    );
+    const check = (info: ToolVersion, expected: boolean) => {
+      expect(isToolPresent(info, windowsCodex)).toBe(expected);
+      expect(
+        resolveCliInstalledStatus("codex", {
+          toolVersionByName: new Map([["codex", info]]),
+          overviews: { codex: windowsCodex },
+          installReports: { codex: windowsCodex },
+        }),
+      ).toBe(expected);
+    };
+    const missing = version("codex");
+    check(missing, false);
+    check(version("codex", true), true);
+    check({ ...missing, installed_but_broken: true }, true);
+    check({ ...missing, env_type: "windows", wsl_distro: null }, true);
+  });
+
   it.each([true, false])(
     "preserves unknown WSL status after another tool returns (cached: %s)",
     async (cached) => {
@@ -63,6 +91,13 @@ describe("useAppDisplayOrder during asynchronous probes", () => {
       );
       const { checkToolUpdatesInBackground } = await import(
         "@/hooks/useToolInstallState"
+      );
+      mocks.listToolInstallations.mockImplementation(async (tools: string[]) =>
+        tools.map((tool) =>
+          tool === "codex"
+            ? { ...windowsCodex, is_wsl: true }
+            : { tool, installs: [], is_wsl: false },
+        ),
       );
       if (cached) {
         writeInstalledAppsCache(
