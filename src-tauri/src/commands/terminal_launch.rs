@@ -801,7 +801,7 @@ async fn agy_launch_with_login(
 ///   就整组不加，免得大小写两套变量指向不同代理；卡片设了 NO_PROXY 也以卡片为准。
 /// - agy（Go）也传 SOCKS5，不补 NO_PROXY：Go 本来就不代理 localhost 和回环地址。
 /// - 其余客户端只传 http(s)：Node 写的 CLI 不支持 SOCKS，传了反而整个连不上；
-///   NO_PROXY 设成本机地址，连本地路由的请求不绕进代理。
+///   Codex 在终端内合并回环例外，其他客户端沿用默认的本机地址列表。
 fn add_global_proxy_env<'a>(
     launch: &mut ProviderLaunch,
     app_type: &AppType,
@@ -825,8 +825,11 @@ fn add_global_proxy_env<'a>(
         return;
     }
     let go_client = *app_type == AppType::Agy;
-    let vars =
-        crate::services::claude_account::login::global_proxy_env(url, go_client, |_| go_client);
+    // Codex merges with the terminal's own exclusions at execution time, even
+    // when there is no app proxy. A fixed list here would overwrite them first.
+    let vars = crate::services::claude_account::login::global_proxy_env(url, go_client, |_| {
+        go_client || *app_type == AppType::Codex
+    });
     for (key, value) in vars {
         if !card_has(key) {
             launch.proxy_env.push((key, value));
@@ -1102,11 +1105,32 @@ fn unix_launch_command(launch: &ProviderLaunch) -> String {
     unix_launch_command_in(launch, "/bin/sh")
 }
 
+// Expand only inside the shell. Existing values never become script text.
+// Probe each spelling in a subshell. A readonly assignment can terminate zsh
+// even without errexit. Only the short-lived launch shell exports these values.
+#[cfg_attr(windows, allow(dead_code))]
+const CODEX_LOOPBACK_SH: &str = r#"_cc_switch_upper="${NO_PROXY-${no_proxy-}}"
+_cc_switch_lower="${no_proxy-${NO_PROXY-}}"
+for _cc_host in localhost 127.0.0.1 ::1; do
+    case ",$_cc_switch_upper," in
+        ",*,"|*,"$_cc_host",*) ;;
+        *) _cc_switch_upper="${_cc_switch_upper:+$_cc_switch_upper,}$_cc_host" ;;
+    esac
+    case ",$_cc_switch_lower," in
+        ",*,"|*,"$_cc_host",*) ;;
+        *) _cc_switch_lower="${_cc_switch_lower:+$_cc_switch_lower,}$_cc_host" ;;
+    esac
+done
+if (NO_PROXY=) 2>/dev/null; then NO_PROXY="$_cc_switch_upper"; fi
+if (no_proxy=) 2>/dev/null; then no_proxy="$_cc_switch_lower"; fi
+export NO_PROXY no_proxy
+"#;
+
 /// 同上，参数按用户 shell 的规则加引号：这条命令由用户 shell 解析（见
 /// `build_provider_command_line`），附加参数又是用户随手填的文本。
 #[cfg_attr(windows, allow(dead_code))]
 fn unix_launch_command_in(launch: &ProviderLaunch, shell: &str) -> String {
-    if launch.env.is_empty() {
+    if launch.env.is_empty() && launch.program != "codex" {
         return plain_launch_command(launch, shell);
     }
     if is_fish_shell(shell) {
@@ -1135,6 +1159,9 @@ fn unix_launch_command_in(launch: &ProviderLaunch, shell: &str) -> String {
     for statement in &prelude {
         command.push_str(statement);
         command.push_str("; ");
+    }
+    if launch.program == "codex" {
+        command.push_str(CODEX_LOOPBACK_SH);
     }
     for assignment in &assignments {
         command.push_str(assignment);
@@ -1171,6 +1198,15 @@ fn fish_launch_command(launch: &ProviderLaunch, shell: &str) -> String {
         if value.is_some() {
             words.push(format!("{name}=\"${LAUNCH_ENV_PREFIX}{index}\""));
         }
+    }
+    if launch.program == "codex" {
+        // Merge after fish has loaded its configuration. Pass argv separately
+        // so neither proxy values nor launch arguments become shell code.
+        let script = format!(r#"{CODEX_LOOPBACK_SH}exec "$@""#);
+        words.push(format!(
+            "/bin/sh -c {} sh",
+            user_shell_quote(shell, &script)
+        ));
     }
     words.push(launch.program.to_string());
     words.extend(launch.args.iter().map(|arg| user_shell_word(shell, arg)));
@@ -1818,6 +1854,30 @@ fn which_command(cmd: &str) -> bool {
         .unwrap_or(false)
 }
 
+// cmd keys are case insensitive. Delayed expansion keeps quotes, percent signs
+// and metacharacters in inherited values out of the batch parser. Disable it
+// again before setting provider variables or running the existing CALL line.
+#[cfg(windows)]
+fn windows_launch_scope(launch: &ProviderLaunch) -> (&'static str, &'static str) {
+    if launch.program != "codex" {
+        return ("", "");
+    }
+    // Temporary leading and trailing commas make every match a whole entry.
+    (
+        "setlocal EnableDelayedExpansion\r\n\
+         if not defined NO_PROXY (\r\n\
+           set \"NO_PROXY=localhost,127.0.0.1,::1\"\r\n\
+         ) else if not \"!NO_PROXY!\"==\"*\" (\r\n\
+           set \"NO_PROXY=,!NO_PROXY!,\"\r\n\
+           for %%H in (localhost 127.0.0.1 ::1) do (\r\n\
+             if \"!NO_PROXY:,%%H,=!\"==\"!NO_PROXY!\" set \"NO_PROXY=!NO_PROXY!%%H,\"\r\n\
+           )\r\n\
+           set \"NO_PROXY=!NO_PROXY:~1,-1!\"\r\n\
+         )\r\n",
+        "endlocal\r\n",
+    )
+}
+
 /// Windows: 根据用户首选终端启动
 #[cfg(target_os = "windows")]
 fn launch_windows_terminal(launch: &ProviderLaunch, cwd: Option<&Path>) -> Result<(), String> {
@@ -1850,8 +1910,9 @@ fn launch_windows_terminal(launch: &ProviderLaunch, cwd: Option<&Path>) -> Resul
 
     // setlocal 段里设的变量（含 Key）在程序退出后随 endlocal 撤掉，不留在这个 cmd 会话里。
     // 注册表里开了延迟展开的机器上，值里的 `!名字!` 会被替换：这一段显式关掉。
+    let (scope, restore) = windows_launch_scope(launch);
     let content = format!(
-        "@echo off\r\n{cwd_command}setlocal DisableDelayedExpansion\r\n{set_lines}echo {title}\r\n{command}\r\nendlocal\r\n{cleanup}del \"%~f0\" >nul 2>&1\r\n",
+        "@echo off\r\n{cwd_command}{scope}setlocal DisableDelayedExpansion\r\n{set_lines}echo {title}\r\n{command}\r\nendlocal\r\n{restore}{cleanup}del \"%~f0\" >nul 2>&1\r\n",
         title = escape_windows_batch_value(launch.title),
         command = launch.batch_command,
     );
@@ -3526,6 +3587,151 @@ mod tests {
         );
     }
 
+    #[cfg(unix)]
+    #[test]
+    fn codex_merges_shell_exceptions_as_data_after_rc() {
+        let home = vec![("CODEX_HOME", Some("home".into()))];
+        let mut launch = codex_launch("test", vec![], home, vec![]).unwrap();
+        let proxy = Some("http://127.0.0.1:7890");
+        add_global_proxy_env(&mut launch, &AppType::Codex, [], proxy);
+        assert!(!unix_launch_env_file(&launch)
+            .to_ascii_lowercase()
+            .contains("no_proxy="));
+        let command = unix_launch_command(&launch);
+        let input = r#"internal,"$(printf bad)",::1"#;
+        let output = std::process::Command::new("/bin/sh")
+            .env_clear()
+            .env("CC_SWITCH_LAUNCH_ENV_0", "home")
+            .env("NO_PROXY", input)
+            .args(["-c", &format!(
+                "codex() {{ printf '%s\\n' \"$NO_PROXY\" \"$no_proxy\" \"$CODEX_HOME\"; }}; no_proxy='*'; {command}"
+            )])
+            .output()
+            .unwrap();
+        assert!(output.status.success());
+        assert_eq!(
+            String::from_utf8(output.stdout).unwrap(),
+            format!("{input},localhost,127.0.0.1\n*\nhome\n")
+        );
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn codex_preserves_each_readonly_proxy_variable_and_still_runs() {
+        let home = tempfile::tempdir().unwrap();
+        let launch = codex_launch("test", vec![], vec![], vec![]).unwrap();
+        let command = unix_launch_command(&launch);
+        for shell in ["/bin/sh", "/bin/bash", "/bin/zsh"] {
+            if !Path::new(shell).is_file() {
+                continue;
+            }
+            for (names, expected) in [
+                ("NO_PROXY", "upper|lower,localhost,127.0.0.1,::1"),
+                ("no_proxy", "upper,localhost,127.0.0.1,::1|lower"),
+                ("NO_PROXY no_proxy", "upper|lower"),
+            ] {
+                let script = format!(
+                    r#"set -eu; NO_PROXY=upper; no_proxy=lower; readonly {names}
+codex() {{ /bin/sh -c 'printf "%s|%s" "$NO_PROXY" "$no_proxy"'; }}
+{command}"#
+                );
+                let output = std::process::Command::new(shell)
+                    .env_clear()
+                    .env("HOME", home.path())
+                    .env("ZDOTDIR", home.path())
+                    .args(["-fc", &script])
+                    .output()
+                    .unwrap();
+                assert!(output.status.success(), "{shell} {names}: {output:?}");
+                assert_eq!(output.stdout, expected.as_bytes(), "{shell} {names}");
+            }
+        }
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn codex_fish_merges_after_rc_without_reparsing_arguments() {
+        use std::os::unix::fs::PermissionsExt;
+        let dir = tempfile::tempdir().unwrap();
+        let probe = dir.path().join("codex");
+        std::fs::write(
+            &probe,
+            "#!/bin/sh\nprintf '%s\\n' \"$NO_PROXY\" \"$no_proxy\" \"$2\"\n",
+        )
+        .unwrap();
+        std::fs::set_permissions(&probe, std::fs::Permissions::from_mode(0o700)).unwrap();
+        let arg = "$(printf bad); echo unexpected";
+        let launch = codex_launch("test", vec![arg.into()], vec![], vec![]).unwrap();
+        let command = unix_launch_command_in(&launch, "fish");
+        // This fixture uses quoting shared by sh and fish, so exercise the
+        // generated wrapper even on hosts without fish.
+        for shell in [
+            "/bin/sh",
+            "/usr/bin/fish",
+            "/usr/local/bin/fish",
+            "/opt/homebrew/bin/fish",
+        ] {
+            if !Path::new(shell).is_file() {
+                continue;
+            }
+            let setup = if is_fish_shell(shell) {
+                "set -gx NO_PROXY 'from-rc,$(printf bad)'"
+            } else {
+                "export NO_PROXY='from-rc,$(printf bad)'"
+            };
+            let output = std::process::Command::new(shell)
+                .env_clear()
+                .env("HOME", dir.path())
+                .env("PATH", format!("{}:/usr/bin:/bin", dir.path().display()))
+                .env("NO_PROXY", "before-rc")
+                .args(["-c", &format!("{setup}; {command}")])
+                .output()
+                .unwrap();
+            assert!(output.status.success(), "{shell}: {output:?}");
+            let merged = "from-rc,$(printf bad),localhost,127.0.0.1,::1";
+            assert_eq!(
+                output.stdout,
+                format!("{merged}\n{merged}\n{arg}\n").as_bytes()
+            );
+        }
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn codex_batch_merges_literal_exceptions_and_restores_the_terminal() {
+        let launch = codex_launch("test", vec![], vec![], vec![]).unwrap();
+        let (scope, restore) = windows_launch_scope(&launch);
+        assert_eq!(windows_launch_scope(&agy_key_launch()), ("", ""));
+        let dir = tempfile::tempdir().unwrap();
+        let probe = format!(
+            "@echo off\r\n{scope}setlocal DisableDelayedExpansion\r\nset NO_PROXY\r\nendlocal\r\n{restore}if defined NO_PROXY set NO_PROXY\r\n"
+        );
+        std::fs::write(dir.path().join("probe.cmd"), probe).unwrap();
+        let input = r#"internal" & echo BAD & rem ",!x!,%x%,^,::1"#;
+        for (before, during) in [
+            (None, "localhost,127.0.0.1,::1".to_owned()),
+            (Some(input), format!("{input},localhost,127.0.0.1")),
+            (Some("*"), "*".to_owned()),
+        ] {
+            let output = std::process::Command::new("cmd.exe")
+                .current_dir(dir.path())
+                .env_clear()
+                .env("SystemRoot", std::env::var_os("SystemRoot").unwrap())
+                .envs(before.map(|value| ("NO_PROXY", value)))
+                .args(["/D", "/C", "probe.cmd"])
+                .output()
+                .unwrap();
+            assert!(output.status.success());
+            let restored = before
+                .map(|s| format!("NO_PROXY={s}\r\n"))
+                .unwrap_or_default();
+            assert_eq!(
+                String::from_utf8(output.stdout).unwrap(),
+                format!("NO_PROXY={during}\r\n{restored}")
+            );
+        }
+    }
+
     #[test]
     fn global_proxy_reaches_terminal_clients() {
         let proxy_keys = ["HTTPS_PROXY", "https_proxy", "HTTP_PROXY", "http_proxy"];
@@ -3561,14 +3767,13 @@ mod tests {
         expected.extend(
             ["NO_PROXY", "no_proxy"].map(|key| (key, "localhost,127.0.0.1,::1".to_string())),
         );
-        for app in [
-            AppType::Claude,
-            AppType::Codex,
-            AppType::Gemini,
-            AppType::Copilot,
-        ] {
+        for app in [AppType::Claude, AppType::Gemini, AppType::Copilot] {
             assert_eq!(with_proxy(app, Some("http://127.0.0.1:7890")), expected);
         }
+        assert_eq!(
+            with_proxy(AppType::Codex, Some("http://127.0.0.1:7890")),
+            expected[..4]
+        );
         assert!(with_proxy(AppType::Claude, Some("socks5://127.0.0.1:1080")).is_empty());
 
         // No proxy configured, or an unusable one: nothing added

@@ -254,6 +254,7 @@ pub(crate) async fn launch(
     let exe = std::path::Path::new(&desktop.executable_path);
     let root = exe.parent().ok_or("无法启动 Codex Desktop")?;
     let mut command = tokio::process::Command::new(exe);
+    crate::codex_desktop::add_codex_proxy_exceptions(&mut command);
     command
         .env("CODEX_HOME", crate::codex_config::get_codex_config_dir())
         .stdin(Stdio::null())

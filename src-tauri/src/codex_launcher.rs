@@ -64,6 +64,14 @@ impl Installation {
         #[cfg(windows)]
         cmd.creation_flags(0x08000000)
             .env("AIHUB_APP_ID", &self.app_id);
+        // The native launchers inherit this environment through open / Process.Start.
+        // Store activation takes an app ID and arguments, with no child environment.
+        let direct_launch = matches!(action, "--launch" | "--restart");
+        #[cfg(windows)]
+        let direct_launch = direct_launch && self.app_id.is_empty();
+        if direct_launch {
+            super::add_codex_proxy_exceptions(&mut cmd);
+        }
         if let Some(port) = renderer {
             cmd.arg("--remote-debugging-address=127.0.0.1")
                 .arg(format!("--remote-debugging-port={port}"));
@@ -215,6 +223,7 @@ impl Installation {
 #[cfg(test)]
 mod tests {
     use super::*;
+
     #[test]
     fn activation_failure_preserves_windows_code_and_accepts_legacy_reports() {
         assert!(matches!(

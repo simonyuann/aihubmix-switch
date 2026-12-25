@@ -11,6 +11,7 @@ pub(crate) mod launcher;
 #[cfg(target_os = "macos")]
 use std::path::Path;
 use std::{
+    ffi::{OsStr, OsString},
     path::PathBuf,
     sync::{Mutex, OnceLock},
     time::Duration,
@@ -44,6 +45,36 @@ struct DebugTarget {
     url: String,
     #[serde(rename = "webSocketDebuggerUrl")]
     websocket_url: Option<String>,
+}
+
+// Preserve the original bytes, including any entries we cannot decode. Only
+// fall back to the other spelling if this one is unset.
+fn codex_no_proxy(value: Option<&OsStr>, fallback: Option<&OsStr>) -> OsString {
+    let original = value.or(fallback).unwrap_or_default();
+    let text = original.to_string_lossy();
+    let mut merged = original.to_owned();
+    if text.trim() == "*" {
+        return merged;
+    }
+    for host in ["localhost", "127.0.0.1", "::1"] {
+        if !text.split(',').any(|s| s.trim().eq_ignore_ascii_case(host)) {
+            if !merged.is_empty() {
+                merged.push(",");
+            }
+            merged.push(host);
+        }
+    }
+    merged
+}
+
+/// Only the newly launched process inherits these exceptions.
+pub(crate) fn add_codex_proxy_exceptions(command: &mut tokio::process::Command) {
+    let upper = std::env::var_os("NO_PROXY");
+    let lower = std::env::var_os("no_proxy");
+    let (upper, lower) = (upper.as_deref(), lower.as_deref());
+    command.env("NO_PROXY", codex_no_proxy(upper, lower));
+    #[cfg(not(windows))]
+    command.env("no_proxy", codex_no_proxy(lower, upper));
 }
 
 fn gate() -> &'static tokio::sync::Mutex<()> {
@@ -1070,6 +1101,22 @@ pub async fn launch_codex_desktop(
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn codex_loopback_preserves_exceptions_and_case_specific_values() {
+        let upper = Some(OsStr::new("internal, LOCALHOST ,::1"));
+        let lower = Some(OsStr::new("other,127.0.0.1"));
+        assert_eq!(codex_no_proxy(None, None), "localhost,127.0.0.1,::1");
+        let merged = codex_no_proxy(upper, lower);
+        assert_eq!(merged, "internal, LOCALHOST ,::1,127.0.0.1");
+        assert_eq!(codex_no_proxy(Some(&merged), None), merged);
+        assert_eq!(codex_no_proxy(None, lower), "other,127.0.0.1,localhost,::1");
+        assert_eq!(
+            codex_no_proxy(Some(OsStr::new("")), lower),
+            "localhost,127.0.0.1,::1"
+        );
+        assert_eq!(codex_no_proxy(Some(OsStr::new("*")), lower), "*");
+    }
+
     #[test]
     fn optional_plugin_failure_only_skips_enhancements() {
         assert_eq!(

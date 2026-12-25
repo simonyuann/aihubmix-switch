@@ -45,6 +45,10 @@ struct AppLauncher: AppLaunching {
         process.executableURL = URL(fileURLWithPath: "/usr/bin/open")
         let env = ProcessInfo.processInfo.environment
         var options = ["-n"]
+        // Launch Services may start the app outside the launcher's environment.
+        for name in ["NO_PROXY", "no_proxy"] {
+            if let value = env[name] { options += ["--env", "\(name)=\(value)"] }
+        }
         if let home = env["CODEX_HOME"] { options += ["--env", "CODEX_HOME=\(home)"] }
         if let path = env["AIHUB_PLUGIN_PATH"] { options += ["--env", "PATH=\(path)"] }
         process.arguments = options + [install.bundleURL.path, "--args"] + arguments
