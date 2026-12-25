@@ -2,6 +2,7 @@ import { useEffect, useId, useState } from "react";
 import { useQueries } from "@tanstack/react-query";
 import { useTranslation } from "react-i18next";
 import { Button } from "@/components/ui/button";
+import { FieldError } from "@/components/ui/field";
 import {
   Dialog,
   DialogContent,
@@ -12,7 +13,6 @@ import { AppGlyph, APP_DISPLAY_NAME } from "@/components/shell/AppGlyph";
 import { promptsApi, type AppId, type Prompt } from "@/lib/api";
 import { promptKeys } from "@/lib/query/prompts";
 import { cn } from "@/lib/utils";
-import { FieldError } from "./PromptFormPanel";
 
 interface PromptCopyDialogProps {
   prompt: Prompt;

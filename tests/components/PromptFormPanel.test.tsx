@@ -87,11 +87,11 @@ describe("PromptFormPanel", () => {
     ).not.toBeInTheDocument();
     fireEvent.click(screen.getByRole("button", { name: "prompts.addSubmit" }));
 
-    expect(screen.getByText("prompts.nameRequiredHermes")).toBeInTheDocument();
-    expect(screen.getByLabelText(/prompts.name/)).toHaveAttribute(
-      "aria-invalid",
-      "true",
-    );
+    const input = screen.getByLabelText(/prompts.name/);
+    expect(input).toHaveAttribute("aria-invalid", "true");
+    expect(input).toHaveAccessibleDescription("prompts.nameRequiredHermes");
+    fireEvent.change(input, { target: { value: "Rules" } });
+    expect(input).not.toHaveAttribute("aria-describedby");
     expect(onSave).not.toHaveBeenCalled();
   });
 

@@ -1,7 +1,7 @@
 import React, { useEffect, useId, useRef, useState } from "react";
 import { useTranslation } from "react-i18next";
-import { CircleAlert } from "lucide-react";
 import { Button } from "@/components/ui/button";
+import { FieldError } from "@/components/ui/field";
 import { Sheet, SheetDescription } from "@/components/ui/sheet";
 import { SheetPageContent } from "@/components/common/SheetPageContent";
 import { APP_DISPLAY_NAME } from "@/components/shell/AppGlyph";
@@ -26,22 +26,6 @@ interface PromptFormPanelProps {
 
 /** 和 Input / Textarea 同一套外观（ui/input.tsx 的 fieldClass） */
 export const promptFieldClass = fieldClass;
-
-export function FieldError({ id, children }: { id: string; children: string }) {
-  return (
-    <span
-      id={id}
-      className="flex items-start gap-1 text-caption text-danger-text"
-    >
-      <CircleAlert
-        aria-hidden="true"
-        strokeWidth={1.5}
-        className="mt-0.5 h-3.5 w-3.5 shrink-0"
-      />
-      <span>{children}</span>
-    </span>
-  );
-}
 
 /**
  * 添加 / 编辑提示词的抽屉（宽 560，PromptsEdit.dc.html）。

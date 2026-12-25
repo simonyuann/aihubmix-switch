@@ -390,14 +390,12 @@ describe("Pi native prompt resources", () => {
     for (const invalid of ["release notes", "bad:name", "CON"]) {
       fireEvent.change(slug, { target: { value: invalid } });
       fireEvent.click(create);
-      expect(
-        screen.getByText("pi.prompts.templateSlugInvalid"),
-      ).toBeInTheDocument();
+      expect(slug).toHaveAccessibleDescription(
+        "pi.prompts.templateSlugInvalid",
+      );
     }
     fireEvent.change(slug, { target: { value: "empty" } });
-    expect(
-      screen.getByText("pi.prompts.templateSlugExists"),
-    ).toBeInTheDocument();
+    expect(slug).toHaveAccessibleDescription("pi.prompts.templateSlugExists");
     expect(promptsApi.upsertPiPromptTemplate).not.toHaveBeenCalled();
 
     fireEvent.change(slug, { target: { value: "release.v2" } });

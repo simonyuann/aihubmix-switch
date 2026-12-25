@@ -529,6 +529,18 @@ describe("PromptPanel", () => {
       within(dialog).getByText("prompts.copyDialog.sameName"),
     ).toBeInTheDocument();
 
+    const targets = within(dialog).getByRole("group", {
+      name: "prompts.copyDialog.legend",
+    });
+    const gemini = within(dialog).getByLabelText(/Gemini CLI/);
+    await user.click(gemini);
+    await user.click(
+      within(dialog).getByRole("button", { name: "prompts.copyDialog.goNone" }),
+    );
+    expect(targets).toHaveAccessibleDescription("prompts.copyDialog.pickOne");
+    await user.click(gemini);
+    expect(targets).not.toHaveAttribute("aria-describedby");
+
     await user.click(
       within(dialog).getByRole("button", { name: "prompts.copyDialog.go" }),
     );

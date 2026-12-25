@@ -19,6 +19,7 @@ import { useTranslation } from "react-i18next";
 import { toast } from "@/lib/toast";
 import { ConfirmDialog } from "@/components/ConfirmDialog";
 import { Button } from "@/components/ui/button";
+import { FieldError } from "@/components/ui/field";
 import { HelpTip } from "@/components/ui/help-tip";
 import {
   DropdownMenu,
@@ -45,7 +46,7 @@ import {
 import { isValidPiPromptTemplateSlug } from "@/lib/piPromptSlug";
 import { cn } from "@/lib/utils";
 import { extractErrorMessage } from "@/utils/errorUtils";
-import { FieldError, promptFieldClass } from "./PromptFormPanel";
+import { promptFieldClass } from "./PromptFormPanel";
 import { promptMenuContentClass, promptMenuItemClass } from "./PromptPageFrame";
 import {
   charCount,
