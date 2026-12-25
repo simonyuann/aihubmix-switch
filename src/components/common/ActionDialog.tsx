@@ -61,24 +61,39 @@ export function ActionDialog({
   /** Wait for an opener temporarily disabled by an in-flight request. */
   deferReturnFocus?: boolean;
 }) {
-  const opener = useRef<HTMLElement | null>(null);
-  const parentDialog = useRef<HTMLElement | null>(null);
-  const deferredTarget = useRef<HTMLElement | null>(null);
+  const pendingFocus = useRef<{
+    opener: HTMLElement | null;
+    parentDialog: HTMLElement | null;
+    deferred: boolean;
+  } | null>(null);
   useLayoutEffect(() => {
     if (!open) return;
-    deferredTarget.current = null;
     // Capture before the portal mounts its autoFocus controls.
-    opener.current = returnFocusRef?.current ?? dialogOpener();
-    // A nested confirmation can remove its own row. Radix makes the parent
-    // focusable even when all its buttons are disabled during the operation.
-    parentDialog.current =
-      opener.current?.closest<HTMLElement>('[role="dialog"]') ?? null;
+    const opener = returnFocusRef?.current ?? dialogOpener();
+    pendingFocus.current = {
+      opener,
+      // A nested confirmation can remove its row or disable all its buttons.
+      parentDialog: opener?.closest<HTMLElement>('[role="dialog"]') ?? null,
+      deferred: false,
+    };
   }, [open, returnFocusRef]);
 
   useLayoutEffect(() => {
-    if (open || deferReturnFocus || !deferredTarget.current) return;
-    restoreDialogFocus(deferredTarget.current);
-    deferredTarget.current = null;
+    if (open || !pendingFocus.current) return;
+    if (deferReturnFocus) {
+      // Start at close, before Radix's delayed autofocus event. A new focus
+      // owner can disappear again before the request completes.
+      const cancel = () => {
+        pendingFocus.current = null;
+      };
+      document.addEventListener("focusin", cancel, { capture: true, once: true });
+      return () => document.removeEventListener("focusin", cancel, true);
+    }
+    if (pendingFocus.current.deferred) {
+      const { opener } = pendingFocus.current;
+      pendingFocus.current = null;
+      restoreDialogFocus(opener);
+    }
   }, [open, deferReturnFocus]);
 
   return (
@@ -91,19 +106,19 @@ export function ActionDialog({
           })}
           onCloseAutoFocus={(event) => {
             event.preventDefault();
-            if (document.activeElement !== document.body) return;
+            const pending = pendingFocus.current;
+            if (!pending || document.activeElement !== document.body) return;
             // The request may have finished before Radix delivers this event.
-            if (deferReturnFocus && opener.current?.matches(":disabled")) {
-              deferredTarget.current = opener.current;
-            } else {
-              restoreDialogFocus(
-                opener.current,
-                fallbackFocusRef?.current,
-                parentDialog.current,
-              );
+            if (deferReturnFocus && pending.opener?.matches(":disabled")) {
+              pending.deferred = true;
+              return;
             }
-            opener.current = null;
-            parentDialog.current = null;
+            pendingFocus.current = null;
+            restoreDialogFocus(
+              pending.opener,
+              fallbackFocusRef?.current,
+              pending.parentDialog,
+            );
           }}
           style={{ maxWidth: width }}
           className={cn(
