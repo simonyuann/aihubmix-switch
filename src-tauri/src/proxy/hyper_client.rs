@@ -8,8 +8,8 @@
 //! or when a direct request uses a safe HTTP method.
 
 use super::upstream_pool::{
-    self, PoolKey, PooledIo, PooledStream, ProxySocket, RawRequest, Taken, TrackedBody,
-    UpstreamPool,
+    self, PoolKey, PooledIo, PooledStream, ProxySocket, ProxyStream, RawRequest, Taken,
+    TrackedBody, UpstreamPool,
 };
 use super::ProxyError;
 use bytes::Bytes;
@@ -400,75 +400,6 @@ pub async fn send_request(
     Ok(ProxyResponse::Hyper(resp.map(TrackedBody::untracked)))
 }
 
-/// TCP or TLS stream returned by `connect_via_proxy`.
-///
-/// When the proxy URL uses `https://`, the connection to the proxy itself is
-/// TLS-wrapped before sending the CONNECT request.  The enum lets
-/// `send_raw_request` work with either variant generically.
-pub(crate) enum ProxyStream {
-    Tcp(ProxySocket),
-    Tls(Box<tokio_rustls::client::TlsStream<ProxySocket>>),
-}
-
-impl ProxyStream {
-    pub(crate) fn tcp(stream: tokio::net::TcpStream) -> Self {
-        Self::Tcp(ProxySocket::new(stream))
-    }
-
-    pub(crate) fn socket_mut(&mut self) -> &mut ProxySocket {
-        match self {
-            Self::Tcp(socket) => socket,
-            Self::Tls(stream) => stream.get_mut().0,
-        }
-    }
-}
-
-impl tokio::io::AsyncRead for ProxyStream {
-    fn poll_read(
-        self: std::pin::Pin<&mut Self>,
-        cx: &mut std::task::Context<'_>,
-        buf: &mut tokio::io::ReadBuf<'_>,
-    ) -> std::task::Poll<std::io::Result<()>> {
-        match self.get_mut() {
-            ProxyStream::Tcp(s) => std::pin::Pin::new(s).poll_read(cx, buf),
-            ProxyStream::Tls(s) => std::pin::Pin::new(s).poll_read(cx, buf),
-        }
-    }
-}
-
-impl tokio::io::AsyncWrite for ProxyStream {
-    fn poll_write(
-        self: std::pin::Pin<&mut Self>,
-        cx: &mut std::task::Context<'_>,
-        buf: &[u8],
-    ) -> std::task::Poll<std::io::Result<usize>> {
-        match self.get_mut() {
-            ProxyStream::Tcp(s) => std::pin::Pin::new(s).poll_write(cx, buf),
-            ProxyStream::Tls(s) => std::pin::Pin::new(s).poll_write(cx, buf),
-        }
-    }
-
-    fn poll_flush(
-        self: std::pin::Pin<&mut Self>,
-        cx: &mut std::task::Context<'_>,
-    ) -> std::task::Poll<std::io::Result<()>> {
-        match self.get_mut() {
-            ProxyStream::Tcp(s) => std::pin::Pin::new(s).poll_flush(cx),
-            ProxyStream::Tls(s) => std::pin::Pin::new(s).poll_flush(cx),
-        }
-    }
-
-    fn poll_shutdown(
-        self: std::pin::Pin<&mut Self>,
-        cx: &mut std::task::Context<'_>,
-    ) -> std::task::Poll<std::io::Result<()>> {
-        match self.get_mut() {
-            ProxyStream::Tcp(s) => std::pin::Pin::new(s).poll_shutdown(cx),
-            ProxyStream::Tls(s) => std::pin::Pin::new(s).poll_shutdown(cx),
-        }
-    }
-}
-
 #[derive(Debug)]
 enum RawExchangeError {
     DirectFallback(ProxyError),
@@ -775,7 +706,7 @@ async fn connect_via_proxy(
             .map_err(|e| ProxyError::ForwardFailed(format!("Proxy TLS handshake failed: {e}")))?;
         ProxyStream::Tls(Box::new(tls_stream))
     } else {
-        ProxyStream::Tcp(tcp)
+        ProxyStream::Plain(tcp)
     };
 
     // Send CONNECT request
@@ -1006,7 +937,9 @@ async fn do_hyper_response(
     // hyper shuts its connection down as soon as this response is over, which is one of
     // the two signals the driver waits for. If this function is cancelled instead (the
     // first-byte timeout), the handle's Drop tells the driver that no body will come.
-    Ok(connection.tracked_response(resp, &method))
+    Ok(ProxyResponse::Hyper(
+        connection.tracked_response(resp, &method),
+    ))
 }
 
 #[cfg(test)]

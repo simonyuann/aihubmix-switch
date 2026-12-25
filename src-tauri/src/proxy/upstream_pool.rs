@@ -23,7 +23,6 @@ use std::sync::{Arc, LazyLock, Mutex, PoisonError};
 use std::task::{Context, Poll};
 use std::time::{Duration, Instant, SystemTime};
 
-use super::hyper_client::{ProxyResponse, ProxyStream};
 use super::ProxyError;
 use bytes::Bytes;
 use futures::task::AtomicWaker;
@@ -389,23 +388,38 @@ impl AsyncWrite for ProxySocket {
     }
 }
 
-/// An upstream connection as the pool holds it: plaintext or TLS, direct or through an
-/// HTTP CONNECT tunnel.
-pub(crate) enum PooledStream {
-    Plain(ProxyStream),
-    Tls(Box<tokio_rustls::client::TlsStream<ProxyStream>>),
+/// The proxy and the upstream can independently use TLS. Both layers forward
+/// the same I/O operations. The socket beneath both records actual TCP writes.
+pub(crate) enum MaybeTls<S> {
+    Plain(S),
+    Tls(Box<tokio_rustls::client::TlsStream<S>>),
 }
 
-impl PooledStream {
-    fn socket_mut(&mut self) -> &mut ProxySocket {
+pub(crate) type ProxyStream = MaybeTls<ProxySocket>;
+pub(crate) type PooledStream = MaybeTls<ProxyStream>;
+
+impl<S> MaybeTls<S> {
+    fn inner_mut(&mut self) -> &mut S {
         match self {
-            Self::Plain(stream) => stream.socket_mut(),
-            Self::Tls(stream) => stream.get_mut().0.socket_mut(),
+            Self::Plain(stream) => stream,
+            Self::Tls(stream) => stream.get_mut().0,
         }
     }
 }
 
-impl AsyncRead for PooledStream {
+impl ProxyStream {
+    pub(crate) fn tcp(stream: tokio::net::TcpStream) -> Self {
+        Self::Plain(ProxySocket::new(stream))
+    }
+}
+
+impl PooledStream {
+    fn socket_mut(&mut self) -> &mut ProxySocket {
+        self.inner_mut().inner_mut()
+    }
+}
+
+impl<S: AsyncRead + AsyncWrite + Unpin> AsyncRead for MaybeTls<S> {
     fn poll_read(
         self: Pin<&mut Self>,
         cx: &mut Context<'_>,
@@ -418,7 +432,7 @@ impl AsyncRead for PooledStream {
     }
 }
 
-impl AsyncWrite for PooledStream {
+impl<S: AsyncRead + AsyncWrite + Unpin> AsyncWrite for MaybeTls<S> {
     fn poll_write(
         self: Pin<&mut Self>,
         cx: &mut Context<'_>,
@@ -789,7 +803,7 @@ impl ConnectionHandle {
         mut self,
         response: hyper::Response<Incoming>,
         method: &http::Method,
-    ) -> ProxyResponse {
+    ) -> hyper::Response<TrackedBody> {
         let Some(state) = self.state.take() else {
             unreachable!("tracked_response is called once");
         };
@@ -801,10 +815,10 @@ impl ConnectionHandle {
             };
             state.idle_limit_secs.store(idle_limit, Ordering::Release);
         }
-        ProxyResponse::Hyper(response.map(|body| TrackedBody {
+        response.map(|body| TrackedBody {
             inner: body,
             state: Some(state),
-        }))
+        })
     }
 }
 
@@ -1371,7 +1385,7 @@ rERy1qBgzxDHJUp8Oh0mQQYVrzywIgW7iWdgm6KwN4XzvWVIsH2d5TH1
 -----END PRIVATE KEY-----
 ";
 
-    fn tls_server_config() -> Arc<rustls::ServerConfig> {
+    pub(super) fn tls_server_config() -> Arc<rustls::ServerConfig> {
         let provider = Arc::new(rustls::crypto::ring::default_provider());
         let cert = CertificateDer::from_pem_slice(TLS_TEST_CERT_PEM.as_bytes())
             .expect("test certificate parses");
@@ -1427,6 +1441,35 @@ mod tests {
     use super::test_support::*;
     use super::*;
     use tokio::io::AsyncReadExt;
+
+    #[tokio::test]
+    async fn nested_tls_tracks_writes_below_both_handshakes() {
+        let (client, server) = tcp_sockets().await;
+        let connector = tokio_rustls::TlsConnector::from(tls_client_config());
+        let acceptor = tokio_rustls::TlsAcceptor::from(tls_server_config());
+        let name = rustls::pki_types::ServerName::try_from("localhost").unwrap();
+        let (proxy, peer) = tokio::join!(
+            connector.connect(name.clone(), ProxySocket::new(client)),
+            acceptor.accept(server)
+        );
+        let proxy = ProxyStream::Tls(Box::new(proxy.unwrap()));
+        let (upstream, peer) = tokio::join!(
+            connector.connect(name, proxy),
+            acceptor.accept(peer.unwrap())
+        );
+        let mut stream = PooledStream::Tls(Box::new(upstream.unwrap()));
+        let mut peer = peer.unwrap();
+
+        // The handshake has already written bytes. A new request starts fresh.
+        assert!(stream.socket_mut().wrote_bytes);
+        stream.socket_mut().wrote_bytes = false;
+        stream.write_all(b"probe").await.unwrap();
+        stream.flush().await.unwrap();
+        assert!(stream.socket_mut().wrote_bytes);
+        let mut received = [0; 5];
+        peer.read_exact(&mut received).await.unwrap();
+        assert_eq!(&received, b"probe");
+    }
 
     fn config(max_idle_per_key: usize, max_idle_total: usize, idle_ttl: Duration) -> PoolConfig {
         PoolConfig {
