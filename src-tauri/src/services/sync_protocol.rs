@@ -18,10 +18,7 @@ use crate::error::AppError;
 use crate::services::skill::{skill_state_read_guard, skill_state_write_guard};
 use crate::services::sync_crypto;
 
-// Re-export archive functions for use by transport layers.
-pub(crate) use super::webdav_sync::archive::{
-    backup_current_skills, restore_skills_zip, zip_skills_ssot,
-};
+mod archive;
 
 // ─── Protocol constants ──────────────────────────────────────
 
@@ -403,7 +400,7 @@ pub(crate) fn build_local_snapshot(
         )
     })?;
     let skills_zip_path = tmp.path().join(REMOTE_SKILLS_ZIP);
-    zip_skills_ssot(&skills_zip_path)?;
+    archive::zip_skills_ssot(&skills_zip_path)?;
     let skills_zip = fs::read(&skills_zip_path).map_err(|e| AppError::io(&skills_zip_path, e))?;
 
     // Build artifact map and compute hashes
@@ -620,10 +617,10 @@ pub(crate) fn apply_snapshot(
     // Exclude installs, uninstalls, updates, and local projection while Skills
     // are backed up/replaced and the corresponding database snapshot is applied.
     let _skill_state_guard = skill_state_write_guard();
-    let skills_backup = backup_current_skills()?;
+    let skills_backup = archive::backup_current_skills()?;
 
     // Replace skills first, then import database; roll back skills on DB failure.
-    restore_skills_zip(skills_zip)?;
+    archive::restore_skills_zip(skills_zip)?;
 
     if let Err(db_err) = db.import_sql_string_for_sync(sql_str) {
         return Err(skills_backup.rollback_after_import_error(db_err));
@@ -763,18 +760,13 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn webdav_and_s3_operations_share_one_sync_mutex() {
-        let webdav_lock = crate::services::webdav_sync::sync_mutex();
-        let s3_lock = crate::services::s3_sync::sync_mutex();
-        assert!(
-            std::ptr::eq(webdav_lock, s3_lock),
-            "every transport must expose the same global sync lock"
-        );
-
-        let guard = webdav_lock.lock().await;
-        assert!(s3_lock.try_lock().is_err());
+    async fn sync_operation_waits_for_the_shared_snapshot_lock() {
+        let guard = sync_mutex().lock().await;
+        let operation = run_with_sync_lock(async { Ok(42) });
+        tokio::pin!(operation);
+        assert!(futures::poll!(operation.as_mut()).is_pending());
         drop(guard);
-        assert!(s3_lock.try_lock().is_ok());
+        assert_eq!(operation.await.unwrap(), 42);
     }
 
     fn artifact(sha256: &str, size: u64) -> ArtifactMeta {

@@ -22,11 +22,6 @@ use super::sync_protocol::{
     REMOTE_DB_SQL, REMOTE_MANIFEST, REMOTE_SKILLS_ZIP,
 };
 
-#[cfg(test)]
-pub(crate) fn sync_mutex() -> &'static tokio::sync::Mutex<()> {
-    super::sync_protocol::sync_mutex()
-}
-
 // ─── Public API ──────────────────────────────────────────────
 
 /// Check S3 connectivity by issuing a HEAD request against the bucket.
@@ -314,16 +309,6 @@ mod tests {
         assert_eq!(parts[2], "db-v6");
         assert_eq!(parts[3], "default");
         assert_eq!(parts[4], "skills.zip");
-    }
-
-    #[test]
-    fn sync_mutex_is_singleton() {
-        let m1 = sync_mutex();
-        let m2 = sync_mutex();
-        assert!(
-            std::ptr::eq(m1, m2),
-            "sync_mutex must return the same instance"
-        );
     }
 
     #[test]

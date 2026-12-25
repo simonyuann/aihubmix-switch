@@ -10,9 +10,7 @@ use zip::DateTime;
 use crate::error::AppError;
 use crate::services::skill::SkillService;
 
-use crate::services::sync_protocol::{
-    io_context_localized, localized, MAX_SYNC_ARTIFACT_BYTES, REMOTE_SKILLS_ZIP,
-};
+use super::{io_context_localized, localized, MAX_SYNC_ARTIFACT_BYTES, REMOTE_SKILLS_ZIP};
 
 /// Maximum number of entries allowed in a zip archive.
 ///
@@ -21,14 +19,14 @@ use crate::services::sync_protocol::{
 /// 否则技能装得上、同步却恢复不了。字节上限 `MAX_SYNC_ARTIFACT_BYTES` 仍然兜底。
 const MAX_EXTRACT_ENTRIES: usize = 30_000;
 
-pub(crate) struct SkillsBackup {
+pub(super) struct SkillsBackup {
     temporary_dir: Option<TempDir>,
     backup_dir: PathBuf,
     ssot_path: PathBuf,
     existed: bool,
 }
 
-pub(crate) fn zip_skills_ssot(dest_path: &Path) -> Result<(), AppError> {
+pub(super) fn zip_skills_ssot(dest_path: &Path) -> Result<(), AppError> {
     let source = SkillService::get_ssot_dir().map_err(|e| {
         localized(
             "webdav.sync.skills_ssot_dir_failed",
@@ -73,7 +71,7 @@ fn zip_skills_dir(source: &Path, dest_path: &Path) -> Result<(), AppError> {
     Ok(())
 }
 
-pub(crate) fn restore_skills_zip(raw: &[u8]) -> Result<(), AppError> {
+pub(super) fn restore_skills_zip(raw: &[u8]) -> Result<(), AppError> {
     restore_skills_zip_with_ssot(raw, || {
         SkillService::get_ssot_dir().map_err(|e| {
             localized(
@@ -310,7 +308,7 @@ fn cleanup_skills_transaction(path: &Path, operations: &impl SkillsFs) {
     }
 }
 
-pub(crate) fn backup_current_skills() -> Result<SkillsBackup, AppError> {
+pub(super) fn backup_current_skills() -> Result<SkillsBackup, AppError> {
     let ssot = SkillService::get_ssot_dir().map_err(|e| {
         localized(
             "webdav.sync.skills_ssot_dir_failed",
@@ -341,7 +339,7 @@ pub(crate) fn backup_current_skills() -> Result<SkillsBackup, AppError> {
     })
 }
 
-pub(crate) fn restore_skills_from_backup(backup: &SkillsBackup) -> Result<(), AppError> {
+fn restore_skills_from_backup(backup: &SkillsBackup) -> Result<(), AppError> {
     replace_skills_dir(
         backup.existed.then_some(backup.backup_dir.as_path()),
         &backup.ssot_path,
@@ -350,7 +348,7 @@ pub(crate) fn restore_skills_from_backup(backup: &SkillsBackup) -> Result<(), Ap
 }
 
 impl SkillsBackup {
-    pub(crate) fn rollback_after_import_error(self, db_error: AppError) -> AppError {
+    pub(super) fn rollback_after_import_error(self, db_error: AppError) -> AppError {
         self.rollback_after_import_error_with(db_error, restore_skills_from_backup)
     }
 
@@ -1424,7 +1422,11 @@ mod tests {
         #[test]
         fn skills_zip_restore_honors_explicit_umasks_022_002_077() {
             let test_exe = std::env::current_exe().unwrap();
-            let target_test = "services::webdav_sync::archive::tests::zip_unix_permissions::skills_zip_restore_respects_process_umask_and_duplicate_entries";
+            // libtest omits the crate name and exits successfully even for zero matches.
+            let (_, module) = module_path!().split_once("::").unwrap();
+            let target_test = format!(
+                "{module}::skills_zip_restore_respects_process_umask_and_duplicate_entries"
+            );
             for mask in ["022", "002", "077"] {
                 let output = std::process::Command::new("sh")
                     .arg("-c")
@@ -1432,12 +1434,13 @@ mod tests {
                     .arg("sh")
                     .arg(mask)
                     .arg(&test_exe)
-                    .arg(target_test)
+                    .arg(&target_test)
                     .env("CC_SWITCH_TEST_EXPECTED_UMASK", mask)
                     .output()
                     .unwrap();
                 assert!(
-                    output.status.success(),
+                    output.status.success()
+                        && String::from_utf8_lossy(&output.stdout).contains("1 passed"),
                     "umask {mask} subtest failed:\nstdout: {}\nstderr: {}",
                     String::from_utf8_lossy(&output.stdout),
                     String::from_utf8_lossy(&output.stderr)
