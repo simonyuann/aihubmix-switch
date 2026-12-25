@@ -42,10 +42,10 @@ use crate::database::usage::tokens::INPUT_TOKEN_SEMANTICS_FRESH;
 use crate::database::{lock_conn, Database};
 use crate::error::AppError;
 use crate::services::session_usage::{
-    cost_columns, estimated_first_token_ms, estimated_latency_ms, metadata_modified_nanos,
-    SessionSyncResult, SyncCursor,
+    estimated_first_token_ms, estimated_latency_ms, metadata_modified_nanos, SessionSyncResult,
+    SyncCursor,
 };
-use crate::usage::TokenUsage;
+use crate::usage::{cost_columns, TokenUsage};
 use rust_decimal::Decimal;
 use serde_json::Value;
 use sha2::{Digest, Sha256};

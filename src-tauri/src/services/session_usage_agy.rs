@@ -5,7 +5,7 @@ use crate::app_config::AppType;
 use crate::database::usage::pricing::find_model_pricing;
 use crate::database::usage::tokens::INPUT_TOKEN_SEMANTICS_FRESH;
 use crate::live::engine::DeviceStore;
-use crate::usage::{CostCalculator, ModelPricing, TokenUsage};
+use crate::usage::{CostBreakdown, CostCalculator, ModelPricing, TokenUsage};
 use crate::{
     database::{lock_conn, Database},
     error::AppError,
@@ -243,25 +243,16 @@ fn costs(
     let pricing = pricing_cache
         .entry(model.to_string())
         .or_insert_with(|| find_model_pricing(conn, model));
-    let Some(pricing) = pricing.as_ref() else {
-        return std::array::from_fn(|_| "0".to_string());
-    };
-    // 会话日志里的输入不含缓存（行也标成 fresh）。不能按 app_type 算：agy 的代理行是含缓存的
-    // 口径（`database::usage::tokens::CACHE_INCLUSIVE_APP_TYPES`），按它算会把缓存从输入里再扣一遍。
-    let cost = CostCalculator::calculate_with_cache_semantics(
-        &usage,
-        pricing,
-        rust_decimal::Decimal::ONE,
-        false,
-    );
-    [
-        cost.input_cost,
-        cost.output_cost,
-        cost.cache_read_cost,
-        cost.cache_creation_cost,
-        cost.total_cost,
-    ]
-    .map(|value| value.to_string())
+    // AGY transcripts already exclude cache tokens from input, unlike live requests.
+    let cost = pricing.as_ref().map(|pricing| {
+        CostCalculator::calculate_with_cache_semantics(
+            &usage,
+            pricing,
+            rust_decimal::Decimal::ONE,
+            false,
+        )
+    });
+    CostBreakdown::columns_or_zero(cost.as_ref())
 }
 
 #[cfg(test)]

@@ -15,10 +15,10 @@ use crate::database::usage::tokens::INPUT_TOKEN_SEMANTICS_FRESH;
 use crate::database::{lock_conn, Database};
 use crate::error::AppError;
 use crate::services::session_usage::{
-    cost_columns, metadata_modified_nanos, update_sync_state_on_conn, SessionSyncResult,
+    metadata_modified_nanos, update_sync_state_on_conn, SessionSyncResult,
 };
 use crate::session_manager::providers::workbuddy;
-use crate::usage::TokenUsage;
+use crate::usage::{cost_columns, TokenUsage};
 use rust_decimal::Decimal;
 use serde_json::Value;
 use std::{

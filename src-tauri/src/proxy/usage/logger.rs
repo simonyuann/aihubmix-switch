@@ -116,24 +116,8 @@ impl<'a> UsageLogger<'a> {
     pub fn log_request(&self, log: &RequestLog) -> Result<(), AppError> {
         let conn = crate::database::lock_conn!(self.db.conn);
 
-        let (input_cost, output_cost, cache_read_cost, cache_creation_cost, total_cost) =
-            if let Some(cost) = &log.cost {
-                (
-                    cost.input_cost.to_string(),
-                    cost.output_cost.to_string(),
-                    cost.cache_read_cost.to_string(),
-                    cost.cache_creation_cost.to_string(),
-                    cost.total_cost.to_string(),
-                )
-            } else {
-                (
-                    "0".to_string(),
-                    "0".to_string(),
-                    "0".to_string(),
-                    "0".to_string(),
-                    "0".to_string(),
-                )
-            };
+        let [input_cost, output_cost, cache_read_cost, cache_creation_cost, total_cost] =
+            CostBreakdown::columns_or_zero(log.cost.as_ref());
 
         let created_at = chrono::Utc::now().timestamp();
         let input_token_semantics = if is_cache_inclusive_app(log.app_type.as_str()) {

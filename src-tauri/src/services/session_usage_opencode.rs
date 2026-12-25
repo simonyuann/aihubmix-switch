@@ -22,9 +22,9 @@ use crate::database::{lock_conn, Database};
 use crate::error::AppError;
 use crate::opencode_config::get_opencode_db_path;
 use crate::services::session_usage::{
-    cost_columns, metadata_modified_nanos, update_sync_state, SessionSyncResult,
+    metadata_modified_nanos, update_sync_state, SessionSyncResult,
 };
-use crate::usage::TokenUsage;
+use crate::usage::{cost_columns, TokenUsage};
 use rust_decimal::Decimal;
 use std::collections::HashSet;
 use std::fs;

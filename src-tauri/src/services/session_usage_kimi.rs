@@ -5,9 +5,9 @@ use crate::database::{lock_conn, Database};
 use crate::error::AppError;
 use crate::kimi_session::{timestamp_ms, RequestIndex, RequestInfo};
 use crate::services::session_usage::{
-    cost_columns, metadata_modified_nanos, update_sync_state_on_conn, SessionSyncResult,
+    metadata_modified_nanos, update_sync_state_on_conn, SessionSyncResult,
 };
-use crate::usage::TokenUsage;
+use crate::usage::{cost_columns, TokenUsage};
 use rusqlite::OptionalExtension;
 use rust_decimal::Decimal;
 use serde_json::Value;

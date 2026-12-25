@@ -14,7 +14,7 @@ use crate::database::usage::pricing::find_model_pricing;
 use crate::database::{lock_conn, Database};
 use crate::error::AppError;
 use crate::usage::{
-    claude_cache_creation_1h_tokens, CostCalculator, ModelPricing, TokenUsage,
+    claude_cache_creation_1h_tokens, cost_columns, ModelPricing, TokenUsage,
     SESSION_REQUEST_ID_PREFIX,
 };
 use rusqlite::OptionalExtension;
@@ -1328,28 +1328,6 @@ fn session_costs(
         pricing_cache.get(conn, &msg.model),
         Decimal::ONE,
     )
-}
-
-/// 五个金额列（输入、输出、缓存读、缓存写、合计）。查不到价格的全记 "0"，
-/// 表示没有定价，不代表免费。
-pub(crate) fn cost_columns(
-    app_type: &str,
-    usage: &TokenUsage,
-    pricing: Option<&ModelPricing>,
-    multiplier: Decimal,
-) -> [String; 5] {
-    let Some(pricing) = pricing else {
-        return std::array::from_fn(|_| "0".to_string());
-    };
-    let cost = CostCalculator::calculate_for_app(app_type, usage, pricing, multiplier);
-    [
-        cost.input_cost,
-        cost.output_cost,
-        cost.cache_read_cost,
-        cost.cache_creation_cost,
-        cost.total_cost,
-    ]
-    .map(|value| value.to_string())
 }
 
 /// 补全一条已经入库的回复。

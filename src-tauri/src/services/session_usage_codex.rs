@@ -25,12 +25,12 @@ use crate::database::{lock_conn, Database};
 use crate::error::AppError;
 use crate::proxy::usage::codex_pricing;
 use crate::services::session_usage::{
-    cost_columns, estimated_first_token_ms, estimated_latency_ms, metadata_modified_nanos,
+    estimated_first_token_ms, estimated_latency_ms, metadata_modified_nanos,
     parse_timestamp_millis, update_sync_state, update_sync_state_on_conn, EstimatedTiming,
     SessionSyncResult,
 };
 use crate::sync_utils::MutexExt;
-use crate::usage::{ModelPricing, TokenUsage};
+use crate::usage::{cost_columns, ModelPricing, TokenUsage};
 use chrono::{DateTime, Utc};
 use rust_decimal::Decimal;
 use serde::Deserialize;

@@ -65,6 +65,24 @@ pub struct CostBreakdown {
     pub total_cost: Decimal,
 }
 
+impl CostBreakdown {
+    /// Keep the original decimal scale when writing new logs. Missing prices
+    /// leave zero amounts so a later backfill can price the request.
+    pub(crate) fn columns_or_zero(cost: Option<&Self>) -> [String; 5] {
+        let Some(cost) = cost else {
+            return std::array::from_fn(|_| "0".to_string());
+        };
+        [
+            cost.input_cost,
+            cost.output_cost,
+            cost.cache_read_cost,
+            cost.cache_creation_cost,
+            cost.total_cost,
+        ]
+        .map(|value| value.to_string())
+    }
+}
+
 /// 模型定价信息
 #[derive(Debug, Clone)]
 pub struct ModelPricing {
@@ -157,6 +175,18 @@ impl CostCalculator {
     }
 }
 
+/// 五个金额列（输入、输出、缓存读、缓存写、合计）。查不到价格的全记 "0"，
+/// 表示没有定价，不代表免费。
+pub(crate) fn cost_columns(
+    app_type: &str,
+    usage: &TokenUsage,
+    pricing: Option<&ModelPricing>,
+    multiplier: Decimal,
+) -> [String; 5] {
+    let cost = CostCalculator::try_calculate_for_app(app_type, usage, pricing, multiplier);
+    CostBreakdown::columns_or_zero(cost.as_ref())
+}
+
 impl ModelPricing {
     /// 从字符串创建定价信息
     pub fn from_strings(
@@ -205,6 +235,26 @@ mod tests {
         }
         assert!(CostCalculator::try_calculate_for_app("codex", &usage, None, half).is_none());
         assert!(ModelPricing::from_strings("1", "2", "bad", "4").is_err());
+    }
+
+    #[test]
+    fn cost_columns_preserve_order_scale_and_missing_prices() {
+        let cost = CostBreakdown {
+            input_cost: Decimal::new(10, 2),
+            output_cost: Decimal::new(2, 1),
+            cache_read_cost: Decimal::new(3, 8),
+            cache_creation_cost: Decimal::new(4, 3),
+            total_cost: Decimal::new(30400003, 8),
+        };
+        assert_eq!(
+            CostBreakdown::columns_or_zero(Some(&cost)),
+            ["0.10", "0.2", "0.00000003", "0.004", "0.30400003"]
+        );
+        let usage = TokenUsage {
+            input_tokens: 1_000_000,
+            ..Default::default()
+        };
+        assert_eq!(cost_columns("claude", &usage, None, Decimal::ONE), ["0"; 5]);
     }
 
     #[test]

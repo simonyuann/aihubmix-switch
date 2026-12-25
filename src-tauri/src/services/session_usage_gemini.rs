@@ -20,10 +20,10 @@ use crate::database::{lock_conn, Database};
 use crate::error::AppError;
 use crate::gemini_config::get_gemini_dir;
 use crate::services::session_usage::{
-    cost_columns, metadata_modified_nanos, update_sync_state, SessionSyncResult,
+    metadata_modified_nanos, update_sync_state, SessionSyncResult,
 };
 use crate::session_manager::providers::gemini::{is_session_file, parse_session_document};
-use crate::usage::TokenUsage;
+use crate::usage::{cost_columns, TokenUsage};
 use rusqlite::OptionalExtension;
 use rust_decimal::Decimal;
 use std::fs;

@@ -18,7 +18,7 @@ use crate::error::AppError;
 use crate::services::session_usage::{
     metadata_modified_nanos, update_sync_state_on_conn, SessionSyncResult,
 };
-use crate::usage::{CostCalculator, TokenUsage};
+use crate::usage::{cost_columns, TokenUsage};
 use rust_decimal::Decimal;
 use serde_json::Value;
 use std::{
@@ -338,20 +338,12 @@ fn sync_file(
 }
 
 pub(crate) fn costs(conn: &rusqlite::Connection, model: &str, usage: &TokenUsage) -> [String; 5] {
-    find_model_pricing(conn, model)
-        .map(|pricing| {
-            let cost =
-                CostCalculator::calculate_for_app("codebuddy", usage, &pricing, Decimal::ONE);
-            [
-                cost.input_cost,
-                cost.output_cost,
-                cost.cache_read_cost,
-                cost.cache_creation_cost,
-                cost.total_cost,
-            ]
-        })
-        .unwrap_or([Decimal::ZERO; 5])
-        .map(|value| value.to_string())
+    cost_columns(
+        "codebuddy",
+        usage,
+        find_model_pricing(conn, model).as_ref(),
+        Decimal::ONE,
+    )
 }
 
 #[cfg(test)]

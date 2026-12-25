@@ -19,7 +19,7 @@ use crate::{
         metadata_modified_nanos, parse_timestamp_millis, update_sync_state_on_conn,
         SessionSyncResult,
     },
-    usage::{CostCalculator, TokenUsage},
+    usage::{cost_columns, TokenUsage},
 };
 use rust_decimal::Decimal;
 use serde_json::Value;
@@ -308,30 +308,17 @@ fn sync_file(
                 Err(error) => return Err(error.into()),
             }
         }
-        let cost = if record.custom {
-            find_model_pricing(&tx, &record.model).map(|pricing| {
-                CostCalculator::calculate_for_app(
-                    AppType::Qoder.as_str(),
-                    &record.usage,
-                    &pricing,
-                    multiplier,
-                )
-            })
+        let pricing = if record.custom {
+            find_model_pricing(&tx, &record.model)
         } else {
             None
         };
-        let amounts = cost
-            .map(|cost| {
-                [
-                    cost.input_cost,
-                    cost.output_cost,
-                    cost.cache_read_cost,
-                    cost.cache_creation_cost,
-                    cost.total_cost,
-                ]
-            })
-            .unwrap_or([Decimal::ZERO; 5])
-            .map(|amount| amount.to_string());
+        let amounts = cost_columns(
+            AppType::Qoder.as_str(),
+            &record.usage,
+            pricing.as_ref(),
+            multiplier,
+        );
         tx.execute("INSERT INTO proxy_request_logs (request_id, provider_id, app_type, model, request_model, input_tokens, output_tokens, cache_read_tokens, cache_creation_tokens,
             input_cost_usd, output_cost_usd, cache_read_cost_usd, cache_creation_cost_usd, total_cost_usd, latency_ms, status_code, session_id, provider_type, is_streaming, cost_multiplier, created_at, data_source, input_token_semantics)
             VALUES (?1,?2,?3,?4,?4,?5,?6,?7,?8,?9,?10,?11,?12,?13,0,200,?14,?15,1,'1',?16,?15,?17)

@@ -22,10 +22,9 @@ use crate::database::usage::tokens::INPUT_TOKEN_SEMANTICS_FRESH;
 use crate::database::{lock_conn, Database};
 use crate::error::AppError;
 use crate::services::session_usage::{
-    cost_columns, metadata_modified_nanos, update_sync_state_on_conn, SessionSyncResult,
-    SyncCursors,
+    metadata_modified_nanos, update_sync_state_on_conn, SessionSyncResult, SyncCursors,
 };
-use crate::usage::{ModelPricing, TokenUsage};
+use crate::usage::{cost_columns, ModelPricing, TokenUsage};
 use crate::zcode_config::get_zcode_usage_db_path;
 use rust_decimal::Decimal;
 use std::collections::{HashMap, HashSet};
