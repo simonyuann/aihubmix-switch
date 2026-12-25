@@ -766,7 +766,7 @@ impl McpService {
 
     /// 从单个应用的 live 配置导入 MCP，返回新导入的数量。
     ///
-    /// 已存在的服务器只启用该应用，不覆盖其他字段。导入只读 live 配置，
+    /// 已存在的服务器只更新该应用的开关，不覆盖其他字段。导入只读 live 配置，
     /// 不反向写回任何应用；显式编辑、启用/禁用或手动同步时再写回。
     pub fn import_from_app(state: &AppState, app: &AppType) -> Result<usize, AppError> {
         Self::import_selected_from_app(state, app, None)
@@ -806,35 +806,10 @@ impl McpService {
         let Some(servers) = &temp_config.mcp.servers else {
             return Ok(0);
         };
-        let (mut existing, unreadable) = state
-            .db
-            .get_mcp_server_rows()?
-            .into_readable_and_unreadable_ids();
-        let mut new_count = 0;
-        for server in servers.values() {
-            if mcp::outside_selection(selection, &server.id) {
-                continue;
-            }
-            if unreadable.contains(&server.id) {
-                log::warn!(
-                    "从 {} 导入 MCP 时跳过 '{}'：库里同名的这一行读不出来",
-                    app.as_str(),
-                    server.id
-                );
-                continue;
-            }
-            let to_save = if let Some(existing_server) = existing.get(&server.id) {
-                let mut merged = existing_server.clone();
-                merged.apps.set_enabled_for(app, true);
-                merged
-            } else {
-                new_count += 1;
-                server.clone()
-            };
-            state.db.save_mcp_server(&to_save)?;
-            existing.insert(to_save.id.clone(), to_save);
-        }
-        Ok(new_count)
+        let selected = servers
+            .values()
+            .filter(|server| !mcp::outside_selection(selection, &server.id));
+        state.db.import_mcp_servers(app, selected)
     }
 
     /// 从所有支持 MCP 的应用导入服务器，返回新导入的数量。
@@ -911,6 +886,45 @@ mod tests {
             )
             .optional()
             .unwrap()
+    }
+
+    #[test]
+    #[serial_test::serial]
+    fn selected_import_enables_existing_zcode_entries_but_keeps_new_entries_disabled() {
+        let home = tempfile::tempdir().unwrap();
+        let _env = crate::test_support::EnvVars::new()
+            .set("CC_SWITCH_TEST_HOME", home.path())
+            .set("HOME", home.path());
+        crate::settings::reload_settings().unwrap();
+        let state = AppState::new(Arc::new(Database::memory().unwrap()));
+        let mut managed = server("managed");
+        managed.apps.codex = true;
+        state.db.save_mcp_server(&managed).unwrap();
+
+        let path = home.path().join(".zcode/cli/config.json");
+        std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+        let native = r#"{"mcp":{"servers":{
+            "managed":{"type":"stdio","command":"different","enabled":false},
+            "new":{"type":"stdio","command":"node","enabled":false},
+            "invalid":{"type":"stdio"},
+            "skip":{"type":"stdio","command":"node"}
+        }}}"#;
+        std::fs::write(&path, native).unwrap();
+        let selection = HashSet::from(["managed", "new", "invalid"].map(String::from));
+        managed.apps.zcode = true;
+        for (expected, new_enabled) in [(1, false), (0, true)] {
+            let count =
+                McpService::import_selected_from_app(&state, &AppType::ZCode, Some(&selection))
+                    .unwrap();
+            assert_eq!(count, expected);
+            let rows = state.db.get_all_mcp_servers().unwrap();
+            assert_eq!(rows.len(), 2);
+            assert_eq!(rows["managed"].apps, managed.apps);
+            assert_eq!(rows["managed"].server, managed.server);
+            assert_eq!(rows["new"].apps.zcode, new_enabled);
+            assert!(rows["new"].server.get("enabled").is_none());
+        }
+        assert_eq!(std::fs::read_to_string(path).unwrap(), native);
     }
 
     #[test]

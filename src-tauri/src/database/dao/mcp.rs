@@ -7,10 +7,20 @@ use crate::app_config::{AppType, McpApps, McpServer};
 use crate::database::{lock_conn, Database};
 use crate::error::AppError;
 use indexmap::IndexMap;
-use rusqlite::{params, OptionalExtension, Row};
+use rusqlite::{params, CachedStatement, Connection, OptionalExtension, Row, Statement};
 
-const MCP_SERVER_SELECT: &str =
-    "SELECT id, name, server_config, description, homepage, docs, tags, enabled_claude, enabled_codex, enabled_gemini, enabled_grokbuild, enabled_opencode, enabled_hermes, enabled_mcode, enabled_pi, enabled_agy, enabled_kimi, enabled_omp, enabled_dsh, enabled_copilot, enabled_workbuddy, enabled_codebuddy, enabled_zcode, enabled_qoder FROM mcp_servers";
+const MCP_SERVER_COLUMNS: &str = "id, name, server_config, description, homepage, docs, tags,
+    enabled_claude, enabled_codex, enabled_gemini, enabled_grokbuild, enabled_opencode,
+    enabled_hermes, enabled_mcode, enabled_pi, enabled_agy, enabled_kimi, enabled_omp,
+    enabled_dsh, enabled_copilot, enabled_workbuddy, enabled_codebuddy, enabled_zcode, enabled_qoder";
+const MCP_SERVER_VALUES: &str = "(?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12,
+    ?13, ?14, ?15, ?16, ?17, ?18, ?19, ?20, ?21, ?22, ?23, ?24)";
+
+fn mcp_server_by_id(conn: &Connection) -> rusqlite::Result<CachedStatement<'_>> {
+    conn.prepare_cached(&format!(
+        "SELECT {MCP_SERVER_COLUMNS} FROM mcp_servers WHERE id = ?1"
+    ))
+}
 
 fn row_to_mcp_server(row: &Row<'_>) -> rusqlite::Result<(String, McpServer)> {
     let id: String = row.get(0)?;
@@ -86,6 +96,13 @@ fn mcp_flag_column(app: &AppType) -> Option<&'static str> {
     }
 }
 
+fn mcp_flag_update(app: &AppType) -> Option<String> {
+    let column = mcp_flag_column(app)?;
+    Some(format!(
+        "UPDATE mcp_servers SET {column} = ?1 WHERE id = ?2"
+    ))
+}
+
 impl Database {
     /// 获取所有 MCP 服务器。一行读不出来就整体报错（见 [`super::Rows::into_strict`]）；
     /// 只展示、不写的地方用 [`Self::get_mcp_server_rows`]。
@@ -97,7 +114,9 @@ impl Database {
     pub fn get_mcp_server_rows(&self) -> Result<Rows<McpServer>, AppError> {
         let conn = lock_conn!(self.conn);
         let mut stmt = conn
-            .prepare(&format!("{MCP_SERVER_SELECT} ORDER BY name ASC, id ASC"))
+            .prepare(&format!(
+                "SELECT {MCP_SERVER_COLUMNS} FROM mcp_servers ORDER BY name ASC, id ASC"
+            ))
             .map_err(|e| AppError::Database(e.to_string()))?;
 
         let server_iter = stmt
@@ -122,14 +141,9 @@ impl Database {
     /// 这一行在库里、但存的 JSON 读不出来。
     pub fn get_unreadable_mcp_server(&self, id: &str) -> Result<Option<UnreadableEntry>, AppError> {
         let conn = lock_conn!(self.conn);
-        let result = conn
-            .query_row(
-                &format!("{MCP_SERVER_SELECT} WHERE id = ?1"),
-                params![id],
-                |row| super::read_row(row, row_to_mcp_server),
-            )
-            .optional()
-            .map_err(|e| AppError::Database(e.to_string()))?;
+        let result = mcp_server_by_id(&conn)?
+            .query_row([id], |row| super::read_row(row, row_to_mcp_server))
+            .optional()?;
         Ok(result.and_then(Result::err))
     }
 
@@ -166,9 +180,7 @@ impl Database {
         let conn = conn
             .transaction()
             .map_err(|e| AppError::Database(e.to_string()))?;
-        if let Some(column) = mcp_flag_column(app) {
-            // `column` comes exclusively from the fixed allow-list above.
-            let sql = format!("UPDATE mcp_servers SET {column} = ?1 WHERE id = ?2");
+        if let Some(sql) = mcp_flag_update(app) {
             let affected = conn
                 .execute(&sql, params![enabled, id])
                 .map_err(|e| AppError::Database(e.to_string()))?;
@@ -177,59 +189,99 @@ impl Database {
             }
         }
 
-        let server = conn
-            .query_row(
-                &format!("{MCP_SERVER_SELECT} WHERE id = ?1"),
-                params![id],
-                |row| row_to_mcp_server(row).map(|(_, server)| server),
-            )
-            .optional()
-            .map_err(|e| AppError::Database(e.to_string()))?;
+        let server = mcp_server_by_id(&conn)?
+            .query_row([id], |row| row_to_mcp_server(row).map(|(_, server)| server))
+            .optional()?;
         conn.commit()
             .map_err(|e| AppError::Database(e.to_string()))?;
         Ok(server)
     }
 
+    /// 通用导入遇到同名记录时启用来源应用。仅新记录沿用读取器解析出的开关。
+    pub(crate) fn import_mcp_servers<'a>(
+        &self,
+        app: &AppType,
+        servers: impl IntoIterator<Item = &'a McpServer>,
+    ) -> Result<usize, AppError> {
+        let Some(update_sql) = mcp_flag_update(app) else {
+            return Ok(0);
+        };
+        let mut servers = servers.into_iter().peekable();
+        if servers.peek().is_none() {
+            return Ok(0);
+        }
+        let mut conn = lock_conn!(self.conn);
+        let tx = conn.transaction()?;
+        let mut inserted = 0;
+        {
+            let mut lookup = mcp_server_by_id(&tx)?;
+            let mut update = tx.prepare_cached(&update_sql)?;
+            let mut insert = tx.prepare_cached(&format!(
+                "INSERT INTO mcp_servers ({MCP_SERVER_COLUMNS}) VALUES {MCP_SERVER_VALUES}"
+            ))?;
+            for server in servers {
+                let existing = lookup
+                    .query_row([&server.id], |row| super::read_row(row, row_to_mcp_server))
+                    .optional()?;
+                match existing {
+                    Some(Err(_)) => log::warn!(
+                        "从 {} 导入 MCP 时跳过 '{}'，库里同名的这一行读不出来",
+                        app.as_str(),
+                        server.id
+                    ),
+                    Some(Ok((_, stored))) => {
+                        if !stored.apps.is_enabled_for(app) {
+                            update.execute(params![true, server.id])?;
+                        }
+                    }
+                    None => inserted += Self::insert_mcp_server(&mut insert, server)?,
+                }
+            }
+        }
+        tx.commit()?;
+        Ok(inserted)
+    }
+
     /// 保存 MCP 服务器
     pub fn save_mcp_server(&self, server: &McpServer) -> Result<(), AppError> {
         let conn = lock_conn!(self.conn);
-        conn.execute(
-            "INSERT OR REPLACE INTO mcp_servers (
-                id, name, server_config, description, homepage, docs, tags,
-                enabled_claude, enabled_codex, enabled_gemini, enabled_grokbuild, enabled_opencode, enabled_hermes, enabled_mcode, enabled_pi, enabled_agy, enabled_kimi, enabled_omp, enabled_dsh, enabled_copilot, enabled_workbuddy, enabled_codebuddy, enabled_zcode, enabled_qoder
-            ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16, ?17, ?18, ?19, ?20, ?21, ?22, ?23, ?24)",
-            params![
-                server.id,
-                server.name,
-                serde_json::to_string(&server.server).map_err(|e| AppError::Database(format!(
-                    "Failed to serialize server config: {e}"
-                )))?,
-                server.description,
-                server.homepage,
-                server.docs,
-                serde_json::to_string(&server.tags)
-                    .map_err(|e| AppError::Database(format!("Failed to serialize tags: {e}")))?,
-                server.apps.claude,
-                server.apps.codex,
-                server.apps.gemini,
-                server.apps.grokbuild,
-                server.apps.opencode,
-                server.apps.hermes,
-                server.apps.mcode,
-                server.apps.pi,
-                server.apps.agy,
-                server.apps.kimi,
-                server.apps.omp,
-                server.apps.dsh,
-                server.apps.copilot,
-                server.apps.workbuddy,
-                server.apps.codebuddy,
-                server.apps.zcode,
-                server.apps.qoder,
-            ],
-        )
-        .map_err(|e| AppError::Database(e.to_string()))?;
-        Ok(())
+        let mut insert = conn.prepare_cached(&format!(
+            "INSERT OR REPLACE INTO mcp_servers ({MCP_SERVER_COLUMNS}) VALUES {MCP_SERVER_VALUES}"
+        ))?;
+        Self::insert_mcp_server(&mut insert, server).map(|_| ())
+    }
+
+    fn insert_mcp_server(stmt: &mut Statement<'_>, server: &McpServer) -> Result<usize, AppError> {
+        stmt.execute(params![
+            server.id,
+            server.name,
+            serde_json::to_string(&server.server).map_err(|e| AppError::Database(format!(
+                "Failed to serialize server config: {e}"
+            )))?,
+            server.description,
+            server.homepage,
+            server.docs,
+            serde_json::to_string(&server.tags)
+                .map_err(|e| AppError::Database(format!("Failed to serialize tags: {e}")))?,
+            server.apps.claude,
+            server.apps.codex,
+            server.apps.gemini,
+            server.apps.grokbuild,
+            server.apps.opencode,
+            server.apps.hermes,
+            server.apps.mcode,
+            server.apps.pi,
+            server.apps.agy,
+            server.apps.kimi,
+            server.apps.omp,
+            server.apps.dsh,
+            server.apps.copilot,
+            server.apps.workbuddy,
+            server.apps.codebuddy,
+            server.apps.zcode,
+            server.apps.qoder,
+        ])
+        .map_err(AppError::from)
     }
 
     /// 删除 MCP 服务器
@@ -262,6 +314,113 @@ mod tests {
             docs: None,
             tags: vec!["shared".to_string()],
         }
+    }
+
+    #[test]
+    fn import_changes_only_the_source_flag_and_skips_unreadable_rows() {
+        let db = Database::memory().unwrap();
+        let mut existing = test_server();
+        existing.docs = Some("local docs".into());
+        existing.apps.qoder = true;
+        db.save_mcp_server(&existing).unwrap();
+        let mut source = test_server();
+        source.apps = McpApps::only(&AppType::Claude);
+        source.name = "native".into();
+        source.server = json!({"command": "other"});
+        source.tags.clear();
+        source.description = None;
+        source.homepage = None;
+        let mut bad_config = source.clone();
+        bad_config.id = "bad-config".into();
+        let mut bad_tags = source.clone();
+        bad_tags.id = "bad-tags".into();
+        db.conn
+            .lock()
+            .unwrap()
+            .execute_batch(
+                "UPDATE mcp_servers SET tags = '[ \"shared\" ]';
+                 INSERT INTO mcp_servers (id, name, server_config, tags) VALUES
+                 ('bad-config', 'bad', '{', '[]'), ('bad-tags', 'bad', '{}', '{}');",
+            )
+            .unwrap();
+
+        let count = db
+            .import_mcp_servers(&AppType::Claude, [&bad_config, &source, &bad_tags])
+            .unwrap();
+        assert_eq!(count, 0);
+        let rows = db.get_mcp_server_rows().unwrap();
+        assert_eq!(rows.unreadable.len(), 2);
+        existing.apps.claude = true;
+        assert_eq!(
+            serde_json::to_value(&rows.readable[&existing.id]).unwrap(),
+            serde_json::to_value(&existing).unwrap()
+        );
+        assert_eq!(
+            db.mcp_server_ids_enabled_for(&AppType::Claude).unwrap(),
+            [existing.id]
+        );
+        let tags: String = db
+            .conn
+            .lock()
+            .unwrap()
+            .query_row(
+                "SELECT tags FROM mcp_servers WHERE enabled_claude",
+                [],
+                |row| row.get(0),
+            )
+            .unwrap();
+        assert_eq!(tags, r#"[ "shared" ]"#);
+    }
+
+    #[test]
+    fn import_rolls_back_inserts_and_flag_updates_on_database_failure() {
+        let db = Database::memory().unwrap();
+        let mut existing = test_server();
+        db.save_mcp_server(&existing).unwrap();
+        existing.apps.claude = true;
+        let mut fresh = existing.clone();
+        fresh.id = "fresh".into();
+        let mut failing = existing.clone();
+        failing.id = "failing".into();
+        db.conn
+            .lock()
+            .unwrap()
+            .execute_batch(
+                "CREATE TEMP TRIGGER reject_import BEFORE INSERT ON mcp_servers
+                 WHEN NEW.id = 'failing' BEGIN SELECT RAISE(ABORT, 'rejected'); END;",
+            )
+            .unwrap();
+
+        let error = db
+            .import_mcp_servers(&AppType::Claude, [&existing, &fresh, &failing])
+            .unwrap_err();
+        assert!(error.to_string().contains("rejected"));
+        let rows = db.get_all_mcp_servers().unwrap();
+        assert_eq!(rows.len(), 1);
+        assert!(!rows[&existing.id].apps.claude);
+    }
+
+    #[test]
+    fn concurrent_imports_count_one_insert_and_keep_both_app_flags() {
+        let db = Database::memory().unwrap();
+        let barrier = Arc::new(Barrier::new(2));
+        let handles = [AppType::Claude, AppType::Codex].map(|app| {
+            let db = db.clone();
+            let barrier = barrier.clone();
+            thread::spawn(move || {
+                let mut source = test_server();
+                source.apps = McpApps::only(&app);
+                barrier.wait();
+                db.import_mcp_servers(&app, [&source]).unwrap()
+            })
+        });
+        let counts = handles.map(|handle| handle.join().unwrap());
+        assert_eq!(counts.iter().sum::<usize>(), 1);
+        let rows = db.get_all_mcp_servers().unwrap();
+        assert_eq!(rows.len(), 1);
+        let apps = &rows["shared-server"].apps;
+        assert!(apps.claude && apps.codex);
+        assert!(!apps.gemini);
     }
 
     #[test]
