@@ -9,6 +9,7 @@ import {
 } from "@testing-library/react";
 import { QueryClientProvider } from "@tanstack/react-query";
 import type { settingsApi } from "@/lib/api/settings";
+import { TOOL_APP_IDS, TOOL_NAMES } from "@/config/cliTools";
 import { createTestQueryClient } from "../utils/testQueryClient";
 import { waitForOverlayTransition } from "../utils/overlayTransition";
 import {
@@ -1336,7 +1337,6 @@ describe("AppsPage installation channels", () => {
   });
 
   it("covers the installation channel catalog for all apps across macOS, Linux and Windows", async () => {
-    const { TOOL_NAMES } = await import("@/components/apps/useToolManagement");
     const { getInstallChannels, OFFICIAL_INSTALL_PAGES } = await import(
       "@/components/apps/installCommands"
     );
@@ -1581,9 +1581,6 @@ describe("AppsPage installation channels", () => {
   }, 20_000);
 
   it("checks every app without repeating the automatic choice for single-channel installs", async () => {
-    const { TOOL_NAMES, TOOL_APP_IDS } = await import(
-      "@/components/apps/useToolManagement"
-    );
     const platforms = Object.fromEntries(
       TOOL_NAMES.map((tool) => [
         tool,

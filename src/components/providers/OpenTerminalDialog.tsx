@@ -30,6 +30,8 @@ import { toast } from "@/lib/toast";
 import { extractErrorMessage } from "@/utils/errorUtils";
 import { cn } from "@/lib/utils";
 import { providerNeedsRouting } from "@/utils/providerCapabilities";
+import { APP_DISPLAY_NAME } from "@/config/appConfig";
+import { toolDisplayName } from "@/config/cliTools";
 import { isCopilotOfficialCard } from "@/config/copilotConfig";
 
 const STORAGE_KEY = "cc-switch:terminal:recent-dirs";
@@ -116,14 +118,13 @@ function DirLabel({ dir }: { dir: string }) {
   );
 }
 
-/** 对话框里说「启动 X」用的产品名 */
-const TERMINAL_APP_NAMES: Partial<Record<AppId, string>> = {
-  claude: "Claude Code",
-  codex: "Codex",
-  agy: "Antigravity CLI",
-  grokbuild: "Grok Build",
-  copilot: "GitHub Copilot CLI",
-};
+/** 终端只启动 CLI，未指定其他启动目标时沿用 Claude Code。 */
+function terminalAppName(app: AppId): string {
+  if (app === "agy") return toolDisplayName(app);
+  if (app === "codex" || app === "grokbuild" || app === "copilot")
+    return APP_DISPLAY_NAME[app];
+  return APP_DISPLAY_NAME.claude;
+}
 
 /** 跳过权限确认的参数：Claude Code 和 agy 同名，Codex 同时关掉沙箱，Grok Build 用自己的，Copilot CLI 用 `--allow-all` */
 function skipPermissionsFlag(appId: AppId): string {
@@ -347,7 +348,7 @@ export function OpenTerminalDialog({
           <DialogDescription>
             {t("provider.openTerminalDialog.description", {
               name: provider?.name ?? "",
-              app: TERMINAL_APP_NAMES[appId] ?? "Claude Code",
+              app: terminalAppName(appId),
             })}
           </DialogDescription>
         </DialogHeader>

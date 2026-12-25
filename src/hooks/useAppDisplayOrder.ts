@@ -10,16 +10,14 @@ import { providersApi } from "@/lib/api/providers";
 import { CLAUDE_DESKTOP_STATUS_QUERY_KEY } from "@/lib/query/queries";
 import { orderAppIds } from "@/config/appConfig";
 import { APP_IDS } from "@/config/appSpecs";
-import { qoderEdition, qoderToolId } from "@/config/qoder";
+import { cliToolForApp, type ToolName } from "@/config/cliTools";
+import { qoderEdition, qoderToolId, type QoderTool } from "@/config/qoder";
 import { workbuddyEdition, type WorkBuddyEdition } from "@/config/workbuddy";
 import { writeLocalCache } from "@/lib/localCache";
 import type { Settings } from "@/types";
 import {
   ensureInstallReportsLoaded,
-  TOOL_APP_IDS,
-  TOOL_NAMES,
   useToolInstallState,
-  type ToolName,
   type ToolVersion,
 } from "@/components/apps/useToolManagement";
 
@@ -101,12 +99,6 @@ function subscribeInstalledAppsCache(listener: () => void): () => void {
     installedAppsListeners.delete(listener);
   };
 }
-
-const CLI_TOOL_BY_APP = Object.fromEntries(
-  TOOL_NAMES.filter((tool) => tool !== "qoder" && tool !== "qodercn").map(
-    (tool) => [TOOL_APP_IDS[tool], tool],
-  ),
-) as Partial<Record<AppId, ToolName>>;
 
 /** 本机有这个命令行应用：探到了版本、装了但跑不起来，或安装清单里有安装位置（和「卸载」出现的条件一致）。 */
 export function isToolPresent(
@@ -197,7 +189,7 @@ function resolveAppInstalledStatus(
     installReports: Partial<
       Record<ToolName, ToolInstallationReport | ToolInstallationOverview>
     > | null;
-    qoderTool: ToolName;
+    qoderTool: QoderTool;
     desktopInstalled: boolean | null;
     workbuddyInstalled: boolean | null;
     zcodeInstalled: boolean | null;
@@ -209,9 +201,7 @@ function resolveAppInstalledStatus(
   if (app === "workbuddy") return ctx.workbuddyInstalled;
   if (app === "zcode") return ctx.zcodeInstalled;
 
-  const tool: ToolName | undefined =
-    app === "qoder" ? ctx.qoderTool : CLI_TOOL_BY_APP[app];
-  if (!tool) return null;
+  const tool = cliToolForApp(app, ctx.qoderTool);
 
   if (app === "qoder") {
     const otherQoderTool: ToolName =

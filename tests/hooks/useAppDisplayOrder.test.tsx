@@ -2,6 +2,7 @@ import { act, renderHook, waitFor } from "@testing-library/react";
 import { QueryClientProvider } from "@tanstack/react-query";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import { APP_IDS } from "@/config/appSpecs";
+import { TOOL_NAMES } from "@/config/cliTools";
 import type { ToolVersion } from "@/components/apps/useToolManagement";
 import { createTestQueryClient } from "../utils/testQueryClient";
 
@@ -60,7 +61,7 @@ describe("useAppDisplayOrder during asynchronous probes", () => {
       const { useAppDisplayOrder, writeInstalledAppsCache } = await import(
         "@/hooks/useAppDisplayOrder"
       );
-      const { checkToolUpdatesInBackground, TOOL_NAMES } = await import(
+      const { checkToolUpdatesInBackground } = await import(
         "@/components/apps/useToolManagement"
       );
       if (cached) {
@@ -94,8 +95,11 @@ describe("useAppDisplayOrder during asynchronous probes", () => {
       const originalCache = localStorage.getItem(
         "cc-switch-cache:installed-apps",
       );
-      const done = checkToolUpdatesInBackground();
-      await act(async () => replies.get("claude")!([version("claude")]));
+      let done!: Promise<void>;
+      await act(async () => {
+        done = checkToolUpdatesInBackground();
+        replies.get("claude")!([version("claude")]);
+      });
       const pendingOrder = view.result.current;
       const pendingCache = localStorage.getItem(
         "cc-switch-cache:installed-apps",

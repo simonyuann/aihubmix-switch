@@ -1,4 +1,5 @@
-import type { ToolName } from "./useToolManagement";
+import type { ToolName } from "@/config/cliTools";
+import { isOtherQoderEdition, type QoderTool } from "@/config/qoder";
 
 // Audited against official installation docs, 2026-10-12.
 // An npm package does not imply support for every other package manager.
@@ -311,11 +312,10 @@ export function uninstallCommandsFor(
   method: UninstallMethod,
   environmentForTool: (tool: ToolName) => UninstallEnvironment | undefined,
   // 只列设置里选的那个 Qoder 版本
-  qoderTool: "qoder" | "qodercn" = "qoder",
+  qoderTool: QoderTool = "qoder",
 ) {
   return COMMANDS[method].filter(({ tool, environments }) => {
-    if ((tool === "qoder" || tool === "qodercn") && tool !== qoderTool)
-      return false;
+    if (isOtherQoderEdition(tool, qoderTool)) return false;
     const environment = environmentForTool(tool);
     return (
       !environments ||

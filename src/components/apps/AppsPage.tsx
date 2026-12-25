@@ -60,6 +60,12 @@ import {
 } from "@/config/appConfig";
 import { APP_IDS } from "@/config/appSpecs";
 import {
+  cliToolForApp,
+  TOOL_APP_IDS,
+  toolDisplayName,
+  type ToolName,
+} from "@/config/cliTools";
+import {
   getDesktopAppStatus,
   isToolPresent,
   resolveCliInstalledStatus,
@@ -69,7 +75,13 @@ import {
 import { useSettings } from "@/hooks/useSettings";
 import { toast } from "@/lib/toast";
 import { extractErrorMessage } from "@/utils/errorUtils";
-import { qoderEdition, qoderToolId, type QoderEdition } from "@/config/qoder";
+import {
+  isQoderTool,
+  qoderEdition,
+  qoderToolId,
+  type QoderEdition,
+  type QoderTool,
+} from "@/config/qoder";
 import {
   workbuddyAppName,
   workbuddyEdition,
@@ -113,16 +125,12 @@ import { InstallCommandsDialog } from "./InstallCommandsDialog";
 import { ManualUninstallDialog } from "./ManualUninstallDialog";
 import {
   ENV_BADGE_CONFIG,
-  TOOL_APP_IDS,
-  TOOL_NAMES,
-  toolDisplayName,
   availableInstallationUpdate,
   useToolManagement,
   isDesktopManagedTool,
   WSL_SHELL_FLAG_OPTIONS,
   WSL_SHELL_OPTIONS,
   type ToolLifecycleAction,
-  type ToolName,
 } from "./useToolManagement";
 
 // WorkBuddy 是桌面应用、自己负责更新，这里和 Claude Desktop 一样只管侧栏显示
@@ -131,13 +139,6 @@ type Row =
   | { kind: "desktop" }
   | { kind: "workbuddy" }
   | { kind: "zcode" };
-
-const ROW_BY_APP = Object.fromEntries([
-  ["claude-desktop", { kind: "desktop" }],
-  ["workbuddy", { kind: "workbuddy" }],
-  ["zcode", { kind: "zcode" }],
-  ...TOOL_NAMES.map((tool) => [TOOL_APP_IDS[tool], { kind: "tool", tool }]),
-]) as Record<AppId, Row>;
 
 const alphabeticalAppOrder = [...APP_IDS].sort(
   (left, right) =>
@@ -383,8 +384,11 @@ export function AppsPage() {
     useAppDisplayOrder(settings, i18n.language, { workbuddyStatusEnabled });
   // 拖动仍更新完整的基准顺序，分组只影响展示。
   const appOrder = orderAppIds(settings?.appOrder);
-  const toRow = (app: AppId): Row =>
-    app === "qoder" ? { kind: "tool", tool: qoderTool } : ROW_BY_APP[app];
+  const toRow = (app: AppId): Row => {
+    if (app === "claude-desktop") return { kind: "desktop" };
+    if (app === "workbuddy" || app === "zcode") return { kind: app };
+    return { kind: "tool", tool: cliToolForApp(app, qoderTool) };
+  };
   const sections: RowSection[] = !hasInstalledGrouping
     ? [
         {
@@ -442,7 +446,7 @@ export function AppsPage() {
   } | null>(null);
   const [uninstallCommandsFor, setUninstallCommandsFor] = useState<{
     tool: ToolName;
-    qoderTool?: "qoder" | "qodercn";
+    qoderTool?: QoderTool;
   } | null>(null);
   const [pendingUninstall, setPendingUninstall] = useState<{
     tool: ToolName;
@@ -1055,8 +1059,7 @@ export function AppsPage() {
             setPendingUninstall(null);
             setUninstallCommandsFor({
               tool,
-              qoderTool:
-                tool === "qoder" || tool === "qodercn" ? tool : undefined,
+              qoderTool: isQoderTool(tool) ? tool : undefined,
             });
           }}
         />

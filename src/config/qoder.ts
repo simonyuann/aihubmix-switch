@@ -17,6 +17,16 @@ export function qoderEdition(
 }
 
 /** 版本对应的工具 ID（应用页的安装 / 更新 / 卸载）：国际版 qodercli，国内版 qoderclicn。 */
-export function qoderToolId(edition: QoderEdition): "qoder" | "qodercn" {
+export type QoderTool = "qoder" | "qodercn";
+
+export function qoderToolId(edition: QoderEdition): QoderTool {
   return edition === "cn" ? "qodercn" : "qoder";
+}
+
+export function isQoderTool(tool: string): tool is QoderTool {
+  return tool === "qoder" || tool === "qodercn";
+}
+
+export function isOtherQoderEdition(tool: string, selected: QoderTool): boolean {
+  return isQoderTool(tool) && tool !== selected;
 }

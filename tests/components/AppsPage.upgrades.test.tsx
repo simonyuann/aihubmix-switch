@@ -9,6 +9,7 @@ import {
   within,
 } from "@testing-library/react";
 import type { ToolInstallationReport } from "@/lib/api/settings";
+import { TOOL_NAMES } from "@/config/cliTools";
 import { emitTauriEvent } from "../msw/tauriMocks";
 import {
   mocks,
@@ -497,7 +498,6 @@ describe("AppsPage concurrent CLI upgrades", () => {
       }
       return getVersions(tools);
     });
-    const { TOOL_NAMES } = await import("@/components/apps/useToolManagement");
     const view = await renderApps();
     expect(mocks.getToolVersions).toHaveBeenCalledTimes(TOOL_NAMES.length);
 
@@ -1283,7 +1283,6 @@ describe("AppsPage concurrent CLI upgrades", () => {
   });
 
   it("recovers a transient missing-tool result automatically without rechecking healthy tools", async () => {
-    const { TOOL_NAMES } = await import("@/components/apps/useToolManagement");
     const { AppsPage } = await import("@/components/apps/AppsPage");
     vi.useFakeTimers();
     try {
@@ -1322,7 +1321,6 @@ describe("AppsPage concurrent CLI upgrades", () => {
   });
 
   it("rechecks only expired failures on remount while keeping successful versions cached", async () => {
-    const { TOOL_NAMES } = await import("@/components/apps/useToolManagement");
     missing.add("grok");
     const view = await renderApps();
     view.unmount();

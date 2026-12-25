@@ -24,7 +24,8 @@ import type {
   ToolUninstallPlan,
   ToolUpdatePlan,
 } from "@/lib/api/settings";
-import type { AppId } from "@/lib/api/types";
+import { TOOL_NAMES, toolDisplayName, type ToolName } from "@/config/cliTools";
+import { isOtherQoderEdition, type QoderTool } from "@/config/qoder";
 import {
   extractErrorMessage,
   translateToolUninstallError,
@@ -70,27 +71,6 @@ export interface ToolVersion {
   manual_update_only?: boolean;
 }
 
-export const TOOL_NAMES = [
-  "claude",
-  "codex",
-  "gemini",
-  "grok",
-  "opencode",
-  "openclaw",
-  "hermes",
-  "pi",
-  "mcode",
-  "kimi",
-  "dsh",
-  "agy",
-  "omp",
-  "copilot",
-  "codebuddy",
-  // Qoder CLI 的国际版 / 国内版：应用页只显示设置里选的那一个
-  "qoder",
-  "qodercn",
-] as const;
-export type ToolName = (typeof TOOL_NAMES)[number];
 export type ToolLifecycleAction = "install" | "update" | "uninstall";
 
 export function hermesUninstallMayLeaveFiles(plan: ToolUninstallPlan) {
@@ -183,59 +163,6 @@ export const ENV_BADGE_CONFIG: Record<
     className:
       "bg-green-500/10 text-green-600 dark:text-green-400 border-green-500/20",
   },
-};
-
-/** 国际版 qoder、国内版 qodercn */
-export type QoderTool = "qoder" | "qodercn";
-
-/** 没选中的那个 Qoder 版本 */
-const isOtherQoderEdition = (tool: ToolName, qoderTool: QoderTool) =>
-  (tool === "qoder" || tool === "qodercn") && tool !== qoderTool;
-
-export const TOOL_DISPLAY_NAMES: Record<ToolName, string> = {
-  claude: "Claude Code",
-  codex: "Codex",
-  gemini: "Gemini CLI",
-  grok: "Grok Build",
-  opencode: "OpenCode",
-  openclaw: "OpenClaw",
-  hermes: "Hermes",
-  pi: "Pi",
-  mcode: "MiniMax Code",
-  kimi: "Kimi Code",
-  dsh: "DeepSeek Harness",
-  agy: "Antigravity CLI",
-  omp: "Oh My Pi",
-  copilot: "GitHub Copilot CLI",
-  codebuddy: "CodeBuddy CLI",
-  qoder: "Qoder CLI",
-  qodercn: "Qoder CLI CN",
-};
-
-// 后端返回的 tool 是 string；这里收敛唯一的 ToolName 断言与兜底，供升级确认
-// 对话框按工具名展示（避免在 JSX 里内联 cast、且每次渲染都新建闭包）。
-export function toolDisplayName(tool: string): string {
-  return TOOL_DISPLAY_NAMES[tool as ToolName] ?? tool;
-}
-
-export const TOOL_APP_IDS: Record<ToolName, AppId> = {
-  claude: "claude",
-  codex: "codex",
-  gemini: "gemini",
-  grok: "grokbuild",
-  opencode: "opencode",
-  openclaw: "openclaw",
-  hermes: "hermes",
-  pi: "pi",
-  mcode: "mcode",
-  kimi: "kimi",
-  dsh: "dsh",
-  agy: "agy",
-  omp: "omp",
-  copilot: "copilot",
-  codebuddy: "codebuddy",
-  qoder: "qoder",
-  qodercn: "qoder",
 };
 
 // 工具版本探测代价高：每个工具一次 `--version` 子进程 + 一次 npm/github/pypi 网络请求。
@@ -677,7 +604,7 @@ export function useToolUpdatesAvailable(
   return (
     toolVersionsCache?.data.some(
       (tool) =>
-        !isOtherQoderEdition(tool.name as ToolName, qoderTool) &&
+        !isOtherQoderEdition(tool.name, qoderTool) &&
         !isDesktopManagedTool(tool.name, overviews) &&
         !tool.desktop_managed &&
         !installReports?.[tool.name as ToolName]?.unmanaged &&
@@ -1710,7 +1637,7 @@ export function useToolManagement(
               ) {
                 toast.info(t("settings.toolUninstallRemaining"), {
                   description: [
-                    TOOL_DISPLAY_NAMES[toolName],
+                    toolDisplayName(toolName),
                     ...remaining,
                   ].join("\n"),
                   closeButton: true,
@@ -1778,7 +1705,7 @@ export function useToolManagement(
             if (detail === "TOOL_ACTION_IN_PROGRESS") {
               toast.info(t("settings.toolActionInProgress"), {
                 description: t("settings.toolActionInProgressDetail", {
-                  tool: TOOL_DISPLAY_NAMES[toolName],
+                  tool: toolDisplayName(toolName),
                 }),
                 closeButton: true,
               });
@@ -1834,7 +1761,7 @@ export function useToolManagement(
       const failureDescription = isBatch
         ? failures
             .map(
-              (f) => `${TOOL_DISPLAY_NAMES[f.toolName]}: ${lastLine(f.detail)}`,
+              (f) => `${toolDisplayName(f.toolName)}: ${lastLine(f.detail)}`,
             )
             .join("\n")
         : failures[0]?.detail;

@@ -18,22 +18,18 @@ vi.mock("@/lib/api/providers", () => ({
     getClaudeDesktopStatus: async () => ({ installed: false }),
   },
 }));
-vi.mock("@/components/apps/useToolManagement", async (importOriginal) => {
-  const original =
-    await importOriginal<
-      typeof import("@/components/apps/useToolManagement")
-    >();
+vi.mock("@/components/apps/useToolManagement", async () => {
+  const { TOOL_NAMES } = await import("@/config/cliTools");
   const state = {
     toolVersionsCache: null,
     installReports: Object.fromEntries(
-      original.TOOL_NAMES.map((tool) => [
+      TOOL_NAMES.map((tool) => [
         tool,
         { tool, installs: [], is_wsl: false },
       ]),
     ),
   };
   return {
-    ...original,
     useToolInstallState: () => state,
     ensureInstallReportsLoaded: async () => {},
   };

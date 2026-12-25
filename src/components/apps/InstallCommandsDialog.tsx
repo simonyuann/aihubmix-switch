@@ -18,6 +18,11 @@ import {
 } from "@/components/ui/dialog";
 import { AppGlyph } from "@/components/shell/AppGlyph";
 import { APP_DISPLAY_NAME } from "@/config/appConfig";
+import {
+  isOtherQoderEdition,
+  isQoderTool,
+  type QoderTool,
+} from "@/config/qoder";
 import { settingsApi } from "@/lib/api";
 import { useWorkbuddyStatus } from "@/hooks/useAppDisplayOrder";
 import type { InstallMethod, ToolInstallationReport } from "@/lib/api/settings";
@@ -38,8 +43,10 @@ import {
   TOOL_APP_IDS,
   TOOL_NAMES,
   toolDisplayName,
-  useDesktopCliInstallations,
   type ToolName,
+} from "@/config/cliTools";
+import {
+  useDesktopCliInstallations,
   type ToolVersion,
 } from "./useToolManagement";
 
@@ -49,15 +56,14 @@ const installAppId = (app: InstallApp) =>
   isDesktopInstallApp(app) ? app : TOOL_APP_IDS[app];
 const isOpenCodeV2Version = (version?: string | null) =>
   Boolean(version && /^v?([2-9]|\d{2,})(?:\.|$)/i.test(version.trim()));
-const isQoderApp = (app: InstallApp) => app === "qoder" || app === "qodercn";
 const isTerminalInstallMethod = (
   method: InstallMethod | undefined,
 ): method is "powershell" | "cmd" =>
   method === "powershell" || method === "cmd";
 const matchesInstallApp = (left: InstallApp, right: InstallApp) =>
-  left === right || (isQoderApp(left) && isQoderApp(right));
+  installAppId(left) === installAppId(right);
 const installAppName = (app: InstallApp) =>
-  isQoderApp(app)
+  isQoderTool(app)
     ? APP_DISPLAY_NAME.qoder
     : isDesktopInstallApp(app)
       ? APP_DISPLAY_NAME[app]
@@ -89,7 +95,7 @@ export function InstallCommandsDialog({
   isInstallQueued,
 }: {
   initialTool: InstallApp;
-  qoderTool?: "qoder" | "qodercn";
+  qoderTool?: QoderTool;
   workbuddyEdition?: WorkBuddyEdition;
   manualUpdateRequested?: boolean;
   preferredTerminal?: string | null;
@@ -143,7 +149,7 @@ export function InstallCommandsDialog({
     scrollInitialTool(
       initialTool,
       toolButtonRefs.current[initialTool] ??
-        (isQoderApp(initialTool)
+        (isQoderTool(initialTool)
           ? (toolButtonRefs.current[qoderTool] ?? null)
           : null),
     );
@@ -175,7 +181,7 @@ export function InstallCommandsDialog({
   const query = search.trim().toLowerCase();
   const visibleTools = INSTALL_APPS.filter(
     (name) =>
-      (!(name === "qoder" || name === "qodercn") || name === qoderTool) &&
+      !isOtherQoderEdition(name, qoderTool) &&
       displayAppName(name).toLowerCase().includes(query),
   );
   const environment = toolVersionByName.get(tool);
@@ -385,8 +391,7 @@ export function InstallCommandsDialog({
               className="max-h-36 min-h-0 flex-1 space-y-0.5 overflow-y-auto overscroll-contain p-1.5 sm:max-h-none"
             >
               {visibleTools.map((name) => {
-                const selected =
-                  name === tool || (isQoderApp(name) && isQoderApp(tool));
+                const selected = matchesInstallApp(name, tool);
                 return (
                   <li key={name}>
                     <button
@@ -458,7 +463,7 @@ export function InstallCommandsDialog({
               </div>
             </div>
             {(canSelectEnvironment ||
-              isQoderApp(tool) ||
+              isQoderTool(tool) ||
               tool === "workbuddy") && (
               <div className="mb-3 flex shrink-0 flex-wrap items-center gap-3">
                 {canSelectEnvironment && (
@@ -481,7 +486,7 @@ export function InstallCommandsDialog({
                     })}
                   </div>
                 )}
-                {isQoderApp(tool) && (
+                {isQoderTool(tool) && (
                   <SegmentedControl
                     size="sm"
                     aria-label={t("qoder.edition")}

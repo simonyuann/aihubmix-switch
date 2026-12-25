@@ -3,6 +3,7 @@ import { QueryClientProvider } from "@tanstack/react-query";
 import { createElement, type ReactNode } from "react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { ToolVersion } from "@/components/apps/useToolManagement";
+import { TOOL_NAMES } from "@/config/cliTools";
 import type { ToolInstallationReport } from "@/lib/api/settings";
 import { createTestQueryClient } from "../utils/testQueryClient";
 
@@ -79,12 +80,10 @@ async function advance(ms: number) {
 }
 
 describe("tool detection recovery", () => {
-  let toolCount: number;
+  const toolCount = TOOL_NAMES.length;
 
-  beforeEach(async () => {
+  beforeEach(() => {
     vi.resetModules();
-    const { TOOL_NAMES } = await import("@/components/apps/useToolManagement");
-    toolCount = TOOL_NAMES.length;
     vi.useFakeTimers();
     vi.setSystemTime(new Date("2026-10-16T12:00:00Z"));
     api.getToolVersions

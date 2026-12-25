@@ -8,6 +8,7 @@ import {
 } from "@testing-library/react";
 import type { DragEndEvent } from "@dnd-kit/core";
 import { APP_IDS } from "@/config/appSpecs";
+import { TOOL_NAMES } from "@/config/cliTools";
 import {
   mocks,
   deferred,
@@ -40,12 +41,10 @@ describe("AppsPage layout, grouping and diagnostics", () => {
       mocks.getConfigStatus.mockResolvedValue({ exists: false, path: "" });
       mocks.isDesktopAppInstalled.mockResolvedValue(false);
       const gate = deferred<void>();
-      const [{ TOOL_NAMES }, { writeInstalledAppsCache }, { AppsPage }] =
-        await Promise.all([
-          import("@/components/apps/useToolManagement"),
-          import("@/hooks/useAppDisplayOrder"),
-          import("@/components/apps/AppsPage"),
-        ]);
+      const [{ writeInstalledAppsCache }, { AppsPage }] = await Promise.all([
+        import("@/hooks/useAppDisplayOrder"),
+        import("@/components/apps/AppsPage"),
+      ]);
       for (const name of TOOL_NAMES) if (name !== "codex") missing.add(name);
       const getVersions = mocks.getToolVersions.getMockImplementation()!;
       mocks.getToolVersions.mockImplementation(async (tools: string[]) => {
@@ -767,7 +766,7 @@ describe("AppsPage layout, grouping and diagnostics", () => {
         is_wsl: false,
       })),
     );
-    const [{ TOOL_NAMES, checkToolUpdatesInBackground }, { AppsPage }] =
+    const [{ checkToolUpdatesInBackground }, { AppsPage }] =
       await Promise.all([
         import("@/components/apps/useToolManagement"),
         import("@/components/apps/AppsPage"),
@@ -814,7 +813,7 @@ describe("AppsPage layout, grouping and diagnostics", () => {
       }
       return getVersions(tools);
     });
-    const [{ TOOL_NAMES, checkToolUpdatesInBackground }, { AppsPage }] =
+    const [{ checkToolUpdatesInBackground }, { AppsPage }] =
       await Promise.all([
         import("@/components/apps/useToolManagement"),
         import("@/components/apps/AppsPage"),
@@ -847,10 +846,7 @@ describe("AppsPage layout, grouping and diagnostics", () => {
       await gate.promise;
       return getVersions(tools);
     });
-    const [{ TOOL_NAMES }, { AppsPage }] = await Promise.all([
-      import("@/components/apps/useToolManagement"),
-      import("@/components/apps/AppsPage"),
-    ]);
+    const { AppsPage } = await import("@/components/apps/AppsPage");
 
     const { render } = await import("@testing-library/react");
     const { QueryClientProvider } = await import("@tanstack/react-query");

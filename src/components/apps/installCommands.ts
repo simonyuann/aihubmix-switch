@@ -1,6 +1,7 @@
 import installers from "@/config/appInstallers.json";
 import type { InstallMethod } from "@/lib/api/settings";
-import type { ToolName } from "./useToolManagement";
+import type { ToolName } from "@/config/cliTools";
+import { isQoderTool } from "@/config/qoder";
 
 export type DesktopInstallApp = "workbuddy" | "claude-desktop" | "zcode";
 export type InstallApp = ToolName | DesktopInstallApp;
@@ -389,7 +390,7 @@ export function getInstallChannels(
   platform: InstallPlatform,
 ) {
   if (
-    (tool === "qoder" || tool === "qodercn") &&
+    isQoderTool(tool) &&
     platform === "windows" &&
     import.meta.env.TAURI_ENV_ARCH === "aarch64"
   ) {

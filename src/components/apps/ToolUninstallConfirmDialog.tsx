@@ -21,10 +21,9 @@ import {
 } from "@/components/ui/dialog";
 import { Radio } from "@/components/ui/radio";
 import { ToolInstallRow } from "@/components/settings/ToolInstallRow";
+import { toolDisplayName, type ToolName } from "@/config/cliTools";
 import {
   hermesUninstallMayLeaveFiles,
-  toolDisplayName,
-  type ToolName,
   type WslShellPreference,
 } from "./useToolManagement";
 

@@ -13,6 +13,11 @@ import {
 } from "@/components/ui/dialog";
 import { AppGlyph } from "@/components/shell/AppGlyph";
 import { APP_DISPLAY_NAME } from "@/config/appConfig";
+import {
+  isOtherQoderEdition,
+  isQoderTool,
+  type QoderTool,
+} from "@/config/qoder";
 import { copyText } from "@/lib/clipboard";
 import { isLinux, isMac, isWindows } from "@/lib/platform";
 import { toast } from "@/lib/toast";
@@ -22,8 +27,8 @@ import {
   TOOL_NAMES,
   toolDisplayName,
   type ToolName,
-  type ToolVersion,
-} from "./useToolManagement";
+} from "@/config/cliTools";
+import type { ToolVersion } from "./useToolManagement";
 import {
   UNINSTALL_METHODS,
   uninstallCommandsForTool,
@@ -36,11 +41,10 @@ const ENVIRONMENT_OPTIONS: { value: UninstallEnvironment; label: string }[] = [
   { value: "linux", label: "Linux / WSL" },
 ];
 
-const isQoderApp = (app: ToolName) => app === "qoder" || app === "qodercn";
 const matchesUninstallApp = (left: ToolName, right: ToolName) =>
-  left === right || (isQoderApp(left) && isQoderApp(right));
+  TOOL_APP_IDS[left] === TOOL_APP_IDS[right];
 const uninstallAppName = (app: ToolName) =>
-  isQoderApp(app) ? APP_DISPLAY_NAME.qoder : toolDisplayName(app);
+  isQoderTool(app) ? APP_DISPLAY_NAME.qoder : toolDisplayName(app);
 
 const UNINSTALL_APPS: ToolName[] = [...TOOL_NAMES].sort((left, right) =>
   uninstallAppName(left).localeCompare(uninstallAppName(right), "en"),
@@ -53,7 +57,7 @@ export function ManualUninstallDialog({
   toolVersionByName,
 }: {
   initialTool?: ToolName;
-  qoderTool?: "qoder" | "qodercn";
+  qoderTool?: QoderTool;
   onClose: () => void;
   toolVersionByName: ReadonlyMap<string, ToolVersion>;
 }) {
@@ -93,7 +97,7 @@ export function ManualUninstallDialog({
     scrollInitialTool(
       initialTool,
       toolButtonRefs.current[initialTool] ??
-        (isQoderApp(initialTool)
+        (isQoderTool(initialTool)
           ? (toolButtonRefs.current[qoderTool] ?? null)
           : null),
     );
@@ -108,7 +112,7 @@ export function ManualUninstallDialog({
   const query = search.trim().toLowerCase();
   const visibleTools = UNINSTALL_APPS.filter(
     (name) =>
-      (!isQoderApp(name) || name === qoderTool) &&
+      !isOtherQoderEdition(name, qoderTool) &&
       uninstallAppName(name).toLowerCase().includes(query),
   );
 
@@ -264,7 +268,7 @@ export function ManualUninstallDialog({
                   );
                 })}
               </div>
-              {isQoderApp(tool) && (
+              {isQoderTool(tool) && (
                 <SegmentedControl
                   size="sm"
                   aria-label={t("qoder.edition")}
