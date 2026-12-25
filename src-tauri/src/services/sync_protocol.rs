@@ -499,6 +499,34 @@ fn validate_manifest_version(
     Ok(())
 }
 
+impl SyncManifest {
+    /// The UI reads compatibility as a version check before inspecting encryption.
+    /// Download preflight reports missing or oversized files with their own errors.
+    pub(super) fn remote_info(
+        &self,
+        layout: RemoteLayout,
+        remote_path: String,
+        local_key: &str,
+    ) -> serde_json::Value {
+        let compatible = validate_manifest_version(self, layout).is_ok();
+        let encryption_status = inspect_remote_encryption(Some(self), local_key);
+        serde_json::json!({
+            "deviceName": self.device_name,
+            "createdAt": self.created_at,
+            "snapshotId": self.snapshot_id,
+            "version": self.version,
+            "protocolVersion": self.version,
+            "dbCompatVersion": effective_db_compat_version(self, layout),
+            "compatible": compatible,
+            "artifacts": self.artifacts.keys().collect::<Vec<_>>(),
+            "layout": layout.as_str(),
+            "remotePath": remote_path,
+            "encrypted": self.encryption.is_some(),
+            "encryptionStatus": encryption_status.as_str(),
+        })
+    }
+}
+
 // ─── Artifact verification ───────────────────────────────────
 
 /// Transports supply their existing error keys and the authenticated GET operation.
@@ -535,11 +563,6 @@ impl SnapshotDownload {
             })
         };
         Ok([required(REMOTE_DB_SQL)?, required(REMOTE_SKILLS_ZIP)?])
-    }
-
-    pub(super) fn compatible(&self, manifest: &SyncManifest, layout: RemoteLayout) -> bool {
-        validate_manifest_version(manifest, layout).is_ok()
-            && self.required_artifacts(manifest).is_ok()
     }
 
     pub(super) async fn fetch<F>(
@@ -915,6 +938,25 @@ mod tests {
         missing_file: "test.remote_missing_artifact",
     };
 
+    #[test]
+    fn remote_info_checks_layout_versions_even_with_an_empty_artifact_map() {
+        let mut manifest = manifest_with(PROTOCOL_FORMAT, PROTOCOL_VERSION, None);
+        manifest.artifacts.clear();
+
+        let legacy = manifest.remote_info(RemoteLayout::Legacy, "v2/profile".into(), "");
+        assert_eq!(legacy["compatible"], true);
+        assert_eq!(legacy["dbCompatVersion"], LEGACY_DB_COMPAT_VERSION);
+        assert_eq!(legacy["remotePath"], "v2/profile");
+        assert_eq!(legacy["artifacts"], serde_json::json!([]));
+
+        let current = manifest.remote_info(RemoteLayout::Current, "current".into(), "");
+        assert_eq!(current["compatible"], false);
+        assert_eq!(
+            current.get("dbCompatVersion"),
+            Some(&serde_json::Value::Null)
+        );
+    }
+
     #[tokio::test]
     async fn incomplete_or_oversized_manifests_never_start_an_artifact_get() {
         for (layout, version) in [
@@ -938,7 +980,8 @@ mod tests {
                 } else {
                     manifest.artifacts.clear();
                 }
-                assert!(!DOWNLOAD.compatible(&manifest, layout));
+                let info = manifest.remote_info(layout, "profile".into(), "");
+                assert_eq!(info["compatible"], true);
                 let mut requests = 0;
                 let result = DOWNLOAD
                     .fetch(&manifest, layout, "", |_, _| {
@@ -978,7 +1021,7 @@ mod tests {
         manifest
             .artifacts
             .insert("extra".into(), artifact("unused", u64::MAX));
-        assert!(DOWNLOAD.compatible(&manifest, RemoteLayout::Legacy));
+        assert!(validate_manifest_version(&manifest, RemoteLayout::Legacy).is_ok());
         let mut requests = Vec::new();
         let [sql, zip] = DOWNLOAD
             .fetch(&manifest, RemoteLayout::Legacy, "", |name, limit| {
@@ -1026,13 +1069,13 @@ mod tests {
     #[test]
     fn validate_manifest_compat_accepts_supported_manifest() {
         let manifest = manifest_with(PROTOCOL_FORMAT, PROTOCOL_VERSION, Some(DB_COMPAT_VERSION));
-        assert!(DOWNLOAD.compatible(&manifest, RemoteLayout::Current));
+        assert!(validate_manifest_version(&manifest, RemoteLayout::Current).is_ok());
     }
 
     #[test]
     fn validate_manifest_compat_rejects_wrong_format() {
         let manifest = manifest_with("other-format", PROTOCOL_VERSION, Some(DB_COMPAT_VERSION));
-        assert!(!DOWNLOAD.compatible(&manifest, RemoteLayout::Current));
+        assert!(validate_manifest_version(&manifest, RemoteLayout::Current).is_err());
     }
 
     #[test]
@@ -1042,13 +1085,13 @@ mod tests {
             PROTOCOL_VERSION + 1,
             Some(DB_COMPAT_VERSION),
         );
-        assert!(!DOWNLOAD.compatible(&manifest, RemoteLayout::Current));
+        assert!(validate_manifest_version(&manifest, RemoteLayout::Current).is_err());
     }
 
     #[test]
     fn validate_manifest_compat_accepts_legacy_manifest_without_db_compat() {
         let manifest = manifest_with(PROTOCOL_FORMAT, PROTOCOL_VERSION, None);
-        assert!(DOWNLOAD.compatible(&manifest, RemoteLayout::Legacy));
+        assert!(validate_manifest_version(&manifest, RemoteLayout::Legacy).is_ok());
     }
 
     #[test]
@@ -1058,7 +1101,7 @@ mod tests {
             PROTOCOL_VERSION,
             Some(LEGACY_DB_COMPAT_VERSION),
         );
-        assert!(!DOWNLOAD.compatible(&manifest, RemoteLayout::Current));
+        assert!(validate_manifest_version(&manifest, RemoteLayout::Current).is_err());
     }
 
     #[test]
@@ -1068,7 +1111,7 @@ mod tests {
             PROTOCOL_VERSION,
             Some(DB_COMPAT_VERSION + 1),
         );
-        assert!(!DOWNLOAD.compatible(&manifest, RemoteLayout::Legacy));
+        assert!(validate_manifest_version(&manifest, RemoteLayout::Legacy).is_err());
     }
 
     #[test]
@@ -1188,7 +1231,7 @@ mod tests {
             (RemoteLayout::Legacy, Some(DB_COMPAT_VERSION)),
         ] {
             let mut manifest = manifest_with(PROTOCOL_FORMAT, PROTOCOL_VERSION, version);
-            assert!(DOWNLOAD.compatible(&manifest, layout));
+            assert!(validate_manifest_version(&manifest, layout).is_ok());
             for size in [0, 7, MAX_SYNC_ARTIFACT_BYTES] {
                 manifest.artifacts.get_mut(REMOTE_DB_SQL).unwrap().size = size;
                 let budget = manifest.artifacts[REMOTE_DB_SQL]
@@ -1205,7 +1248,7 @@ mod tests {
         let mut json = serde_json::to_value(&legacy).unwrap();
         assert!(json.get("dbCompatVersion").is_none() && json.get("encryption").is_none());
         let parsed: SyncManifest = serde_json::from_value(json.clone()).unwrap();
-        assert!(DOWNLOAD.compatible(&parsed, RemoteLayout::Legacy));
+        assert!(validate_manifest_version(&parsed, RemoteLayout::Legacy).is_ok());
         json["artifacts"][REMOTE_DB_SQL]
             .as_object_mut()
             .unwrap()
@@ -1296,7 +1339,7 @@ mod tests {
             REMOTE_DB_SQL.to_string(),
             artifact(&sha256_hex(b"secret sql"), b"secret sql".len() as u64),
         );
-        assert!(DOWNLOAD.compatible(&legacy, RemoteLayout::Legacy));
+        assert!(validate_manifest_version(&legacy, RemoteLayout::Legacy).is_ok());
         validate_download_against_remote_encryption(&legacy, "my-key").unwrap();
         let meta = &legacy.artifacts[REMOTE_DB_SQL];
         assert_eq!(bytes.len(), meta.download_limit(REMOTE_DB_SQL).unwrap());
@@ -1411,6 +1454,9 @@ mod tests {
         let mut remote = encrypted_manifest("shared-key");
         assert!(validate_download_against_remote_encryption(&remote, "shared-key").is_ok());
         remote.artifacts.clear();
+        let info = remote.remote_info(RemoteLayout::Current, "profile".into(), "");
+        assert_eq!(info["compatible"], true);
+        assert_eq!(info["encryptionStatus"], "missing_key");
         for (key, expected) in [
             ("", "sync.encryption.missing_key"),
             ("wrong-key", "sync.encryption.download_key_mismatch"),

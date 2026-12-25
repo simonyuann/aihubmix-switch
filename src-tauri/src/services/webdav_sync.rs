@@ -13,11 +13,10 @@ use crate::services::webdav::{
 use crate::settings::{update_webdav_sync_status, WebDavSyncSettings};
 
 use super::sync_protocol::{
-    build_local_snapshot, effective_db_compat_version, encrypt_artifact_for_upload,
-    inspect_remote_encryption, localized, persist_sync_success_best_effort, sha256_hex,
-    validate_upload_against_remote_encryption, DownloadedSnapshot, RemoteLayout, SnapshotDownload,
-    SyncManifest, DB_COMPAT_VERSION, MAX_MANIFEST_BYTES, PROTOCOL_VERSION, REMOTE_DB_SQL,
-    REMOTE_MANIFEST, REMOTE_SKILLS_ZIP,
+    build_local_snapshot, encrypt_artifact_for_upload, localized, persist_sync_success_best_effort,
+    sha256_hex, validate_upload_against_remote_encryption, DownloadedSnapshot, RemoteLayout,
+    SnapshotDownload, SyncManifest, DB_COMPAT_VERSION, MAX_MANIFEST_BYTES, PROTOCOL_VERSION,
+    REMOTE_DB_SQL, REMOTE_MANIFEST, REMOTE_SKILLS_ZIP,
 };
 
 const DOWNLOAD: SnapshotDownload = SnapshotDownload {
@@ -161,27 +160,11 @@ pub async fn fetch_remote_info(settings: &WebDavSyncSettings) -> Result<Option<V
     let Some(snapshot) = find_remote_snapshot(settings, &auth).await? else {
         return Ok(None);
     };
-    let compatible = DOWNLOAD.compatible(&snapshot.manifest, snapshot.layout);
-    let db_compat_version = effective_db_compat_version(&snapshot.manifest, snapshot.layout);
-    let encryption_status =
-        inspect_remote_encryption(Some(&snapshot.manifest), settings.encryption_key.trim());
-
-    let payload = serde_json::json!({
-        "deviceName": snapshot.manifest.device_name,
-        "createdAt": snapshot.manifest.created_at,
-        "snapshotId": snapshot.manifest.snapshot_id,
-        "version": snapshot.manifest.version,
-        "protocolVersion": snapshot.manifest.version,
-        "dbCompatVersion": db_compat_version,
-        "compatible": compatible,
-        "artifacts": snapshot.manifest.artifacts.keys().collect::<Vec<_>>(),
-        "layout": snapshot.layout.as_str(),
-        "remotePath": remote_dir_display(settings, snapshot.layout),
-        "encrypted": snapshot.manifest.encryption.is_some(),
-        "encryptionStatus": encryption_status.as_str(),
-    });
-
-    Ok(Some(payload))
+    Ok(Some(snapshot.manifest.remote_info(
+        snapshot.layout,
+        remote_dir_display(settings, snapshot.layout),
+        settings.encryption_key.trim(),
+    )))
 }
 
 async fn find_remote_snapshot(

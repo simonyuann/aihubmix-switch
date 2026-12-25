@@ -10,10 +10,10 @@ use crate::services::s3::{self, S3Credentials};
 use crate::settings::{update_s3_sync_status, S3SyncSettings};
 
 use super::sync_protocol::{
-    build_local_snapshot, encrypt_artifact_for_upload, inspect_remote_encryption, localized,
-    persist_sync_success_best_effort, sha256_hex, validate_upload_against_remote_encryption,
-    DownloadedSnapshot, RemoteLayout, SnapshotDownload, SyncManifest, DB_COMPAT_VERSION,
-    MAX_MANIFEST_BYTES, PROTOCOL_VERSION, REMOTE_DB_SQL, REMOTE_MANIFEST, REMOTE_SKILLS_ZIP,
+    build_local_snapshot, encrypt_artifact_for_upload, localized, persist_sync_success_best_effort,
+    sha256_hex, validate_upload_against_remote_encryption, DownloadedSnapshot, RemoteLayout,
+    SnapshotDownload, SyncManifest, DB_COMPAT_VERSION, MAX_MANIFEST_BYTES, PROTOCOL_VERSION,
+    REMOTE_DB_SQL, REMOTE_MANIFEST, REMOTE_SKILLS_ZIP,
 };
 
 const DOWNLOAD: SnapshotDownload = SnapshotDownload {
@@ -158,26 +158,11 @@ pub async fn fetch_remote_info(settings: &S3SyncSettings) -> Result<Option<Value
         source: e,
     })?;
 
-    let compatible = DOWNLOAD.compatible(&manifest, RemoteLayout::Current);
-    let encryption_status =
-        inspect_remote_encryption(Some(&manifest), settings.encryption_key.trim());
-
-    let payload = serde_json::json!({
-        "deviceName": manifest.device_name,
-        "createdAt": manifest.created_at,
-        "snapshotId": manifest.snapshot_id,
-        "version": manifest.version,
-        "protocolVersion": manifest.version,
-        "dbCompatVersion": manifest.db_compat_version,
-        "compatible": compatible,
-        "artifacts": manifest.artifacts.keys().collect::<Vec<_>>(),
-        "layout": RemoteLayout::Current.as_str(),
-        "remotePath": s3_dir_display(settings),
-        "encrypted": manifest.encryption.is_some(),
-        "encryptionStatus": encryption_status.as_str(),
-    });
-
-    Ok(Some(payload))
+    Ok(Some(manifest.remote_info(
+        RemoteLayout::Current,
+        s3_dir_display(settings),
+        settings.encryption_key.trim(),
+    )))
 }
 
 // ─── S3 key helpers ──────────────────────────────────────────
