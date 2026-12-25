@@ -1,5 +1,4 @@
 import { invoke } from "@tauri-apps/api/core";
-import type { QoderEdition } from "@/config/qoder";
 
 export interface QoderModel {
   model: string;
@@ -56,15 +55,6 @@ export interface QoderLoginProgress {
   accountId?: string | null;
 }
 
-/**
- * Qoder 是一个应用，后端按设置里选的版本读写；查询键带上版本，切换版本后会重新读取。
- */
-export const qoderKeys = {
-  all: ["qoder"] as const,
-  auth: (edition: QoderEdition) => ["qoder", "auth", edition] as const,
-  login: (edition: QoderEdition, flowId: string | null) =>
-    ["qoder", "login", edition, flowId] as const,
-};
 export const qoderApi = {
   getAuthStatus: () => invoke<QoderAuthStatus>("get_qoder_auth_status"),
   /** 收录 Qoder 当前登录的账号（只在用户点「收录」时调用） */

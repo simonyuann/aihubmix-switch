@@ -33,15 +33,11 @@ import {
   translatePiProviderMutationError,
 } from "@/utils/errorUtils";
 import { useDragSort } from "@/hooks/useDragSort";
-import {
-  useOpenClawLiveProviderIds,
-  useOpenClawDefaultModel,
-} from "@/hooks/useOpenClaw";
-import {
-  useHermesLiveProviderIds,
-  useHermesModelConfig,
-} from "@/hooks/useHermes";
-import { useZcodeLiveProviderIds } from "@/hooks/useZcode";
+import { useOpenClawDefaultModel } from "@/hooks/useOpenClaw";
+import { useHermesModelConfig } from "@/hooks/useHermes";
+import { openclawLiveProviderIdsQuery } from "@/lib/query/openclaw";
+import { hermesLiveProviderIdsQuery } from "@/lib/query/hermes";
+import { zcodeLiveProviderIdsQuery } from "@/lib/query/zcode";
 import { useStreamCheck } from "@/hooks/useStreamCheck";
 import { ProviderCard } from "@/components/providers/ProviderCard";
 import { ProviderEmptyState } from "@/components/providers/ProviderEmptyState";
@@ -162,17 +158,26 @@ export function ProviderList({
     data: openclawLiveIds,
     isPending: isOpenclawLiveIdsPending,
     error: openclawLiveIdsError,
-  } = useOpenClawLiveProviderIds(appId === "openclaw");
+  } = useQuery({
+    ...openclawLiveProviderIdsQuery,
+    enabled: appId === "openclaw",
+  });
   const {
     data: hermesLiveIds,
     isPending: isHermesLiveIdsPending,
     error: hermesLiveIdsError,
-  } = useHermesLiveProviderIds(appId === "hermes");
+  } = useQuery({
+    ...hermesLiveProviderIdsQuery,
+    enabled: appId === "hermes",
+  });
   const {
     data: zcodeLiveIds,
     isPending: isZcodeLiveIdsPending,
     error: zcodeLiveIdsError,
-  } = useZcodeLiveProviderIds(appId === "zcode");
+  } = useQuery({
+    ...zcodeLiveProviderIdsQuery,
+    enabled: appId === "zcode",
+  });
   const { data: hermesModelConfig } = useHermesModelConfig(appId === "hermes");
   const { data: openclawDefaultModel } = useOpenClawDefaultModel(
     appId === "openclaw",

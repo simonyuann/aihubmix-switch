@@ -18,7 +18,7 @@ import {
 } from "@/components/ui/select";
 import { useLatestRef } from "@/hooks/useLatestRef";
 import { useModelMetadataFill } from "@/hooks/useModelMetadataFill";
-import { useQoderEdition } from "@/hooks/useQoderEdition";
+import { useQoderEdition } from "@/lib/query/qoder";
 import {
   fetchModelsForConfig,
   showFetchModelsError,

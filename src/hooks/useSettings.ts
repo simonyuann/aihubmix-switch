@@ -12,7 +12,7 @@ import {
 } from "@/lib/query";
 import { CLAUDE_DESKTOP_STATUS_QUERY_KEY } from "@/lib/query/queries";
 import { pluginKeys } from "@/hooks/usePlugins";
-import { qoderKeys } from "@/lib/api/qoder";
+import { qoderKeys } from "@/lib/query/qoder";
 import { promptKeys } from "@/lib/query/prompts";
 import type { Settings } from "@/types";
 import {

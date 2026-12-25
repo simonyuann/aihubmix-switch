@@ -13,10 +13,8 @@ import {
   translatePiProviderMutationError,
 } from "@/utils/errorUtils";
 import { generateUUID } from "@/utils/uuid";
-import { invalidateOpenCodeProviderCaches, opencodeKeys } from "./opencode";
-import { openclawKeys } from "@/hooks/useOpenClaw";
-import { invalidateHermesProviderCaches } from "@/hooks/useHermes";
-import { invalidateZcodeProviderCaches } from "@/hooks/useZcode";
+import { invalidateAdditiveProviderCaches } from "./additiveLiveState";
+import { opencodeKeys } from "./opencode";
 import { proxyKeys } from "@/lib/query/proxy";
 import { CLAUDE_DESKTOP_STATUS_QUERY_KEY } from "@/lib/query/queries";
 import { usageKeys } from "@/lib/query/usage";
@@ -116,22 +114,7 @@ export const useAddProviderMutation = (appId: AppId) => {
     onSuccess: async (result) => {
       await queryClient.invalidateQueries({ queryKey: ["providers", appId] });
 
-      if (appId === "opencode") {
-        await invalidateOpenCodeProviderCaches(queryClient, "addOrDelete");
-      }
-
-      if (appId === "openclaw") {
-        await queryClient.invalidateQueries({
-          queryKey: openclawKeys.health,
-        });
-      }
-
-      if (appId === "hermes") {
-        await invalidateHermesProviderCaches(queryClient);
-      }
-      if (appId === "zcode") {
-        await invalidateZcodeProviderCaches(queryClient);
-      }
+      await invalidateAdditiveProviderCaches(queryClient, appId, "addOrDelete");
       try {
         await providersApi.updateTrayMenu();
       } catch (trayError) {
@@ -233,17 +216,7 @@ export const useUpdateProviderMutation = (appId: AppId) => {
           queryKey: usageKeys.script(variables.originalId, appId),
         });
       }
-      if (appId === "openclaw") {
-        await queryClient.invalidateQueries({
-          queryKey: openclawKeys.health,
-        });
-      }
-      if (appId === "hermes") {
-        await invalidateHermesProviderCaches(queryClient);
-      }
-      if (appId === "zcode") {
-        await invalidateZcodeProviderCaches(queryClient);
-      }
+      await invalidateAdditiveProviderCaches(queryClient, appId, "update");
       toast.success(
         t("notifications.updateSuccess", {
           defaultValue: "供应商更新成功",
@@ -308,22 +281,7 @@ export const useDeleteProviderMutation = (appId: AppId) => {
     onSuccess: async () => {
       await queryClient.invalidateQueries({ queryKey: ["providers", appId] });
 
-      if (appId === "opencode") {
-        await invalidateOpenCodeProviderCaches(queryClient, "addOrDelete");
-      }
-
-      if (appId === "openclaw") {
-        await queryClient.invalidateQueries({
-          queryKey: openclawKeys.health,
-        });
-      }
-
-      if (appId === "hermes") {
-        await invalidateHermesProviderCaches(queryClient);
-      }
-      if (appId === "zcode") {
-        await invalidateZcodeProviderCaches(queryClient);
-      }
+      await invalidateAdditiveProviderCaches(queryClient, appId, "addOrDelete");
       try {
         await providersApi.updateTrayMenu();
       } catch (trayError) {
@@ -393,27 +351,7 @@ export const useSwitchProviderMutation = (appId: AppId) => {
         });
       }
 
-      // OpenCode/OpenClaw: also invalidate live provider IDs cache to update button state
-      if (appId === "opencode") {
-        await invalidateOpenCodeProviderCaches(queryClient, "switch");
-      }
-      if (appId === "openclaw") {
-        await queryClient.invalidateQueries({
-          queryKey: openclawKeys.liveProviderIds,
-        });
-        await queryClient.invalidateQueries({
-          queryKey: openclawKeys.defaultModel,
-        });
-        await queryClient.invalidateQueries({
-          queryKey: openclawKeys.health,
-        });
-      }
-      if (appId === "hermes") {
-        await invalidateHermesProviderCaches(queryClient);
-      }
-      if (appId === "zcode") {
-        await invalidateZcodeProviderCaches(queryClient);
-      }
+      await invalidateAdditiveProviderCaches(queryClient, appId, "switch");
       try {
         await providersApi.updateTrayMenu();
       } catch (trayError) {

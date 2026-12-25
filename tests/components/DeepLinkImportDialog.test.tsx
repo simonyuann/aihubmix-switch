@@ -9,7 +9,7 @@ import {
 import { Profiler } from "react";
 import { DeepLinkImportDialog } from "@/components/DeepLinkImportDialog";
 import { opencodeKeys } from "@/lib/query/opencode";
-import { zcodeKeys } from "@/hooks/useZcode";
+import { zcodeKeys } from "@/lib/query/zcode";
 import { http, HttpResponse } from "msw";
 import i18n from "i18next";
 import { emitTauriEvent } from "../msw/tauriMocks";

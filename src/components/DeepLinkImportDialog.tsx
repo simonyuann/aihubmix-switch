@@ -43,7 +43,7 @@ import {
   detectCodingPlanProvider,
 } from "@/config/codingPlanProviders";
 import { appHas } from "@/config/appSpecs";
-import { refreshAdditiveLiveState } from "@/lib/query/additiveLiveState";
+import { invalidateAdditiveProviderCaches } from "@/lib/query/additiveLiveState";
 import { opencodeKeys } from "@/lib/query/opencode";
 
 const API_FORMAT_LABELS: Record<
@@ -257,7 +257,11 @@ export function DeepLinkImportDialog() {
         });
         // 累加式应用导入时可能直接写进了客户端文件：「已添加」分组要跟着重读
         if (request.app && appHas(request.app, "additive")) {
-          await refreshAdditiveLiveState(queryClient, request.app);
+          await invalidateAdditiveProviderCaches(
+            queryClient,
+            request.app,
+            "live",
+          );
         }
         if (request.app === "opencode") {
           await queryClient.invalidateQueries({

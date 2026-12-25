@@ -5,7 +5,8 @@ import { ExternalLink, Loader2, RefreshCw, Trash2 } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { Notice } from "@/components/ui/notice";
 import { settingsApi } from "@/lib/api";
-import { qoderApi, qoderKeys, type QoderAccount } from "@/lib/api/qoder";
+import { qoderApi, type QoderAccount } from "@/lib/api/qoder";
+import { qoderAuthQuery, qoderKeys } from "@/lib/query/qoder";
 import type { QoderEdition } from "@/config/qoder";
 import { extractErrorMessage } from "@/utils/errorUtils";
 import { deliverLoginLink } from "@/lib/authLoginLink";
@@ -23,12 +24,7 @@ export function QoderAccountLogin({ edition }: { edition: QoderEdition }) {
   const { t } = useTranslation();
   const app = "qoder" as const;
   const queryClient = useQueryClient();
-  const auth = useQuery({
-    queryKey: qoderKeys.auth(edition),
-    queryFn: () => qoderApi.getAuthStatus(),
-    retry: false,
-    staleTime: 30_000,
-  });
+  const auth = useQuery(qoderAuthQuery(edition));
   const [flowId, setFlowId] = useState<string | null>(null);
   const [working, setWorking] = useState(false);
   const [starting, setStarting] = useState(false);

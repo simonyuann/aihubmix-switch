@@ -220,9 +220,9 @@ import {
   canSwitchAgyAccount,
   resolveManagedAccountId,
 } from "@/lib/authBinding";
-import { useOpenClawLiveProviderIds } from "@/hooks/useOpenClaw";
-import { useHermesLiveProviderIds } from "@/hooks/useHermes";
-import { useZcodeLiveProviderIds } from "@/hooks/useZcode";
+import { openclawLiveProviderIdsQuery } from "@/lib/query/openclaw";
+import { hermesLiveProviderIdsQuery } from "@/lib/query/hermes";
+import { zcodeLiveProviderIdsQuery } from "@/lib/query/zcode";
 import { useProvidersQuery } from "@/lib/query/queries";
 import { opencodeLiveProviderIdsQuery } from "@/lib/query/opencode";
 import { resolveCodexOfficialIdentity } from "@/utils/providerCapabilities";
@@ -1398,7 +1398,10 @@ function ProviderFormFull({
   const {
     data: openclawLiveProviderIds = [],
     isLoading: isOpenclawLiveProviderIdsLoading,
-  } = useOpenClawLiveProviderIds(appId === "openclaw");
+  } = useQuery({
+    ...openclawLiveProviderIdsQuery,
+    enabled: appId === "openclaw",
+  });
 
   const hermesForm = useHermesFormState({
     initialData,
@@ -1410,7 +1413,10 @@ function ProviderFormFull({
   const {
     data: hermesLiveProviderIds = [],
     isLoading: isHermesLiveProviderIdsLoading,
-  } = useHermesLiveProviderIds(appId === "hermes");
+  } = useQuery({
+    ...hermesLiveProviderIdsQuery,
+    enabled: appId === "hermes",
+  });
 
   // ZCode 表单状态：直接从本地 state 重建配置，不回读 settingsConfig，
   // 避免兄弟 hook 的过期读取问题。
@@ -1423,7 +1429,10 @@ function ProviderFormFull({
   const {
     data: zcodeLiveProviderIds = [],
     isLoading: isZcodeLiveProviderIdsLoading,
-  } = useZcodeLiveProviderIds(appId === "zcode");
+  } = useQuery({
+    ...zcodeLiveProviderIdsQuery,
+    enabled: appId === "zcode",
+  });
 
   // JSON 编辑器是 settingsConfig 的另一个写入方：外部改动（粘贴/手改）时把
   // 结构化字段重新对齐，避免之后任一侧的保存覆盖掉另一侧的编辑。

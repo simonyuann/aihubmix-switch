@@ -33,7 +33,7 @@ import { usageKeys } from "@/lib/query/usage";
 import { opencodeKeys } from "@/lib/query/opencode";
 import { routeSwitchNotification } from "@/utils/routeSwitchNotification";
 import { extractErrorMessage } from "@/utils/errorUtils";
-import { openclawKeys } from "@/hooks/useOpenClaw";
+import { openclawKeys } from "@/lib/query/openclaw";
 import { qoderApi } from "@/lib/api/qoder";
 import { supportsOfficialProxyTakeover } from "@/utils/providerCapabilities";
 import { getRoutingReason } from "@/utils/routingReason";

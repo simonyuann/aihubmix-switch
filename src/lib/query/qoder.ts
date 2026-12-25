@@ -1,14 +1,38 @@
 import { useCallback, useMemo } from "react";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { useTranslation } from "react-i18next";
-import { providersApi } from "@/lib/api";
-import { qoderApi, qoderKeys } from "@/lib/api/qoder";
-import { useQoderEdition } from "@/hooks/useQoderEdition";
+import { qoderEdition, type QoderEdition } from "@/config/qoder";
+import { providersApi } from "@/lib/api/providers";
+import { qoderApi } from "@/lib/api/qoder";
 import { resolveManagedAccountId } from "@/lib/authBinding";
 import { toast } from "@/lib/toast";
 import type { Provider } from "@/types";
 import type { QoderAccountsState } from "@/components/providers/presentation";
 import { extractErrorMessage } from "@/utils/errorUtils";
+import { useSettingsQuery } from "./settings";
+
+export const qoderKeys = {
+  all: ["qoder"] as const,
+  auth: (edition: QoderEdition) => ["qoder", "auth", edition] as const,
+  login: (edition: QoderEdition, flowId: string | null) =>
+    ["qoder", "login", edition, flowId] as const,
+};
+
+// The backend reads the saved edition. Guessing before settings load would
+// cache one edition's accounts under the other's key.
+export function useQoderEdition(): QoderEdition | undefined {
+  const { i18n } = useTranslation();
+  const { data: settings, isError } = useSettingsQuery();
+  if (!settings && !isError) return undefined;
+  return qoderEdition(settings, i18n.language);
+}
+
+export const qoderAuthQuery = (edition: QoderEdition) => ({
+  queryKey: qoderKeys.auth(edition),
+  queryFn: () => qoderApi.getAuthStatus(),
+  retry: false,
+  staleTime: 30_000,
+});
 
 /**
  * 供应商列表里 Qoder 官方账号卡要的东西：授权中心收录的账号、Qoder 现在登着的号（和授权中心
@@ -22,11 +46,8 @@ export function useQoderOfficialCards(enabled: boolean): {
   const queryClient = useQueryClient();
   const edition = useQoderEdition();
   const status = useQuery({
-    queryKey: qoderKeys.auth(edition ?? "global"),
-    queryFn: () => qoderApi.getAuthStatus(),
+    ...qoderAuthQuery(edition ?? "global"),
     enabled: enabled && Boolean(edition),
-    retry: false,
-    staleTime: 30_000,
     // Qoder 里 /login 换号也要跟上
     refetchInterval: enabled ? 30_000 : false,
   });

@@ -44,9 +44,11 @@ import {
 import { useProviderActions } from "@/hooks/useProviderActions";
 import { planDuplicateSortOrder } from "@/hooks/useDragSort";
 import { useCopilotVscodeSyncNotifications } from "@/hooks/useCopilotVscodeSyncStatus";
-import { openclawKeys, useOpenClawHealth } from "@/hooks/useOpenClaw";
-import { hermesKeys, useOpenHermesWebUI } from "@/hooks/useHermes";
-import { zcodeKeys } from "@/hooks/useZcode";
+import { useOpenClawHealth } from "@/hooks/useOpenClaw";
+import { useOpenHermesWebUI } from "@/hooks/useHermes";
+import { openclawLiveProviderIdsQuery } from "@/lib/query/openclaw";
+import { hermesLiveProviderIdsQuery } from "@/lib/query/hermes";
+import { zcodeLiveProviderIdsQuery } from "@/lib/query/zcode";
 import { hermesApi } from "@/lib/api/hermes";
 import type { ProviderEditorSave } from "@/lib/api/providers";
 import { useProxyStatus } from "@/hooks/useProxyStatus";
@@ -138,7 +140,7 @@ import {
   useDisableCurrentOmoSlim,
 } from "@/lib/query/omo";
 import { invalidatePiProviderCaches, usePiCurrentState } from "@/lib/query/pi";
-import { refreshAdditiveLiveState } from "@/lib/query/additiveLiveState";
+import { invalidateAdditiveProviderCaches } from "@/lib/query/additiveLiveState";
 import { opencodeLiveProviderIdsQuery } from "@/lib/query/opencode";
 import OpenClawHealthBanner from "@/components/openclaw/OpenClawHealthBanner";
 import { DEFAULT_VISIBLE_APPS, orderAppIds } from "@/config/appConfig";
@@ -629,7 +631,11 @@ function CcWorkspace() {
               queryClient.invalidateQueries({ queryKey: proxyKeys.status }),
             ]);
             // 托盘里添加累加式应用的供应商时，主界面的「已添加」也要跟上
-            await refreshAdditiveLiveState(queryClient, event.appType);
+            await invalidateAdditiveProviderCaches(
+              queryClient,
+              event.appType,
+              "live",
+            );
             if (event.appType === "claude") {
               // 托盘切卡、应用项目同样可能把默认登录收成新账号
               await invalidateClaudeOfficialLoginCaches(queryClient);
@@ -1249,16 +1255,18 @@ function CcWorkspace() {
               ? translateKimiProviderMutationError(detail, t)
               : "") || detail;
         // 默认模型可能在客户端里改过、页面还是旧的：失败了也重读，让「默认」和移除按钮跟上
-        void refreshAdditiveLiveState(queryClient, activeApp).catch(
-          () => undefined,
-        );
+        void invalidateAdditiveProviderCaches(
+          queryClient,
+          activeApp,
+          "live",
+        ).catch(() => undefined);
         toast.error(t("notifications.removeFromConfigFailed"), {
           description: description || t("common.unknown"),
           closeButton: true,
         });
         return;
       }
-      await refreshAdditiveLiveState(queryClient, activeApp);
+      await invalidateAdditiveProviderCaches(queryClient, activeApp, "live");
       await providersApi.updateTrayMenu().catch((error) => {
         console.error(
           "Failed to update tray menu after removing provider from config",
@@ -1369,20 +1377,11 @@ function CcWorkspace() {
           activeApp === "opencode"
             ? await queryClient.ensureQueryData(opencodeLiveProviderIdsQuery)
             : activeApp === "openclaw"
-              ? await queryClient.ensureQueryData({
-                  queryKey: openclawKeys.liveProviderIds,
-                  queryFn: () => providersApi.getOpenClawLiveProviderIds(),
-                })
+              ? await queryClient.ensureQueryData(openclawLiveProviderIdsQuery)
               : activeApp === "hermes"
-                ? await queryClient.ensureQueryData({
-                    queryKey: hermesKeys.liveProviderIds,
-                    queryFn: () => providersApi.getHermesLiveProviderIds(),
-                  })
+                ? await queryClient.ensureQueryData(hermesLiveProviderIdsQuery)
                 : activeApp === "zcode"
-                  ? await queryClient.ensureQueryData({
-                      queryKey: zcodeKeys.liveProviderIds,
-                      queryFn: () => providersApi.getZCodeLiveProviderIds(),
-                    })
+                  ? await queryClient.ensureQueryData(zcodeLiveProviderIdsQuery)
                   : (
                       await queryClient.ensureQueryData({
                         queryKey: [activeApp, "currentState"],

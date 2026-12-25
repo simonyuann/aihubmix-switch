@@ -9,7 +9,7 @@ import {
   type SwitchModeProps,
 } from "@/components/providers/ProviderList";
 import { FullScreenPanel } from "@/components/common/FullScreenPanel";
-import { hermesKeys } from "@/hooks/useHermes";
+import { hermesKeys } from "@/lib/query/hermes";
 import { server } from "../msw/server";
 import { createTestQueryClient } from "../utils/testQueryClient";
 

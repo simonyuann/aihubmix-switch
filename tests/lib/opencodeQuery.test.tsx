@@ -4,7 +4,7 @@ import { act, renderHook } from "@testing-library/react";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { omoApi, omoSlimApi } from "@/lib/api/omo";
 import { providersApi } from "@/lib/api/providers";
-import { refreshAdditiveLiveState } from "@/lib/query/additiveLiveState";
+import { invalidateAdditiveProviderCaches } from "@/lib/query/additiveLiveState";
 import {
   useAddProviderMutation,
   useDeleteProviderMutation,
@@ -90,7 +90,7 @@ describe("OpenCode invalidation scopes", () => {
 
   it("live refresh includes the default model without rediscovering models", async () => {
     const { client, keys } = setup();
-    await refreshAdditiveLiveState(client, "opencode");
+    await invalidateAdditiveProviderCaches(client, "opencode", "live");
     expect(keys()).toEqual([
       live,
       ["opencodeDefaultModel"],
