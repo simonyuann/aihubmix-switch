@@ -17,3 +17,7 @@ For native work use `cargo fmt --manifest-path src-tauri/Cargo.toml --all --chec
 ### B1. Renderer tooling
 
 The ordinary typecheck passed but checking `tsconfig.node.json` exposed TS2769 in `vitest.config.ts`. Removed three dead configs, enabled checking the real two, and verified the testing runtime with 62 passing Vitest cases across CI and three quota suites. The unmodified Vite build produced the main and tray HTML files. Kept documented `build:desktop` and `dev:web` aliases.
+
+### U1. Quota views
+
+An eager import check failed on `QuotaLines → QuotaBreakdown → QuotaLines` before the change. Both views and account settings now consume the same quota readout, colors, accessible reset slot and ticking clock. Keeping the display helpers in the parent would have required prop plumbing or repeated timers. Checked all imports, including clock tests. All 46 focused tests passed. The dependency check reuses the TypeScript tree from the existing command reachability suite and runs under the default Vitest glob.

@@ -7,7 +7,7 @@ import {
   PopoverContent,
   PopoverTrigger,
 } from "@/components/ui/popover";
-import { TONE_TEXT, useNow } from "./QuotaLines";
+import { TONE_TEXT, useQuotaClock } from "./QuotaReadout";
 import { QuotaPaceBadge } from "./QuotaPaceBadge";
 import { formatQuotaPaceHint, quotaLinePace } from "./quotaPace";
 import { useShowQuotaPace } from "./useQuotaPaceDisplay";
@@ -39,7 +39,7 @@ export function QuotaBreakdownRow({
   line?: QuotaLine;
   breakdown: QuotaBreakdown;
   queriedAt?: number | null;
-  /** 外层已有活跃 useNow 定时器时透传，避免弹窗再开第二个不同步的定时器 */
+  /** 外层已有活跃 useQuotaClock 定时器时透传，避免弹窗再开第二个不同步的定时器 */
   liveNow?: number;
   className?: string;
   /** 弹窗和按钮哪边对齐：卡片额度列靠右，用 end */
@@ -130,7 +130,7 @@ function BreakdownItems({
   const hasPending = items.some((item) =>
     hasPendingTimestamp(itemResetsAt(item)),
   );
-  const ownNow = useNow(liveNow === undefined && hasPending);
+  const ownNow = useQuotaClock(liveNow === undefined && hasPending);
   const now = liveNow !== undefined ? Math.max(liveNow, mountedAt) : ownNow;
   const activePace = (item: QuotaBreakdownItem) => {
     if (!showQuotaPace) return null;

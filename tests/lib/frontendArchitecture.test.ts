@@ -1,4 +1,4 @@
-import { readFileSync, readdirSync } from "node:fs";
+import { readFileSync } from "node:fs";
 import path from "node:path";
 import ts from "typescript";
 import { describe, expect, it } from "vitest";
@@ -14,23 +14,100 @@ function registeredCommands(): string[] {
   );
 }
 
-function frontendFiles(dir: string): ts.SourceFile[] {
-  return readdirSync(dir, { withFileTypes: true }).flatMap((entry) => {
-    const full = path.join(dir, entry.name);
-    if (entry.isDirectory()) return frontendFiles(full);
-    if (!/\.(ts|tsx)$/.test(entry.name) || /\.test\.tsx?$/.test(entry.name))
-      return [];
-    return [
-      ts.createSourceFile(
-        full,
-        readFileSync(full, "utf8"),
-        ts.ScriptTarget.Latest,
-        true,
-        entry.name.endsWith("x") ? ts.ScriptKind.TSX : ts.ScriptKind.TS,
-      ),
-    ];
-  });
+// Reuse the application's include list and path aliases for every boundary check.
+const relative = (file: string) =>
+  path.relative(ROOT, file).split(path.sep).join("/");
+const project = ts.readConfigFile(
+  path.join(ROOT, "tsconfig.json"),
+  ts.sys.readFile,
+);
+if (project.error) throw new Error(String(project.error.messageText));
+const { options, fileNames } = ts.parseJsonConfigFileContent(
+  project.config,
+  ts.sys,
+  ROOT,
+);
+const files = fileNames
+  .filter((file) => relative(file).startsWith("src/"))
+  .filter((file) => !/\.(?:d|spec|test)\.[jt]sx?$/.test(file))
+  .map((file) =>
+    ts.createSourceFile(
+      file,
+      readFileSync(file, "utf8"),
+      ts.ScriptTarget.Latest,
+      true,
+    ),
+  );
+
+// A type-only edge does not execute another module when this file loads.
+function valueImport(node: ts.Statement) {
+  if (!ts.isImportDeclaration(node) && !ts.isExportDeclaration(node)) return;
+  const spec = node.moduleSpecifier;
+  if (!spec || !ts.isStringLiteral(spec)) return;
+  let names;
+  if (ts.isImportDeclaration(node)) {
+    const clause = node.importClause;
+    if (clause?.isTypeOnly) return;
+    if (!clause || clause.name) return spec.text;
+    names = clause.namedBindings;
+  } else {
+    if (node.isTypeOnly) return;
+    names = node.exportClause;
+  }
+  if (
+    names &&
+    (ts.isNamedImports(names) || ts.isNamedExports(names)) &&
+    names.elements.length &&
+    names.elements.every((name) => name.isTypeOnly)
+  ) {
+    return;
+  }
+  return spec.text;
 }
+
+function importGraph() {
+  const graph = new Map(
+    files.map((file) => [relative(file.fileName), new Set<string>()]),
+  );
+  const cache = ts.createModuleResolutionCache(ROOT, (name) => name, options);
+  for (const file of files) {
+    const targets = graph.get(relative(file.fileName))!;
+    for (const node of file.statements) {
+      const spec = valueImport(node);
+      if (!spec) continue;
+      const found = ts.resolveModuleName(
+        spec,
+        file.fileName,
+        options,
+        ts.sys,
+        cache,
+      ).resolvedModule;
+      if (!found || found.isExternalLibraryImport) continue;
+      const target = relative(found.resolvedFileName);
+      if (graph.has(target)) targets.add(target);
+    }
+  }
+  return graph;
+}
+
+describe("Renderer dependency direction", () => {
+  it("keeps eager imports and re-exports acyclic", () => {
+    const graph = importGraph();
+    expect(graph.get("src/main.tsx")?.size).toBeGreaterThan(0);
+    const visited = new Set<string>();
+    const stack: string[] = [];
+    const visit = (file: string) => {
+      const loop = stack.indexOf(file);
+      if (loop >= 0) throw new Error([...stack.slice(loop), file].join(" -> "));
+      if (visited.has(file)) return;
+      visited.add(file);
+      stack.push(file);
+      graph.get(file)!.forEach(visit);
+      stack.pop();
+    };
+    graph.forEach((_, file) => visit(file));
+  });
+});
 
 function walk(node: ts.Node, visit: (node: ts.Node) => void) {
   visit(node);
@@ -158,7 +235,6 @@ function commandStrings(files: ts.SourceFile[]) {
 
 describe("Tauri command registry", () => {
   it("registers only commands the frontend reaches through a used wrapper", () => {
-    const files = frontendFiles(path.join(ROOT, "src"));
     const sites = commandStrings(files);
     const index = identifiersByName(files);
     const unreached = registeredCommands().flatMap((command) => {

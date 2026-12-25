@@ -11,8 +11,8 @@ import {
   TONE_FILL,
   TONE_TEXT,
   TonedText,
-  useNow,
-} from "@/components/quota/QuotaLines";
+  useQuotaClock,
+} from "@/components/quota/QuotaReadout";
 import { useQuotaDisplay } from "@/components/quota/useQuotaDisplay";
 import { useShowQuotaPace } from "@/components/quota/useQuotaPaceDisplay";
 import {
@@ -118,7 +118,7 @@ export function AccountQuotaColumn({
   const clockActive =
     state?.kind === "rows" &&
     state.rows.some(({ line }) => hasLiveQuotaLine(line));
-  const now = useNow(clockActive);
+  const now = useQuotaClock(clockActive);
   const liveNow = clockActive ? now : undefined;
   // 只手动查询、还没查过：留一句提示和 ↻，不然这一行什么都没有，看不出能查
   if (!state && idle) {
@@ -249,7 +249,7 @@ export function QuotaRefreshCell({
   hint,
 }: QuotaRefreshCellProps) {
   const { t } = useTranslation();
-  const now = useNow(Boolean(queriedAt));
+  const now = useQuotaClock(Boolean(queriedAt));
   const agoId = useId();
   const ago = queriedAt ? formatRelativeTime(queriedAt, now, t) : "";
   const isDisabled = loading || disabled;

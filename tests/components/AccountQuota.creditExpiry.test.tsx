@@ -21,7 +21,7 @@ import type { Provider } from "@/types";
 import CodebuddyAccountQuotaFooter from "@/components/CodebuddyAccountQuotaFooter";
 import { WorkBuddyQuotaFooter } from "@/components/providers/WorkBuddyQuotaFooter";
 import { workbuddyCardLines } from "@/components/providers/workbuddyQuota";
-import { useNow } from "@/components/quota/QuotaLines";
+import { useQuotaClock } from "@/components/quota/QuotaReadout";
 import {
   CodebuddyAccountQuota,
   WorkBuddyAccountQuota,
@@ -216,10 +216,10 @@ describe("WorkBuddy and CodeBuddy live credit expiry updates", () => {
     ).not.toBeInTheDocument();
   });
 
-  it("syncs useNow immediately without a stale frame when active flips from false to true", () => {
+  it("syncs useQuotaClock immediately without a stale frame when active flips from false to true", () => {
     const seen: number[] = [];
     function Probe({ active }: { active: boolean }) {
-      const now = useNow(active);
+      const now = useQuotaClock(active);
       seen.push(now);
       return <span>{now}</span>;
     }
@@ -248,7 +248,7 @@ describe("WorkBuddy and CodeBuddy live credit expiry updates", () => {
     let renders = 0;
     function Probe() {
       renders += 1;
-      const now = useNow(true);
+      const now = useQuotaClock(true);
       return <span>{now}</span>;
     }
 
