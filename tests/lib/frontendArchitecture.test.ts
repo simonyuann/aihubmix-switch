@@ -92,7 +92,7 @@ describe("Renderer dependency direction", () => {
   it("keeps libraries, configuration and utilities independent of views, contexts and hooks", () => {
     const violations = edges.filter(
       ([from, to]) =>
-        /^src\/(lib|config|utils|types)\//.test(from) &&
+        /^src\/(?:(lib|config|utils|types)\/|types\.ts$)/.test(from) &&
         /^src\/(?:(components|contexts|hooks|tray-panel)\/|(main|App|CcWorkspace)\.tsx$)/.test(
           to,
         ),
@@ -227,10 +227,23 @@ function commandSites(sources = files) {
   const sites = new Map<string, ts.CallExpression[]>();
   const violations: string[] = [];
   const core = "@tauri-apps/api/core";
-  for (const file of sources) {
-    if (!file.text.includes(core)) continue;
+  // Bind just the adapters. A parameter or object method with the same name
+  // as an imported alias must not be counted as an IPC call.
+  const adapters = new Map(
+    sources
+      .filter((file) => file.text.includes(core))
+      .map((file) => [file.fileName, file]),
+  );
+  const settings = { noResolve: true, noLib: true, types: [] };
+  const checker = ts
+    .createProgram([...adapters.keys()], settings, {
+      ...ts.createCompilerHost(settings),
+      getSourceFile: (name) => adapters.get(name),
+    })
+    .getTypeChecker();
+  for (const file of adapters.values()) {
     const source = relative(file.fileName);
-    const invokeNames = new Set<string>();
+    const invokeNames = new Map<string, ts.Symbol>();
     for (const node of file.statements) {
       if (
         !ts.isImportDeclaration(node) ||
@@ -245,8 +258,11 @@ function commandSites(sources = files) {
         continue;
       }
       for (const { name, propertyName } of bindings.elements) {
-        if ((propertyName ?? name).text === "invoke")
-          invokeNames.add(name.text);
+        if ((propertyName ?? name).text === "invoke") {
+          const symbol = checker.getSymbolAtLocation(name);
+          if (!symbol) throw new Error("Cannot bind invoke in " + source);
+          invokeNames.set(name.text, symbol);
+        }
       }
     }
     if (
@@ -275,6 +291,10 @@ function commandSites(sources = files) {
       )
         return;
       const call = node.parent;
+      const symbol = ts.isShorthandPropertyAssignment(call)
+        ? checker.getShorthandAssignmentValueSymbol(call)
+        : checker.getSymbolAtLocation(node);
+      if (symbol !== invokeNames.get(node.text)) return;
       if (!ts.isCallExpression(call) || call.expression !== node) {
         violations.push(source + " must call invoke directly");
         return;
@@ -302,6 +322,9 @@ describe("Tauri command registry", () => {
       [
         'import { invoke as send } from "@tauri-apps/api/core";',
         'const alias = send; alias("ghost");',
+        "const escaped = { send };",
+        'const socket = { send() {} }; socket.send("unrelated");',
+        'function useSocket(send: Function) { send("shadow"); }',
         'send("reachable");',
         'const native = import("@tauri-apps/api/core");',
       ].join("\n"),
@@ -311,6 +334,7 @@ describe("Tauri command registry", () => {
     const result = commandSites([sample]);
     expect([...result.sites.keys()]).toEqual(["reachable"]);
     expect(result.violations).toEqual([
+      "src/lib/api/sample.ts must call invoke directly",
       "src/lib/api/sample.ts must call invoke directly",
       "src/lib/api/sample.ts must import Tauri directly",
     ]);
