@@ -45,3 +45,15 @@ Typed all 44 platform operation names and their payloads. Twelve application, ho
 ### Q2d. Completion and cancellation
 
 Rust sends the exact message count and both reads use the same parser cache. A missing completion marker alone can still time out successfully. If messages are absent when the timer expires, the loader retrieves a full snapshot. A cancelled read no longer starts a fallback. Independent review led to two red tests and 60 passing cases after the change.
+
+### U2 and U3. Forms and desktop chrome
+
+Shared theme observation, dialogs, toggles, form controls and prompt errors no longer require an editor or MCP implementation. Page-specific sheet content uses the shell header. The underlying primitives depend on window geometry, never the page header or account display. Real editor tests exercise Escape, returning to the opener, focus while saving and the Linux custom-controls heading. The isolated suites passed 58 baseline migration cases, 42 form and focus cases, and 81 sheet cases. These counts overlap. Raw OS drag and assistive technology behavior require native verification.
+
+### I1, E1, R1, N1, N2 and L1. Native ownership
+
+The first implementation batches centralized the AIHub card identifiers and service URL scopes, moved shared account state out of auth and card sync, and moved journal completion into snapshot recovery. Proxy status, regenerated JSON metadata and pool tracking now have distinct owners. The native root no longer formats diagnostics. The WebDAV probe and icon fetch use the same URL-free cause chain as other requests. Review caught whitespace around malformed authorities and redirect queries on relative endpoints. New cases exercise both. Native execution is recorded separately from static review.
+
+### D1 and D2. Persistence
+
+Both normal and failover provider lists fetch endpoint data only once and skip undecodable owners. The MCP import adapters merge through one per-app database transaction. Existing card fields, the existing-card enable rule, ZCode's new-entry flag and Pi conflict handling have separate fixtures. The queue tracks contention review and integrated verification.

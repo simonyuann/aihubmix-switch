@@ -2,7 +2,7 @@
 
 Use the owner names in the [map](README.md) to choose non-overlapping work. The [log](progress.md) records completed migrations. The following observations come from the `f836271` baseline. IDs are stable even after migration.
 
-## Active
+## Implementation inventory
 
 | ID | Owner | Evidence and completion test |
 | --- | --- | --- |
@@ -23,6 +23,19 @@ Use the owner names in the [map](README.md) to choose non-overlapping work. The 
 | R1 | Native modules | Snapshot recovery and switching call each other. Official account commands and card refresh use one another's state and runners. Check ownership, lock order, transaction and recovery contracts |
 | R2 | Data direction | Database imports service SQL policy, cache and sync hooks. Service code calls command helpers. Remove separable reverse references without changing transactions or lifecycle |
 | E1 | Product settings | Repeated platform URL and configuration authority, command-side settings write policies. Distinguish URL validation from canonical defaults, preserve legacy migrations |
+
+## Current verification and follow-ups
+
+| Work | Status | Next evidence |
+| --- | --- | --- |
+| B1, U1, Q1, Q2, C1, C2 | Migrated and focused tests passed | Full combined typecheck, build and suites |
+| U2, U3 | Shared controls and chrome migrated | Recheck disabled or removed focus targets and combined windows |
+| N1, R1, I1, E1, D1, L1 | Native owners migrated | Run integrated native suites and guard repaired edges |
+| N2 | Status and JSON handling migrated | Verify encoded opaque and streamed body behavior, usage accounting and header integrity |
+| D2 | Import transactions migrated | Review native writer lock ordering and partial failures |
+| R2 | In progress | Remove data-to-service SQL and service-to-command tool dependencies |
+| R3 | Queued | Ensure a failed snapshot journal read cannot be mistaken for a new installation |
+| G1 | In progress | Publish reproducible dependency maps and enforce new boundaries in CI |
 
 ## Decisions needing explicit evaluation
 
