@@ -42,8 +42,8 @@ struct Fixture {
 struct FakeAccounts(RefCell<HashMap<String, PathBuf>>);
 
 impl Accounts for FakeAccounts {
-    fn dir_of(&self, account: &str) -> Option<PathBuf> {
-        self.0.borrow().get(account).cloned()
+    fn dir_of(&self, account: &str) -> Result<Option<PathBuf>, AppError> {
+        Ok(self.0.borrow().get(account).cloned())
     }
 }
 
@@ -286,7 +286,7 @@ fn first_switch_stashes_the_default_login_and_moves_the_target_in() {
     assert_eq!(stashed.0["claudeAiOauth"]["refreshToken"], json!("rt-me"));
     assert!(stashed.0.get("mcpOAuth").is_none());
     assert_eq!(stashed_dir(&fx.data, "me:org-me").unwrap(), Some(stash));
-    assert!(fx.accounts.dir_of("me:org-me").is_none());
+    assert!(fx.accounts.dir_of("me:org-me").unwrap().is_none());
     assert!(!load_state(&fx.data)
         .unwrap()
         .login_expiry
@@ -360,7 +360,7 @@ fn recovery_can_find_the_previous_login_in_the_stash() {
     let journal = done(&fx.data).unwrap();
     let before = journal.before_owner.clone().unwrap();
     assert_eq!(before, "me:org-me");
-    assert!(fx.accounts.dir_of(&before).is_none());
+    assert!(fx.accounts.dir_of(&before).unwrap().is_none());
     let dir = stashed_dir(&fx.data, &before).unwrap().unwrap();
     restore(&fx.ctx(), &journal, None).unwrap();
     assert_eq!(fx.refresh_of(&fx.default()).as_deref(), Some("rt-me"));
@@ -407,7 +407,7 @@ fn stashing_the_same_login_twice_reuses_the_stash_and_backs_up_the_older_one() {
         Some("rt-me-1")
     );
     assert_eq!(std::fs::read_dir(fx.stash_root()).unwrap().count(), 1);
-    assert!(fx.accounts.dir_of("me:org-me").is_none());
+    assert!(fx.accounts.dir_of("me:org-me").unwrap().is_none());
 }
 
 #[test]
@@ -1216,6 +1216,41 @@ fn startup_waits_for_a_readable_profile_or_a_resolvable_previous_owner() {
         Some("rt-work")
     );
     assert!(done(&fx.data).is_none() && !stash.exists());
+}
+
+#[test]
+fn startup_does_not_use_a_stale_stash_when_the_account_index_cannot_be_read() {
+    let fx = Fixture::new();
+    fx.sign_in_default("me", "org-me", "rt-me");
+    let (work, dir) = fx.account("work", "org-work", "rt-work");
+    check_out(&fx.ctx(), &work, &dir).unwrap();
+    let journal = done(&fx.data).unwrap();
+    let accounts = super::super::DiskAccounts {
+        data_dir: fx.data.clone(),
+    };
+    let index = fx.data.join(super::super::STORE_FILENAME);
+    let ctx = Ctx {
+        accounts: &accounts,
+        ..fx.ctx()
+    };
+    for bytes in [
+        b"{".as_slice(),
+        b"[]",
+        br#"{"version":2,"newFormat":"private-marker"}"#,
+    ] {
+        std::fs::write(&index, bytes).unwrap();
+        let _manager = super::super::ClaudeAccountManager::new(fx.data.clone());
+        let error = reconcile(&ctx, || Ok(None), || Ok(false)).unwrap_err();
+        assert!(!format!("{error:?}").contains("private-marker"));
+        assert_eq!(std::fs::read(&index).unwrap(), bytes);
+        assert_eq!(done(&fx.data).as_ref(), Some(&journal));
+        assert_eq!(fx.refresh_of(&fx.default()).as_deref(), Some("rt-work"));
+        let stash = layout::stash_dir(&fx.data, "me:org-me");
+        assert_eq!(
+            fx.refresh_of(&Slot::Account(stash)).as_deref(),
+            Some("rt-me")
+        );
+    }
 }
 
 #[test]

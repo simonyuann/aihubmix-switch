@@ -32,6 +32,7 @@ use crate::error::AppError;
 use login::RunningLogin;
 
 const STORE_FILENAME: &str = "claude_accounts.json";
+const STORE_VERSION: u32 = 1;
 /// 浏览器登录最多等这么久，过了就当放弃。
 const LOGIN_TIMEOUT: Duration = Duration::from_secs(10 * 60);
 /// 登录后问一次 `claude auth status` 的时限。
@@ -96,7 +97,8 @@ fn account_label(id: &str, email: Option<&str>, org_name: Option<&str>) -> Strin
 
 /// 按磁盘上的账号表给出每个账号的显示名（同 [`ClaudeAccount::label`]）：托盘拿不到管理器时用。
 pub fn labels_on_disk(data_dir: &Path) -> HashMap<String, String> {
-    load_store(data_dir)
+    read_account_index(data_dir)
+        .unwrap_or_default()
         .accounts
         .iter()
         .map(|(key, data)| {
@@ -147,7 +149,7 @@ fn store_file_guard() -> std::sync::MutexGuard<'static, ()> {
 
 fn persist_store(data_dir: &Path, store: &StoreFile) -> Result<(), AppError> {
     let snapshot = StoreFile {
-        version: 1,
+        version: STORE_VERSION,
         accounts: store.accounts.clone(),
     };
     let content = serde_json::to_vec_pretty(&snapshot)
@@ -155,8 +157,38 @@ fn persist_store(data_dir: &Path, store: &StoreFile) -> Result<(), AppError> {
     crate::config::atomic_write_private(&data_dir.join(STORE_FILENAME), &content)
 }
 
+/// 仅在用户明确增删账号时沿用原有的损坏文件备份流程。
 fn load_store(data_dir: &Path) -> StoreFile {
     crate::config::load_json_or_set_aside(&data_dir.join(STORE_FILENAME), "ClaudeAccount")
+}
+
+fn unreadable_index() -> AppError {
+    AppError::localized(
+        "claude.account.index_unreadable",
+        "无法确认本机 Claude 账号目录，请检查账号表后重试",
+        "The local Claude account directory could not be verified. Check the account index and retry.",
+    )
+}
+
+// 启动、展示和登录恢复只读账号表。不能把读取失败的文件移走，否则恢复会误用旧暂存登录。
+fn read_account_index(data_dir: &Path) -> Result<StoreFile, AppError> {
+    let path = data_dir.join(STORE_FILENAME);
+    match std::fs::symlink_metadata(&path) {
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
+            return Ok(StoreFile::default())
+        }
+        Ok(meta) if meta.is_file() || (meta.is_symlink() && path.is_file()) => {}
+        _ => return Err(unreadable_index()),
+    }
+    let bytes = std::fs::read(path).map_err(|_| unreadable_index())?;
+    if !bytes.trim_ascii_start().starts_with(b"{") {
+        return Err(unreadable_index());
+    }
+    let index: StoreFile = serde_json::from_slice(&bytes).map_err(|_| unreadable_index())?;
+    if index.version > STORE_VERSION {
+        return Err(unreadable_index());
+    }
+    Ok(index)
 }
 
 /// 同步一个账号目录的共享层（见 [`shared`]）。失败只记日志：共享不上不该挡住用号。
@@ -171,7 +203,9 @@ pub fn sync_shared(config_dir: &Path) {
 
 /// 同步本机全部账号目录的共享层（启动时、MCP 同步后）。
 pub fn sync_all_shared(data_dir: &Path) {
-    let store = load_store(data_dir);
+    let Ok(store) = read_account_index(data_dir) else {
+        return;
+    };
     for data in store.accounts.values() {
         if !layout::valid_local_id(&data.local_id) {
             continue;
@@ -182,15 +216,21 @@ pub fn sync_all_shared(data_dir: &Path) {
 
 /// 不经管理器、直接按磁盘上的账号表解析账号目录（写 live 的路径上拿不到 Tauri 状态）。
 /// 账号表每次改动都会落盘，所以和管理器看到的一致。
-pub fn config_dir_on_disk(data_dir: &Path, account_id: &str) -> Option<PathBuf> {
-    let store = load_store(data_dir);
-    let data = store.accounts.get(account_id)?;
+pub fn config_dir_on_disk(data_dir: &Path, account_id: &str) -> Result<Option<PathBuf>, AppError> {
+    let store = read_account_index(data_dir)?;
+    let Some(data) = store.accounts.get(account_id) else {
+        return Ok(None);
+    };
     if !layout::valid_local_id(&data.local_id) {
-        return None;
+        return Err(unreadable_index());
     }
     let dir = layout::config_dir(data_dir, &data.local_id);
-    layout::assert_config_dir(data_dir, &dir).ok()?;
-    dir.is_dir().then_some(dir)
+    layout::assert_config_dir(data_dir, &dir).map_err(|_| unreadable_index())?;
+    match std::fs::symlink_metadata(&dir) {
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(None),
+        Ok(meta) if meta.is_dir() || (meta.is_symlink() && dir.is_dir()) => Ok(Some(dir)),
+        _ => Err(unreadable_index()),
+    }
 }
 
 /// 账号的订阅套餐：Claude Code 写在凭据 `claudeAiOauth` 里，刷新登录时按账号资料更新。
@@ -213,7 +253,9 @@ pub fn note_plan(data_dir: &Path, account: &str, plan: &AccountPlan) {
         return;
     }
     let _file = store_file_guard();
-    let mut store = load_store(data_dir);
+    let Ok(mut store) = read_account_index(data_dir) else {
+        return;
+    };
     let Some(data) = store.accounts.get_mut(account) else {
         return;
     };
@@ -229,7 +271,7 @@ pub fn note_plan(data_dir: &Path, account: &str, plan: &AccountPlan) {
 
 impl ClaudeAccountManager {
     pub fn new(data_dir: PathBuf) -> Self {
-        let store = load_store(&data_dir);
+        let store = read_account_index(&data_dir).unwrap_or_default();
         Self {
             data_dir,
             store: Mutex::new(store),
@@ -464,7 +506,7 @@ impl ClaudeAccountManager {
         let accounts: Vec<(String, AccountData)> = {
             let mut store = self.store.lock().await;
             // 别处（记套餐等）可能直接改过磁盘上的账号表
-            *store = load_store(&self.data_dir);
+            *store = read_account_index(&self.data_dir).unwrap_or_default();
             store
                 .accounts
                 .iter()
@@ -592,7 +634,7 @@ pub struct DiskAccounts {
 }
 
 impl snapshot::Accounts for DiskAccounts {
-    fn dir_of(&self, account: &str) -> Option<PathBuf> {
+    fn dir_of(&self, account: &str) -> Result<Option<PathBuf>, AppError> {
         config_dir_on_disk(&self.data_dir, account)
     }
 }

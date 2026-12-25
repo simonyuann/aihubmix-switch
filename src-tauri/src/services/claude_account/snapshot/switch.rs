@@ -70,12 +70,12 @@ pub fn restore(
         confirm(ctx.data_dir, journal);
         return Ok(());
     };
-    let dir = match previous_dir
-        .map(Path::to_path_buf)
-        .or_else(|| ctx.accounts.dir_of(before))
-    {
-        Some(dir) => dir,
-        None => super::stashed_dir(ctx.data_dir, before)?.ok_or_else(super::unreadable_profile)?,
+    let dir = if let Some(dir) = previous_dir {
+        dir.to_path_buf()
+    } else if let Some(dir) = ctx.accounts.dir_of(before)? {
+        dir
+    } else {
+        super::stashed_dir(ctx.data_dir, before)?.ok_or_else(super::unreadable_profile)?
     };
     match run_locked(ctx, before, &dir, Mode::Restore(&journal.target))? {
         Outcome::AlreadyLive => confirm(ctx.data_dir, journal),
@@ -265,7 +265,7 @@ fn park_previous(ctx: &Ctx<'_>, plan: &Plan) -> Result<Option<(String, PathBuf)>
     if owner.key == plan.journal.target {
         return Ok(None);
     }
-    let (park_dir, stashed) = match ctx.accounts.dir_of(&owner.key) {
+    let (park_dir, stashed) = match ctx.accounts.dir_of(&owner.key)? {
         Some(dir) => (dir, false),
         None => {
             // 资料（`oauthAccount`）由下面的 park 写进去，之后切回时靠它认人

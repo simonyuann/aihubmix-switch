@@ -148,7 +148,11 @@ pub fn account_slot(data_dir: &Path, account: &str) -> Option<Slot> {
         account,
         &Slot::default_slot(),
         store::platform_store().as_ref(),
-        || crate::services::claude_account::config_dir_on_disk(data_dir, account),
+        || {
+            crate::services::claude_account::config_dir_on_disk(data_dir, account)
+                .ok()
+                .flatten()
+        },
     )
 }
 
@@ -228,7 +232,7 @@ pub fn note_login_expiry(data_dir: &Path, account: &str, config_dir: &Path) {
 
 /// 账号 key → 本机账号目录（已收录的）。
 pub trait Accounts {
-    fn dir_of(&self, account: &str) -> Option<PathBuf>;
+    fn dir_of(&self, account: &str) -> Result<Option<PathBuf>, AppError>;
 }
 
 pub struct Ctx<'a> {

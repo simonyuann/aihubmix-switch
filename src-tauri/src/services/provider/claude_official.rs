@@ -110,7 +110,7 @@ fn switch_login(target: &Provider) -> Result<Option<snapshot::Outcome>, AppError
         return Ok(None);
     };
     let data_dir = crate::config::get_app_config_dir();
-    let Some(dir) = claude_account::config_dir_on_disk(&data_dir, &account) else {
+    let Some(dir) = claude_account::config_dir_on_disk(&data_dir, &account)? else {
         log::warn!("[ClaudeAccount] 卡片绑定的账号不在这台电脑上，不切换登录");
         return Ok(None);
     };
@@ -254,7 +254,7 @@ pub fn terminal_account(provider: &Provider) -> Result<Option<AccountTerminal>, 
     let Some(account) = bound_account(provider) else {
         return Ok(None);
     };
-    let dir = claude_account::config_dir_on_disk(&crate::config::get_app_config_dir(), &account);
+    let dir = claude_account::config_dir_on_disk(&crate::config::get_app_config_dir(), &account)?;
     // 账号目录里有自己的登录就用它；没有、而这个号在默认槽位里（切卡时移进去的）才用默认目录。
     // 只看身份不够：默认目录和账号目录可能各登着同一个号（用户自己在 Claude Code 里登的）
     if let Some(dir) = dir.as_ref().filter(|dir| snapshot::dir_has_login(dir)) {

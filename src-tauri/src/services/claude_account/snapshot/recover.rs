@@ -43,19 +43,20 @@ pub(super) fn recover_locked(ctx: &Ctx<'_>) -> Result<Option<Journal>, AppError>
         };
     if exact || refreshed {
         // T 之后在授权中心重新登录过：旧目录已删，资料在它现在的目录里
-        let mut found = None;
-        for dir in std::iter::once(journal.target_dir.clone())
-            .chain(std::iter::once_with(|| ctx.accounts.dir_of(&journal.target)).flatten())
-        {
+        let find = |dir: std::path::PathBuf| -> Result<_, AppError> {
             let slot = Slot::Account(dir.clone());
-            let Some(profile) = read_profile(&slot.try_global_config()?)? else {
-                continue;
-            };
-            if identity::identity_from_profile(&profile)
-                .is_some_and(|owner| owner.key == journal.target)
-            {
-                found = Some((dir, profile));
-                break;
+            let profile = read_profile(&slot.try_global_config()?)?;
+            Ok(profile
+                .filter(|doc| {
+                    identity::identity_from_profile(doc)
+                        .is_some_and(|owner| owner.key == journal.target)
+                })
+                .map(|profile| (dir, profile)))
+        };
+        let mut found = find(journal.target_dir.clone())?;
+        if found.is_none() {
+            if let Some(dir) = ctx.accounts.dir_of(&journal.target)? {
+                found = find(dir)?;
             }
         }
         let Some((target_dir, profile)) = found else {
