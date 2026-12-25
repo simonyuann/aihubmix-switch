@@ -235,6 +235,8 @@ fn native_ownership() {
         ),
         ("services::provider::codex_direct", &["commands"]),
         ("services::codex_imagegen", &["commands", "tauri"]),
+        ("services::global_proxy", &["commands", "tauri"]),
+        ("aihubmix", &["commands"]),
         (
             "proxy::response_representation",
             &[

@@ -105,44 +105,15 @@ pub(crate) fn get_proxy_port() -> u16 {
         .unwrap_or(15721) // 默认端口作为回退
 }
 
-/// 初始化全局 HTTP 客户端
-///
-/// 应在应用启动时调用一次。
-///
-/// # Arguments
-/// * `proxy_url` - 代理 URL，如 `http://127.0.0.1:7890` 或 `socks5://127.0.0.1:1080`
-///   传入 None 或空字符串表示按目标地址使用默认策略
-pub fn init(proxy_url: Option<&str>) -> Result<(), String> {
-    apply_proxy(proxy_url)
-}
-
-/// 验证代理配置（不应用）
-///
-/// 只验证代理 URL 是否有效，不实际更新全局客户端。
-/// 用于在持久化之前验证配置的有效性。
-///
-/// # Arguments
-/// * `proxy_url` - 代理 URL，None 或空字符串表示按目标地址使用默认策略
-///
-/// # Returns
-/// 验证成功返回 Ok(())，失败返回错误信息
-pub fn validate_proxy(proxy_url: Option<&str>) -> Result<(), String> {
-    let effective_url = proxy_url.filter(|s| !s.trim().is_empty());
-    // 只调用 build_client 来验证，但不应用
-    build_client(effective_url)?;
-    Ok(())
-}
-
-/// 应用代理配置（假设已验证）
-///
-/// 直接应用代理配置到全局客户端，不做额外验证。
-/// 应在 validate_proxy 成功后调用。
-///
-/// # Arguments
-/// * `proxy_url` - 代理 URL，None 或空字符串表示按目标地址使用默认策略
-pub fn apply_proxy(proxy_url: Option<&str>) -> Result<(), String> {
+/// Build the client once. Never hold the HTTP state lock across a DB write.
+/// Only publish this exact client if validation and persistence both succeed.
+pub(crate) fn apply_proxy_after(
+    proxy_url: Option<&str>,
+    persist: impl FnOnce(Option<&str>) -> Result<(), String>,
+) -> Result<(), String> {
     let effective_url = proxy_url.filter(|s| !s.trim().is_empty());
     let client = build_client(effective_url)?;
+    persist(effective_url)?;
     let mut state = PROXY_STATE.write().map_err(|e| {
         log::error!("[GlobalProxy] [GP-001] Failed to acquire write lock: {e}");
         "Failed to update proxy: lock poisoned".to_string()
@@ -166,6 +137,11 @@ pub fn apply_proxy(proxy_url: Option<&str>) -> Result<(), String> {
     );
 
     Ok(())
+}
+
+/// Startup and restore already have persisted settings.
+pub fn apply_proxy(proxy_url: Option<&str>) -> Result<(), String> {
+    apply_proxy_after(proxy_url, |_| Ok(()))
 }
 
 /// 按当前系统代理状态新建的候选客户端，不改动全局客户端

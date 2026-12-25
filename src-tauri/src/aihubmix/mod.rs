@@ -109,7 +109,7 @@ pub async fn aihubmix_dispatch(
         return Ok(Value::Null);
     }
     if command == "auth-reset-proxy" {
-        crate::commands::set_global_proxy_url(app_state, String::new()).await?;
+        crate::services::global_proxy::set(&app_state, String::new()).await?;
         return Ok(Value::Null);
     }
     let mut guard = state.backend.lock().await;
