@@ -80,7 +80,7 @@ pub(crate) fn transport_failure_reason(err: reqwest::Error) -> (String, String) 
     } else {
         ("网络请求失败", "network request failed")
     };
-    let detail = crate::proxy::error::describe_reqwest_error(err);
+    let detail = crate::network_error::describe_reqwest_error(err);
     (format!("{zh}: {detail}"), format!("{en}: {detail}"))
 }
 

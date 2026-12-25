@@ -23,8 +23,8 @@ use std::time::Instant;
 
 use crate::app_config::AppType;
 use crate::error::AppError;
+use crate::network_error::NetworkErrorKind;
 use crate::provider::Provider;
-use crate::proxy::error::NetworkErrorKind;
 use crate::proxy::providers::{get_adapter, ClaudeAdapter, GeminiAdapter, ProviderAdapter};
 
 /// Google Gemini 默认端点（agy 未配置自定义端点时使用）。
@@ -348,16 +348,16 @@ impl StreamCheckService {
     /// 消息带上原因链（「error sending request」本身看不出是被拦、被拒还是解析失败），
     /// 并去掉 URL（查询参数里可能有 Key）。
     fn map_request_error(e: reqwest::Error) -> ProbeFailure {
-        let kind = crate::proxy::error::classify_reqwest_error(&e);
+        let kind = crate::network_error::classify_reqwest_error(&e);
         let message = if e.is_timeout() {
             "Request timeout".to_string()
         } else if e.is_connect() {
             format!(
                 "Connection failed: {}",
-                crate::proxy::error::describe_reqwest_error(e)
+                crate::network_error::describe_reqwest_error(e)
             )
         } else {
-            crate::proxy::error::describe_reqwest_error(e)
+            crate::network_error::describe_reqwest_error(e)
         };
         ProbeFailure {
             message,

@@ -90,6 +90,7 @@ pub(crate) fn redact_url_for_log(url_str: &str) -> String {
 /// 为日志脱敏 URL：剥掉 userinfo(user:pass@) 与整个 query/fragment，保留
 /// scheme/host/port/path 供诊断(如 base_url 配错路径导致 404)，最后再抹掉已知密钥值。
 pub(crate) fn redact_url_for_log_with_secrets(url_str: &str, known_secrets: &[String]) -> String {
+    let url_str = url_str.trim();
     let sanitized = match parse_target(url_str) {
         Some((mut url, scheme_relative)) => {
             let _ = url.set_username("");
@@ -106,15 +107,15 @@ pub(crate) fn redact_url_for_log_with_secrets(url_str: &str, known_secrets: &[St
                 rendered.to_string()
             }
         }
-        // With a malformed authority we cannot separate credentials reliably.
-        None if url_str.starts_with("//") || url_str.contains("://") => {
-            "[invalid target]".to_string()
-        }
         None => {
-            // 解析失败(相对路径、含裸 userinfo 的非法 URL 等)：丢掉 query/fragment，
-            // 尽力剥掉 userinfo，其余原样保留。
-            let without_tail = url_str.split(['?', '#']).next().unwrap_or(url_str);
-            strip_bare_userinfo(without_tail).to_string()
+            // Drop the query before looking for a malformed authority. A
+            // relative endpoint may itself have a redirect URL as a parameter.
+            let target = url_str.split(['?', '#']).next().unwrap_or_default();
+            if target.starts_with("//") || target.contains(":/") || target.contains('\\') {
+                "[invalid target]".to_owned()
+            } else {
+                strip_bare_userinfo(target).to_owned()
+            }
         }
     };
 
@@ -243,9 +244,15 @@ mod tests {
         for raw in [
             "https://demo:pw@[bad-host:8443/path?query",
             "//demo:pw@host:bad-port/path",
+            " //demo:pw@host:bad-port/path ",
+            "https:/demo:pw@host:bad-port/path",
         ] {
             assert_eq!(redact_url_for_log(raw), "[invalid target]");
         }
+        assert_eq!(
+            redact_url_for_log("/v1/responses?redirect=https://example.org"),
+            "/v1/responses"
+        );
     }
 
     #[test]

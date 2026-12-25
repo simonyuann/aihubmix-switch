@@ -14,6 +14,7 @@
 //! 96×96 PNG 之后才会存进供应商，保存时后端再按自定义图标的规则完整校验一次。
 //! 下载失败不报错给用户，确认框退回首字母或链接里的内置图标。
 
+use crate::network_error::describe_reqwest_error;
 use base64::Engine;
 use std::net::{IpAddr, Ipv4Addr, Ipv6Addr, SocketAddr};
 use std::time::Duration;
@@ -285,20 +286,6 @@ fn body_to_data_uri(content_type: Option<&str>, bytes: &[u8]) -> Result<String, 
     ))
 }
 
-/// reqwest 的错误文本自带完整 URL（含查询参数，可能是 CDN 签名或令牌），而重定向之后的
-/// 地址也没经过 `url_for_log`。去掉 URL，只留错误类型和底层原因写进日志。
-fn describe_request_error(error: reqwest::Error) -> String {
-    let error = error.without_url();
-    let mut text = error.to_string();
-    let mut source = std::error::Error::source(&error);
-    while let Some(cause) = source {
-        text.push_str(": ");
-        text.push_str(&cause.to_string());
-        source = cause.source();
-    }
-    text
-}
-
 /// 解析域名，要求每个地址都是公网地址。有一个不是就整体拒绝，不挑着用。
 async fn resolve_public(url: &Url) -> Result<(String, Vec<SocketAddr>), String> {
     let Some(Host::Domain(domain)) = url.host() else {
@@ -334,7 +321,7 @@ async fn fetch_unbounded(raw_url: &str) -> Result<String, String> {
             .resolve_to_addrs(&domain, &addrs)
             .user_agent(concat!("AIHubMix-Switch/", env!("CARGO_PKG_VERSION")))
             .build()
-            .map_err(|e| format!("failed to build client: {}", describe_request_error(e)))?;
+            .map_err(|e| format!("failed to build client: {}", describe_reqwest_error(e)))?;
         let mut response = client
             .get(url.clone())
             .header(
@@ -343,7 +330,7 @@ async fn fetch_unbounded(raw_url: &str) -> Result<String, String> {
             )
             .send()
             .await
-            .map_err(|e| format!("request failed: {}", describe_request_error(e)))?;
+            .map_err(|e| format!("request failed: {}", describe_reqwest_error(e)))?;
 
         let status = response.status();
         if status.is_redirection() {
@@ -376,7 +363,7 @@ async fn fetch_unbounded(raw_url: &str) -> Result<String, String> {
         while let Some(chunk) = response
             .chunk()
             .await
-            .map_err(|e| format!("failed to read body: {}", describe_request_error(e)))?
+            .map_err(|e| format!("failed to read body: {}", describe_reqwest_error(e)))?
         {
             if body.len() + chunk.len() > MAX_ICON_BYTES {
                 return Err("response is larger than 256 KB".to_string());
@@ -603,7 +590,7 @@ mod tests {
             .expect_err("nothing listens on port 9");
         assert!(error.to_string().contains("SECRET_TOKEN"));
 
-        let described = describe_request_error(error);
+        let described = describe_reqwest_error(error);
         assert!(!described.contains("SECRET_TOKEN"), "{described}");
         assert!(!described.contains("127.0.0.1"), "{described}");
     }

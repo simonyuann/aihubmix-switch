@@ -215,7 +215,7 @@ async fn send_awaiting_headers(
 /// 其余连不上的原因（超时、DNS、TLS、被防火墙拦截）换个客户端也一样，重试只会把
 /// failover 前的等待拖长。本机上游走的是直连客户端，与系统代理无关。
 pub(super) fn is_stale_system_proxy_refusal(error: &reqwest::Error, url: &str) -> bool {
-    use crate::proxy::error::{classify_reqwest_error, NetworkErrorKind};
+    use crate::network_error::{classify_reqwest_error, NetworkErrorKind};
 
     classify_reqwest_error(error) == NetworkErrorKind::Refused
         && !crate::proxy::http_client::is_loopback_url(url)

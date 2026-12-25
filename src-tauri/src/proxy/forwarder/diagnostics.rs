@@ -117,7 +117,7 @@ pub(super) fn extract_json_error_message(body: &Value) -> Option<String> {
 pub(super) fn map_reqwest_send_error(error: reqwest::Error) -> ProxyError {
     let is_timeout = error.is_timeout();
     let is_connect = error.is_connect();
-    let detail = crate::proxy::error::describe_reqwest_error(error);
+    let detail = crate::network_error::describe_reqwest_error(error);
     if is_timeout {
         ProxyError::Timeout(format!("上游请求超时: {detail}"))
     } else if is_connect {

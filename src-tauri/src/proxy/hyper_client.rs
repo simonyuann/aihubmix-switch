@@ -260,9 +260,9 @@ impl ProxyResponse {
                             }
                         }
                         Some(Err(e)) => Some((
-                            Err(std::io::Error::other(super::error::describe_error_chain(
-                                &e,
-                            ))),
+                            Err(std::io::Error::other(
+                                crate::network_error::describe_error_chain(&e),
+                            )),
                             body,
                         )),
                         None => None,
@@ -276,7 +276,9 @@ impl ProxyResponse {
             }
             Self::Reqwest(r) => {
                 let stream = r.bytes_stream().map(|r| {
-                    r.map_err(|e| std::io::Error::other(super::error::describe_reqwest_error(e)))
+                    r.map_err(|e| {
+                        std::io::Error::other(crate::network_error::describe_reqwest_error(e))
+                    })
                 });
                 Box::pin(stream)
             }
@@ -392,7 +394,7 @@ pub async fn send_request(
         }
         ProxyError::ForwardFailed(format!(
             "上游请求失败: {}",
-            super::error::describe_error_chain(&e)
+            crate::network_error::describe_error_chain(&e)
         ))
     })?;
 
@@ -562,7 +564,7 @@ async fn connect_direct(host: &str, port: u16) -> Result<tokio::net::TcpStream, 
     let io = connector.call(dst).await.map_err(|e| {
         ProxyError::ForwardFailed(format!(
             "TCP connect failed: {}",
-            super::error::describe_error_chain(&e)
+            crate::network_error::describe_error_chain(&e)
         ))
     })?;
     Ok(io.into_inner())

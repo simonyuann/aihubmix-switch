@@ -363,7 +363,7 @@ fn fetch_models(login: &OfficialLogin, version: &str, etag: Option<&str>) -> Fet
                 Err(error) => {
                     return Fetch::Failed(format!(
                         "网络错误: {}",
-                        crate::proxy::error::describe_reqwest_error(error)
+                        crate::network_error::describe_reqwest_error(error)
                     ))
                 }
             };
@@ -391,7 +391,7 @@ fn fetch_models(login: &OfficialLogin, version: &str, etag: Option<&str>) -> Fet
                 Err(error) => {
                     return Fetch::Failed(format!(
                         "读取响应失败: {}",
-                        crate::proxy::error::describe_reqwest_error(error)
+                        crate::network_error::describe_reqwest_error(error)
                     ))
                 }
             };

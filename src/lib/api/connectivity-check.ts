@@ -6,7 +6,7 @@ import type { AppId } from "./types";
 
 export type HealthStatus = "operational" | "degraded" | "failed";
 
-/** 连不上的原因（后端 `proxy::error::NetworkErrorKind`） */
+/** 连不上的原因（后端 `network_error::NetworkErrorKind`） */
 export type NetworkErrorKind =
   | "blocked"
   | "refused"

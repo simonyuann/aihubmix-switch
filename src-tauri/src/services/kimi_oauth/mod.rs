@@ -400,7 +400,7 @@ fn network_error(context: &str, endpoint: &str, error: reqwest::Error) -> String
     format!(
         "{context} ({}): {}",
         crate::proxy::http_client::mask_url(endpoint),
-        crate::proxy::error::describe_reqwest_error(error)
+        crate::network_error::describe_reqwest_error(error)
     )
 }
 

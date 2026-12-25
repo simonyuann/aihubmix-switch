@@ -402,8 +402,9 @@ async fn propfind_exists(
         Ok(r) => Ok(r.status().is_success() || r.status() == StatusCode::MULTI_STATUS),
         Err(e) => {
             log::warn!(
-                "[WebDAV] PROPFIND check failed for {}: {e}",
-                redact_url_for_log(url)
+                "[WebDAV] PROPFIND check failed for {}: {}",
+                redact_url_for_log(url),
+                crate::network_error::describe_reqwest_error(e)
             );
             Ok(false)
         }

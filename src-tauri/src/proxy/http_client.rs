@@ -739,7 +739,7 @@ pub(crate) mod test_support {
 mod tests {
     use super::test_support::spawn_ok_server;
     use super::*;
-    use crate::proxy::error::{classify_reqwest_error, NetworkErrorKind};
+    use crate::network_error::{classify_reqwest_error, NetworkErrorKind};
 
     #[test]
     fn aihub_route_policy_is_destination_scoped() {

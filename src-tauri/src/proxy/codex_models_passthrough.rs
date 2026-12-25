@@ -119,7 +119,7 @@ async fn forward(upstream: &str, uri: &Uri, headers: &HeaderMap) -> Option<Respo
         Err(error) => {
             log::warn!(
                 "[Codex] 官方模型列表转发失败，交给 Codex 用自带列表: {}",
-                super::error::describe_reqwest_error(error)
+                crate::network_error::describe_reqwest_error(error)
             );
             return None;
         }

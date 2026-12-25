@@ -59,6 +59,7 @@ mod mcode_config;
 mod mcp;
 pub mod mode;
 mod model_capabilities;
+mod network_error;
 mod omp_config;
 mod openclaw_config;
 mod opencode_config;

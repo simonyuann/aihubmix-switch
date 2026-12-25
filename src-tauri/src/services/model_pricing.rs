@@ -448,7 +448,7 @@ async fn fetch_catalog_json(url: &str, source_label: &str) -> Result<String, Str
         .map_err(|error| {
             format!(
                 "Request to {source_label} failed: {}",
-                crate::proxy::error::describe_reqwest_error(error)
+                crate::network_error::describe_reqwest_error(error)
             )
         })?;
 
@@ -471,7 +471,7 @@ async fn fetch_catalog_json(url: &str, source_label: &str) -> Result<String, Str
     while let Some(chunk) = response.chunk().await.map_err(|error| {
         format!(
             "Failed to read {source_label} response: {}",
-            crate::proxy::error::describe_reqwest_error(error)
+            crate::network_error::describe_reqwest_error(error)
         )
     })? {
         if append_models_dev_chunk(&mut buf, &chunk).is_err() {
