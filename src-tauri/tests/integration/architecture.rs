@@ -202,12 +202,8 @@ fn reversed_dependencies(files: &Inventory, owner: &str, forbidden: &[&str]) -> 
             if !forbidden.iter().any(|target| within(path, target)) {
                 continue;
             }
-            // Only the tool handlers depend on the desktop framework. Account
-            // synchronization shares state without invoking command handlers.
-            if (within(module, "tooling::ipc") && within(path, "tauri"))
-                || (owner == "commands::official_cards_sync"
-                    && within(path, "commands::account_state"))
-            {
+            // The tool handlers alone may depend on the desktop framework.
+            if within(module, "tooling::ipc") && within(path, "tauri") {
                 continue;
             }
             violations.push(format!("{module} -> {path}"));
@@ -330,7 +326,7 @@ fn child_modules_inherit_their_owners_boundaries() {
     let owner = "commands::official_cards_sync";
     let submodule = format!("{owner}::sync");
     let paths = [
-        "commands::account_state::CodexOAuthState",
+        "account_state::CodexOAuthState",
         "commands::codex_oauth::login",
     ]
     .map(String::from);
