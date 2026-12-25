@@ -212,13 +212,6 @@ pub(crate) const OWNER_FIELD: &str = "ccSwitchProviderId";
 /// 供应商层面的字段，写入时复制到每个模型条目（条目自己的同名字段优先）。
 const SHARED_FIELDS: [&str; 4] = ["vendor", "url", "apiKey", "api"];
 
-/// WorkBuddy 官方登录卡（`category: "official"`）：只绑定授权中心里的一个 WorkBuddy 账号，
-/// 卡片「添加」时还原那个号的登录文件（同一时间只有一张在「已添加」）。它不是自定义模型，从不写进 models.json（添加、编辑、
-/// 同步、移除、删除都跳过文件）。
-pub(crate) fn is_official_provider(provider: &crate::provider::Provider) -> bool {
-    provider.has_official_category()
-}
-
 /// WorkBuddy 的 `filePathService.sharedDataPath/auth`。国内版与国际版共享此目录，靠文件名区分。
 pub(crate) fn shared_auth_dir() -> PathBuf {
     system_shared_data_dir().join("auth")

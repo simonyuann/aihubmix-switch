@@ -33,14 +33,9 @@ pub(crate) fn config_file() -> LiveFile {
     LiveFile::private(get_grok_config_path())
 }
 
-/// 官方卡：不写模型表，Grok 回落到内置模型和自带的 xAI 登录。
-pub(crate) fn is_official(provider: &Provider) -> bool {
-    provider.has_official_category()
-}
-
 /// 官方卡绑定的授权中心 xAI 账号：切到这张卡时 Grok CLI 的登录换成这个号。
 pub(crate) fn bound_account(provider: &Provider) -> Option<String> {
-    if !is_official(provider) {
+    if !provider.has_official_category() {
         return None;
     }
     provider
@@ -70,7 +65,7 @@ pub(crate) fn prepare_login(
     manager: &XaiManager,
     target: &Provider,
 ) -> Result<Option<LoginChange>, AppError> {
-    if !is_official(target) {
+    if !target.has_official_category() {
         return Ok(None);
     }
     match bound_account(target) {
@@ -244,7 +239,7 @@ fn prepare_restore(manager: &XaiManager) -> Result<Option<LoginChange>, AppError
 
 /// 供应商要写的模型表。写之前校验，校验不过什么都不写。
 pub(crate) fn projection(provider: &Provider) -> Result<GrokProjection, AppError> {
-    GrokProjection::of(&provider.settings_config, is_official(provider))
+    GrokProjection::of(&provider.settings_config, provider.has_official_category())
 }
 
 /// 上次写进 live 的表。有写入记录就按记录；这台设备上新版还没写过（刚从旧版升级）时，
@@ -257,7 +252,7 @@ pub(crate) fn retired_tables(
     if let Some(written) = state::written(store, app())? {
         return Ok(written.tables);
     }
-    let Some(owner) = live_owner.filter(|owner| !is_official(owner)) else {
+    let Some(owner) = live_owner.filter(|owner| !owner.has_official_category()) else {
         return Ok(Vec::new());
     };
     if let Ok(projection) = projection(owner) {

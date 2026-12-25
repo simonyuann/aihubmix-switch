@@ -2780,6 +2780,18 @@ fn additive_rows_cannot_be_clicked_when_the_config_is_unreadable() {
 }
 
 #[test]
+fn tray_opens_qoder_only_for_the_exact_official_category() {
+    let mut card = provider(serde_json::json!({}), serde_json::json!({}));
+    for category in [None, Some("Official"), Some(" official "), Some("official")] {
+        card.category = category.map(str::to_owned);
+        assert_eq!(
+            provider_opens_app(&AppType::Qoder, &card),
+            category == Some("official")
+        );
+    }
+}
+
+#[test]
 fn official_cards_in_additive_apps_open_the_app_and_are_not_counted_as_models() {
     let db = crate::database::Database::memory().unwrap();
     for app in [AppType::Copilot, AppType::WorkBuddy, AppType::Codebuddy] {

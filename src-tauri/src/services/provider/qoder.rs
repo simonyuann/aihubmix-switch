@@ -34,10 +34,6 @@ pub(crate) fn official_card_id(account_id: &str) -> String {
     format!("{OFFICIAL_PREFIX}{account_id}")
 }
 
-pub(crate) fn is_official(provider: &Provider) -> bool {
-    provider.category.as_deref() == Some("official")
-}
-
 fn bound_account(provider: &Provider) -> Option<String> {
     provider
         .meta
@@ -104,7 +100,7 @@ fn prepare(provider: &mut Provider) -> Result<(), AppError> {
     }
     qoder_models::validate_provider(&provider.id, &provider.settings_config)?;
     provider.in_failover_queue = false;
-    if provider.category.as_deref() == Some("official") {
+    if provider.has_official_category() {
         provider.category = Some("custom".into());
     }
     Ok(())
@@ -140,7 +136,7 @@ pub(super) fn list(state: &AppState) -> Result<IndexMap<String, Provider>, AppEr
             HashSet::new()
         }
     };
-    saved.retain(|id, provider| !is_official(provider) || visible.contains(id));
+    saved.retain(|id, provider| !provider.has_official_category() || visible.contains(id));
     Ok(saved)
 }
 
@@ -164,7 +160,7 @@ fn sync_custom(
         }
     }
     for (id, provider) in saved.iter_mut() {
-        if is_official(provider) {
+        if provider.has_official_category() {
             continue;
         }
         let before = provider.clone();
@@ -277,7 +273,7 @@ pub(super) fn add(
     add_to_live: bool,
 ) -> Result<bool, AppError> {
     let _guard = lock(state);
-    if is_official(&provider) {
+    if provider.has_official_category() {
         return Err(official_managed_in_auth_center());
     }
     prepare(&mut provider)?;
@@ -316,7 +312,7 @@ pub(super) fn update(
             "Qoder provider keys cannot be changed".into(),
         ));
     }
-    if is_official(&existing) {
+    if existing.has_official_category() {
         // 官方卡的名字、备注、图标可以改；绑定的账号和「不写文件」不能改
         provider.category = existing.category.clone();
         provider.settings_config = json!({});
@@ -355,7 +351,7 @@ pub(super) fn delete(state: &AppState, id: &str) -> Result<(), AppError> {
         .db
         .get_provider_by_id(id, &APP)?
         .ok_or_else(|| missing(id))?;
-    if is_official(&existing) {
+    if existing.has_official_category() {
         return Err(official_managed_in_auth_center());
     }
     let edition = qoder_config::current_edition();
@@ -376,7 +372,7 @@ pub(super) fn add_to_live(state: &AppState, id: &str) -> Result<(), AppError> {
         .db
         .get_provider_by_id(id, &APP)?
         .ok_or_else(|| missing(id))?;
-    if is_official(&provider) {
+    if provider.has_official_category() {
         return Err(official_not_in_settings());
     }
     let edition = qoder_config::current_edition();
@@ -401,7 +397,7 @@ pub(super) fn remove(state: &AppState, id: &str) -> Result<(), AppError> {
         .db
         .get_provider_by_id(id, &APP)?
         .ok_or_else(|| missing(id))?;
-    if is_official(&provider) {
+    if provider.has_official_category() {
         return Err(official_not_in_settings());
     }
     let removed = RefCell::new(None);
@@ -433,7 +429,7 @@ pub(crate) fn set_default(state: &AppState, id: &str, model: Option<&str>) -> Re
         .get_provider_by_id(id, &APP)?
         .ok_or_else(|| missing(id))?;
     let edition = qoder_config::current_edition();
-    if is_official(&provider) {
+    if provider.has_official_category() {
         let active = qoder_accounts::saved_accounts(edition)
             .map_err(AppError::Message)?
             .1;
@@ -483,7 +479,7 @@ pub(super) fn switch(state: &AppState, id: &str) -> Result<SwitchResult, AppErro
             .db
             .get_provider_by_id(id, &APP)?
             .ok_or_else(|| missing(id))?;
-        if is_official(&provider) {
+        if provider.has_official_category() {
             return Err(official_not_in_settings());
         }
     }
@@ -503,7 +499,7 @@ pub(crate) fn without_hidden_accounts(
                 .collect()
         })
         .unwrap_or_default();
-    rows.retain(|id, provider| !is_official(provider) || visible.contains(id));
+    rows.retain(|id, provider| !provider.has_official_category() || visible.contains(id));
     rows
 }
 

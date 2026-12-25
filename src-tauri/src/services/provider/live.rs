@@ -821,14 +821,14 @@ pub(crate) fn write_live_snapshot(app_type: &AppType, provider: &Provider) -> Re
         }
         AppType::WorkBuddy => {
             // 官方登录卡只绑定账号，没有模型条目：任何写 live 的路径（全量同步等）都跳过它
-            if crate::workbuddy_config::is_official_provider(provider) {
+            if provider.has_official_category() {
                 return Ok(());
             }
             crate::workbuddy_config::set_provider(&provider.id, &provider.settings_config)?
         }
         AppType::Codebuddy => {
             // 官方登录卡只绑定账号，不是 models.json 里的模型
-            if crate::codebuddy_config::is_official_provider(provider) {
+            if provider.has_official_category() {
                 return Err(AppError::InvalidInput(
                     "CodeBuddy official sign-in cards are not written to models.json".into(),
                 ));

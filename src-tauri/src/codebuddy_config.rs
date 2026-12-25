@@ -124,12 +124,6 @@ fn is_env_reference(value: &str) -> bool {
 /// Auth binding provider for CodeBuddy official sign-in cards (see `services::codebuddy_account`).
 pub(crate) const OFFICIAL_AUTH_PROVIDER: &str = "codebuddy_oauth";
 
-/// A CodeBuddy "official sign-in" card binds one managed CodeBuddy account; using it switches
-/// CodeBuddy's global sign-in. It is never a models.json entry, so live writes skip it.
-pub(crate) fn is_official_provider(provider: &crate::provider::Provider) -> bool {
-    provider.category.as_deref() == Some("official")
-}
-
 /// The managed account an official card is bound to, if any.
 pub(crate) fn official_account_id(provider: &crate::provider::Provider) -> Option<String> {
     provider
@@ -315,9 +309,9 @@ mod tests {
     fn official_cards_resolve_their_bound_account() {
         use crate::provider::Provider;
         let mut card = Provider::with_id("official".into(), "Official".into(), json!({}), None);
-        assert!(!is_official_provider(&card));
+        assert!(!card.has_official_category());
         card.category = Some("official".into());
-        assert!(is_official_provider(&card));
+        assert!(card.has_official_category());
         assert_eq!(official_account_id(&card), None);
 
         let bind = |provider: &str, account: &str| {

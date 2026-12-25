@@ -110,7 +110,7 @@ pub async fn codebuddy_account_open_login_terminal() -> Result<(), String> {
 
 /// 官方登录卡绑定的账号；不是官方卡、没绑账号时说清楚原因。
 fn official_card_account_id(provider: &crate::provider::Provider) -> Result<String, AppError> {
-    if !crate::codebuddy_config::is_official_provider(provider) {
+    if !provider.has_official_category() {
         return Err(AppError::localized(
             "codebuddy.official.not_official",
             "这张卡不是 CodeBuddy 官方登录卡",

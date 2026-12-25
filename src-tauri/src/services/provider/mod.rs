@@ -6223,7 +6223,7 @@ impl ProviderService {
             match crate::workbuddy_config::get_providers() {
                 Ok(native) => {
                     for (id, provider) in &mut saved {
-                        if !crate::workbuddy_config::is_official_provider(provider) {
+                        if !provider.has_official_category() {
                             Self::set_provider_live_config_managed(
                                 provider,
                                 native.contains_key(id),
@@ -6538,9 +6538,7 @@ impl ProviderService {
         let _switch_guard = lock_settled_holding_native(state, &app_type)?;
 
         // WorkBuddy 官方登录卡只存绑定，不进 models.json
-        if app_type == AppType::WorkBuddy
-            && crate::workbuddy_config::is_official_provider(&provider)
-        {
+        if app_type == AppType::WorkBuddy && provider.has_official_category() {
             Self::set_provider_live_config_managed(&mut provider, false);
             state.db.save_provider(&app_type, &provider)?;
             return Ok(true);
@@ -6955,7 +6953,7 @@ impl ProviderService {
                 stored,
                 &provider.settings_config,
                 &editor.base,
-                grok_direct::is_official(&provider),
+                provider.has_official_category(),
                 editor.on_conflict,
             )?;
             provider.settings_config = plan.row_settings;
@@ -7286,9 +7284,7 @@ impl ProviderService {
                 }
                 return Ok(true);
             }
-            if app_type == AppType::WorkBuddy
-                && crate::workbuddy_config::is_official_provider(&provider)
-            {
+            if app_type == AppType::WorkBuddy && provider.has_official_category() {
                 Self::set_provider_live_config_managed(&mut provider, false);
                 state.db.save_provider(&app_type, &provider)?;
                 return Ok(true);
@@ -7677,7 +7673,7 @@ impl ProviderService {
             let workbuddy_official = app_type == AppType::WorkBuddy
                 && existing
                     .as_ref()
-                    .is_some_and(crate::workbuddy_config::is_official_provider);
+                    .is_some_and(Provider::has_official_category);
             if app_type == AppType::WorkBuddy {
                 if !workbuddy_official {
                     crate::workbuddy_config::remove_provider_from_all_editions(id)?;
@@ -7807,7 +7803,7 @@ impl ProviderService {
             && state
                 .db
                 .get_provider_by_id(id, &app_type)?
-                .is_some_and(|provider| crate::codebuddy_config::is_official_provider(&provider))
+                .is_some_and(|provider| provider.has_official_category())
         {
             return Err(Self::codebuddy_official_not_a_model());
         }
@@ -7857,7 +7853,7 @@ impl ProviderService {
 
         if app_type == AppType::WorkBuddy {
             if let Some(mut provider) = state.db.get_provider_by_id(id, &app_type)? {
-                if crate::workbuddy_config::is_official_provider(&provider) {
+                if provider.has_official_category() {
                     Self::set_provider_live_config_managed(&mut provider, false);
                     state.db.save_provider(&app_type, &provider)?;
                     return Ok(());
@@ -8022,9 +8018,7 @@ impl ProviderService {
             .ok_or_else(|| AppError::Message(format!("供应商 {id} 不存在")))?;
         let providers = &rows.readable;
         // WorkBuddy 官方登录卡不写 models.json，卡片的「添加」走账号切换（还原绑定账号的登录文件）
-        if app_type == AppType::WorkBuddy
-            && crate::workbuddy_config::is_official_provider(_provider)
-        {
+        if app_type == AppType::WorkBuddy && _provider.has_official_category() {
             return Err(AppError::localized(
                 "workbuddy.switch.official",
                 "WorkBuddy 官方登录卡不写进模型配置；在供应商列表点这张卡的「添加」会切换到它绑定的账号",
@@ -9166,7 +9160,7 @@ impl ProviderService {
 
     /// CodeBuddy 官方登录卡：绑定一个托管账号，切的是 CodeBuddy 的全局登录，不进 models.json。
     fn is_codebuddy_official(app_type: &AppType, provider: &Provider) -> bool {
-        *app_type == AppType::Codebuddy && crate::codebuddy_config::is_official_provider(provider)
+        *app_type == AppType::Codebuddy && provider.has_official_category()
     }
 
     fn codebuddy_official_not_a_model() -> AppError {
@@ -9330,7 +9324,7 @@ impl ProviderService {
                 crate::mcode_config::validate_provider(&provider.id, &provider.settings_config)?
             }
             // 官方登录卡只存账号绑定，没有模型配置
-            AppType::WorkBuddy if crate::workbuddy_config::is_official_provider(provider) => {
+            AppType::WorkBuddy if provider.has_official_category() => {
                 if !provider.settings_config.is_object() {
                     return Err(AppError::InvalidInput(
                         "WorkBuddy configuration must be a JSON object".into(),
@@ -9341,7 +9335,7 @@ impl ProviderService {
                 crate::workbuddy_config::validate_provider(&provider.settings_config)?
             }
             // 官方登录卡没有模型配置，只绑定账号
-            AppType::Codebuddy if crate::codebuddy_config::is_official_provider(provider) => {}
+            AppType::Codebuddy if provider.has_official_category() => {}
             AppType::Codebuddy => {
                 crate::codebuddy_config::validate_provider(&provider.id, &provider.settings_config)?
             }
@@ -9359,7 +9353,7 @@ impl ProviderService {
                 }
             }
             // 官方账号卡只绑定账号，不写进 settings.json
-            AppType::Qoder if qoder::is_official(provider) => {}
+            AppType::Qoder if provider.has_official_category() => {}
             AppType::Qoder => {
                 crate::qoder_models::validate_provider(&provider.id, &provider.settings_config)?
             }

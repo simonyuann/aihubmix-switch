@@ -26,14 +26,9 @@ use crate::store::AppState;
 pub const AUTH_PROVIDER: &str = "claude_official";
 pub const CONFIG_DIR_ENV: &str = "CLAUDE_CONFIG_DIR";
 
-/// Claude 官方卡（预设标了 `category: "official"`）。
-pub fn is_official(provider: &Provider) -> bool {
-    provider.has_official_category()
-}
-
 /// 官方卡绑定的账号 key；没绑（默认登录）或不是官方卡时为 `None`。
 pub fn bound_account(provider: &Provider) -> Option<String> {
-    if !is_official(provider) {
+    if !provider.has_official_category() {
         return None;
     }
     provider
@@ -176,7 +171,7 @@ pub fn ensure_default_terminal_is_official(db: &Database) -> Result<(), AppError
         crate::mode::current::provider_for(db, &app, crate::mode::current::Purpose::Direct)?
             .and_then(|id| db.get_provider_by_id(&id, &app).ok()?)
     };
-    if in_use.as_ref().is_some_and(is_official) {
+    if in_use.as_ref().is_some_and(Provider::has_official_category) {
         return Ok(());
     }
     Err(AppError::localized(
@@ -228,7 +223,7 @@ pub async fn refresh_live_after_account_change(
     else {
         return Ok(());
     };
-    if !is_official(&provider) {
+    if !provider.has_official_category() {
         return Ok(());
     }
     // 可能要等 Claude Code 的锁、访问钥匙串：别占着异步线程

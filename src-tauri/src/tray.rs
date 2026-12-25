@@ -1977,14 +1977,10 @@ fn provider_entry(
 
 fn provider_opens_app(app: &AppType, provider: &Provider) -> bool {
     match app {
-        AppType::Copilot => {
+        AppType::Copilot => crate::services::provider::copilot_direct::is_official(provider),
+        AppType::WorkBuddy | AppType::Codebuddy | AppType::Qoder => {
             provider.has_official_category()
-                || !crate::copilot_config::is_byok_settings(&provider.settings_config)
         }
-        AppType::WorkBuddy => crate::workbuddy_config::is_official_provider(provider),
-        AppType::Codebuddy => crate::codebuddy_config::is_official_provider(provider),
-        // Qoder 官方账号卡：换号要经授权中心，点了跳到应用页
-        AppType::Qoder => crate::services::provider::qoder::is_official(provider),
         _ => false,
     }
 }
@@ -2035,8 +2031,7 @@ fn added_provider_ids(
         AppType::WorkBuddy => crate::workbuddy_config::get_providers().map(|providers| {
             rows.iter()
                 .filter(|(id, provider)| {
-                    !crate::workbuddy_config::is_official_provider(provider)
-                        && providers.contains_key(*id)
+                    !provider.has_official_category() && providers.contains_key(*id)
                 })
                 .map(|(id, _)| id.clone())
                 .collect()

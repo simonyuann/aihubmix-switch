@@ -23,7 +23,7 @@ use crate::error::AppError;
 use crate::provider::{AuthBinding, AuthBindingSource, Provider, ProviderMeta, UsageScript};
 use crate::store::AppState;
 
-use super::{agy_direct, claude_official, copilot_direct, grok_direct};
+use super::{agy_direct, copilot_direct};
 
 pub(crate) const AUTH_PROVIDER_CLAUDE_OFFICIAL: &str = "claude_official";
 pub(crate) const AUTH_PROVIDER_CODEX_OAUTH: &str = "codex_oauth";
@@ -81,13 +81,12 @@ pub(crate) fn is_official_account_card_id(id: &str) -> bool {
 
 pub(crate) fn is_official_for_app(app_type: &AppType, provider: &Provider) -> bool {
     match app_type {
-        AppType::Claude => claude_official::is_official(provider),
+        AppType::Claude | AppType::GrokBuild | AppType::WorkBuddy | AppType::Codebuddy => {
+            provider.has_official_category()
+        }
         AppType::Codex => provider.is_codex_official_card(),
-        AppType::GrokBuild => grok_direct::is_official(provider),
         AppType::Agy => agy_direct::is_official(provider),
         AppType::Copilot => copilot_direct::is_official(provider),
-        AppType::WorkBuddy => crate::workbuddy_config::is_official_provider(provider),
-        AppType::Codebuddy => crate::codebuddy_config::is_official_provider(provider),
         _ => false,
     }
 }
@@ -569,6 +568,39 @@ mod tests {
             id: id.to_string(),
             login: login.to_string(),
         }
+    }
+
+    #[test]
+    fn official_account_categories_are_exact_and_app_specific() {
+        let mut card = Provider::with_id("account".into(), "Official".into(), json!({}), None);
+        for category in [None, Some("Official"), Some(" official "), Some("official")] {
+            card.category = category.map(str::to_owned);
+            for app in [
+                AppType::Claude,
+                AppType::GrokBuild,
+                AppType::WorkBuddy,
+                AppType::Codebuddy,
+            ] {
+                assert_eq!(
+                    is_official_for_app(&app, &card),
+                    category == Some("official"),
+                    "{app} {category:?}"
+                );
+            }
+            // Qoder has its own account store and does not participate in this dispatcher.
+            assert!(!is_official_for_app(&AppType::Qoder, &card));
+        }
+
+        card.category = None;
+        assert!(is_official_for_app(&AppType::Copilot, &card));
+        card.settings_config = json!({"provider": {}});
+        assert!(!is_official_for_app(&AppType::Copilot, &card));
+        card.meta = Some(ProviderMeta {
+            partner_promotion_key: Some("google-official".into()),
+            ..Default::default()
+        });
+        assert!(is_official_for_app(&AppType::Agy, &card));
+        assert!(!is_official_for_app(&AppType::Claude, &card));
     }
 
     #[test]
