@@ -139,6 +139,7 @@ describe("SkillsStorageSheet", () => {
     m.installed = [{ id: "a" }, { id: "b" }];
     renderDialog();
 
+    expect(screen.getByRole("dialog")).not.toHaveAttribute("aria-describedby");
     const current = radio("skills.storageSheet.locationCcSwitch");
     expect(current).toBeChecked();
     expect(current).toHaveAttribute("name", "skills-storage-location");
@@ -156,6 +157,26 @@ describe("SkillsStorageSheet", () => {
     expect(
       screen.queryByText("skills.storageSheet.moveConfirmTitle"),
     ).not.toBeInTheDocument();
+    expect(m.migrate).not.toHaveBeenCalled();
+  });
+
+  it("announces the move confirmation and returns focus to Move on Escape", async () => {
+    m.installed = [{ id: "a" }];
+    const user = userEvent.setup();
+    renderDialog();
+    await user.click(radio(/skills\.storageSheet\.locationUnified/));
+    const move = moveButton();
+    move.focus();
+    await user.keyboard("{Enter}");
+
+    expect(
+      screen.getByRole("dialog", {
+        name: "skills.storageSheet.moveConfirmTitle",
+      }),
+    ).toHaveAccessibleDescription("skills.storageSheet.moveConfirmBody");
+    expect(screen.getByRole("button", { name: "common.cancel" })).toHaveFocus();
+    await user.keyboard("{Escape}");
+    await waitFor(() => expect(move).toHaveFocus());
     expect(m.migrate).not.toHaveBeenCalled();
   });
 

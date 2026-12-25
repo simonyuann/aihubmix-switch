@@ -1,4 +1,4 @@
-import type { ReactNode } from "react";
+import { useLayoutEffect, useRef, type ReactNode, type RefObject } from "react";
 import { useTranslation } from "react-i18next";
 import { Button } from "@/components/ui/button";
 import {
@@ -9,6 +9,19 @@ import {
 } from "@/components/ui/dialog";
 import { cn } from "@/lib/utils";
 
+function dialogOpener() {
+  const active = document.activeElement;
+  if (!(active instanceof HTMLElement) || active === document.body) return null;
+
+  // A menu item unmounts on selection. Keep its controlling button instead.
+  const menu = active.closest('[role="menu"]');
+  const label = menu?.getAttribute("aria-labelledby");
+  const trigger = label ? document.getElementById(label) : null;
+  return menu?.id && trigger?.getAttribute("aria-controls") === menu.id
+    ? trigger
+    : active;
+}
+
 /** Controlled action dialog with a default maximum width of 480px. */
 export function ActionDialog({
   open,
@@ -17,21 +30,46 @@ export function ActionDialog({
   className,
   children,
   describedBy,
+  returnFocusRef,
 }: {
   open: boolean;
   onOpenChange: (open: boolean) => void;
   width?: number;
   className?: string;
   children: ReactNode;
-  /** ID of the description when the dialog supplies its own lead text. */
-  describedBy?: string;
+  /** Use DialogDescription by default, a custom ID, or null for no lead. */
+  describedBy?: string | null;
+  /** Use a stable target when async work can blur the opener before mount. */
+  returnFocusRef?: RefObject<HTMLElement | null>;
 }) {
+  const opener = useRef<HTMLElement | null>(null);
+  useLayoutEffect(() => {
+    // Capture before the portal mounts its autoFocus controls.
+    if (open) opener.current = returnFocusRef?.current ?? dialogOpener();
+  }, [open, returnFocusRef]);
+
   return (
     <Dialog open={open} onOpenChange={onOpenChange}>
       {open && (
         <DialogContent
           zIndex="alert"
-          aria-describedby={describedBy}
+          {...(describedBy !== undefined && {
+            "aria-describedby": describedBy ?? undefined,
+          })}
+          onCloseAutoFocus={(event) => {
+            // A new dialog may have focus by the time Radix calls this.
+            if (document.activeElement !== document.body) return;
+            const target = opener.current;
+            opener.current = null;
+            if (
+              !target?.isConnected ||
+              target.closest('[inert], [aria-hidden="true"], :disabled')
+            ) {
+              return;
+            }
+            event.preventDefault();
+            target.focus({ preventScroll: true });
+          }}
           style={{ maxWidth: width }}
           className={cn(
             "max-h-[calc(100vh-48px)] gap-4 rounded-dialog border-border bg-surface p-6 text-fg-1 shadow-v7-lg sm:rounded-dialog",

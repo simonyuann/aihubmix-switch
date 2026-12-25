@@ -155,6 +155,7 @@ export function SkillsStorageSheet({
     <>
       <ActionDialog
         open={open}
+        describedBy={null}
         onOpenChange={(next) => {
           if (!next && isMigrating) return;
           onOpenChange(next);

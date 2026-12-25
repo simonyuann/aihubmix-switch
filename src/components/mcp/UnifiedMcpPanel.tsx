@@ -21,7 +21,7 @@ import {
   DropdownMenuSeparator,
   DropdownMenuTrigger,
 } from "@/components/ui/dropdown-menu";
-import { DialogTitle } from "@/components/ui/dialog";
+import { DialogDescription, DialogTitle } from "@/components/ui/dialog";
 import { HoverTip } from "@/components/ui/hover-tip";
 import { AppPageHeader } from "@/components/shell/AppPageHeader";
 import { APP_DISPLAY_NAME } from "@/components/shell/AppGlyph";
@@ -1283,14 +1283,16 @@ const UnifiedMcpPanel: React.FC<UnifiedMcpPanelProps> = ({
               <DialogTitle className="text-section">
                 {t("mcpPage.import.title")}
               </DialogTitle>
-              <p id="mcp-import-lead" className="m-0 text-body">
-                {importReport.added.length
-                  ? t("mcpPage.import.added", {
-                      count: importReport.added.length,
-                      names: importReport.added.join(listSeparator),
-                    })
-                  : t("mcpPage.import.none")}
-              </p>
+              <DialogDescription className="m-0 text-body text-fg-1">
+                <span id="mcp-import-lead">
+                  {importReport.added.length
+                    ? t("mcpPage.import.added", {
+                        count: importReport.added.length,
+                        names: importReport.added.join(listSeparator),
+                      })
+                    : t("mcpPage.import.none")}
+                </span>
+              </DialogDescription>
               {importReport.hadExisting && (
                 <p className="m-0 text-body text-fg-2">
                   {t("mcpPage.import.sameName")}

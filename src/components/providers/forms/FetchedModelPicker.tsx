@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 import { useQuery } from "@tanstack/react-query";
 import { useTranslation } from "react-i18next";
 import { Download, ListChecks, Loader2, RefreshCw } from "lucide-react";
@@ -72,6 +72,7 @@ export function FetchedModelPicker({
 }: FetchedModelPickerProps) {
   const { t } = useTranslation();
   const [open, setOpen] = useState(false);
+  const triggerRef = useRef<HTMLButtonElement>(null);
   // 点按钮发起的拉取：结束时拿到新列表才打开弹窗（预检失败、出错、空列表都不打开）
   const [awaiting, setAwaiting] = useState<FetchedModel[] | null>(null);
 
@@ -91,6 +92,7 @@ export function FetchedModelPicker({
   return (
     <>
       <Button
+        ref={triggerRef}
         type="button"
         variant="outline"
         size="sm"
@@ -111,7 +113,12 @@ export function FetchedModelPicker({
       </Button>
 
       {/* 弹窗内容只在打开时挂载：每次打开按当时的列表重新起草勾选 */}
-      <ActionDialog open={open} width={560} onOpenChange={setOpen}>
+      <ActionDialog
+        open={open}
+        width={560}
+        onOpenChange={setOpen}
+        returnFocusRef={triggerRef}
+      >
         <FetchedModelPickerBody
           models={models}
           configuredModelIds={configuredModelIds}

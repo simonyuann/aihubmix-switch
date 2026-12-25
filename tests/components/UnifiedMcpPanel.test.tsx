@@ -712,6 +712,27 @@ describe("UnifiedMcpPanel", () => {
     expect(screen.getByTestId("mcp-drawer")).toHaveTextContent("serena");
   });
 
+  it("returns keyboard focus to the row menu after cancelling deletion", async () => {
+    mocks.serversMap = {
+      serena: makeServer("serena", { apps: { claude: true } }),
+    };
+    renderPanel();
+    const user = userEvent.setup();
+    const trigger = screen.getByRole("button", { name: "mcpPage.rowMoreAria" });
+    trigger.focus();
+    await user.keyboard("{Enter}");
+    const remove = await screen.findByRole("menuitem", {
+      name: "mcpPage.deleteEllipsis",
+    });
+    await user.keyboard("{End}");
+    await waitFor(() => expect(remove).toHaveFocus());
+    await user.keyboard("{Enter}");
+    expect(screen.getByRole("button", { name: "common.cancel" })).toHaveFocus();
+    await user.keyboard("{Escape}");
+    await waitFor(() => expect(trigger).toHaveFocus());
+    expect(mocks.deleteServer).not.toHaveBeenCalled();
+  });
+
   it("deletes after confirming in the dialog", async () => {
     mocks.serversMap = {
       serena: makeServer("serena", { apps: { claude: true } }),
@@ -723,7 +744,9 @@ describe("UnifiedMcpPanel", () => {
     await userEvent.click(
       await screen.findByRole("menuitem", { name: "mcpPage.deleteEllipsis" }),
     );
-    expect(screen.getByText("mcpPage.deleteBodyApps")).toBeInTheDocument();
+    expect(screen.getByRole("dialog")).toHaveAccessibleDescription(
+      "mcpPage.deleteBodyApps",
+    );
     await userEvent.click(
       screen.getByRole("button", { name: "common.delete" }),
     );
@@ -732,7 +755,11 @@ describe("UnifiedMcpPanel", () => {
     );
   });
 
-  it("reports which servers an import added", async () => {
+  it("reports which servers an import added", async ({ onTestFinished }) => {
+    const warn = vi.spyOn(console, "warn");
+    onTestFinished(() => {
+      warn.mockRestore();
+    });
     mocks.serversMap = {};
     mocks.refetch.mockResolvedValue({
       data: {
@@ -750,7 +777,11 @@ describe("UnifiedMcpPanel", () => {
     expect(mocks.importServers).toHaveBeenCalled();
     expect(screen.getByText("mcpPage.import.added")).toBeInTheDocument();
     const report = screen.getByRole("dialog", { name: "mcpPage.import.title" });
+    expect(report).toHaveAttribute("aria-describedby", "mcp-import-lead");
     expect(report).toHaveAccessibleDescription("mcpPage.import.added");
+    expect(warn).not.toHaveBeenCalledWith(
+      expect.stringContaining("Missing `Description`"),
+    );
     const files = within(report).getByRole("button", {
       name: "mcpPage.import.filesTitle",
     });
@@ -800,6 +831,20 @@ describe("MCP local discovery", () => {
     mocks.refetch.mockReset().mockResolvedValue({ data: mocks.serversMap });
   });
 
+  it("returns to the discovery button when review is cancelled", async () => {
+    renderPanel();
+    const review = screen.getByRole("button", {
+      name: "mcpPage.discovery.review",
+    });
+    await userEvent.click(review);
+    expect(screen.getByRole("dialog")).toHaveAccessibleDescription(
+      "mcpPage.discovery.dialogLead",
+    );
+    await userEvent.keyboard("{Escape}");
+    await waitFor(() => expect(review).toHaveFocus());
+    expect(mocks.importServers).not.toHaveBeenCalled();
+  });
+
   it("discovers local MCPs and imports only the ones ticked in the dialog", async () => {
     renderPanel();
     expect(screen.getByText("mcpPage.discovery.available")).toBeInTheDocument();
@@ -825,6 +870,9 @@ describe("MCP local discovery", () => {
       expect(mocks.importServers).toHaveBeenCalledWith(["alpha-local"]),
     );
     await waitFor(() => expect(mocks.refetch).toHaveBeenCalled());
+    expect(
+      await screen.findByRole("button", { name: "mcpPage.import.ok" }),
+    ).toHaveFocus();
   });
 
   it("hides the notice after Ignore until the unmanaged list changes", async () => {

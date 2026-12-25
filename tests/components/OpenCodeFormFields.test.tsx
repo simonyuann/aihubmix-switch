@@ -206,20 +206,24 @@ describe("OpenCodeFormFields", () => {
   });
 
   it("discards unchecked and checked models when the picker is cancelled", async () => {
+    const user = userEvent.setup();
     vi.mocked(fetchModelsForConfig).mockResolvedValue([
       { id: "kimi-k2", ownedBy: null },
       { id: "model-a", ownedBy: null },
     ]);
     const { props } = renderOpenCodeForm();
-    fireEvent.click(screen.getByRole("button", { name: FETCH }));
+    const trigger = screen.getByRole("button", { name: FETCH });
+    await user.click(trigger);
 
     let dialog = await screen.findByRole("dialog");
+    expect(dialog).toHaveAccessibleDescription("providerForm.modelPicker.lead");
     fireEvent.click(within(dialog).getByRole("checkbox", { name: "kimi-k2" }));
     fireEvent.click(within(dialog).getByRole("checkbox", { name: "model-a" }));
-    fireEvent.click(within(dialog).getByRole("button", { name: CANCEL }));
+    await user.click(within(dialog).getByRole("button", { name: CANCEL }));
+    await waitFor(() => expect(trigger).toHaveFocus());
     expect(props.onModelsChange).not.toHaveBeenCalled();
 
-    fireEvent.click(screen.getByRole("button", { name: PICK }));
+    await user.keyboard("{Enter}");
     dialog = await screen.findByRole("dialog");
     expect(
       within(dialog).getByRole("checkbox", { name: "kimi-k2" }),
@@ -227,6 +231,10 @@ describe("OpenCodeFormFields", () => {
     expect(
       within(dialog).getByRole("checkbox", { name: "model-a" }),
     ).not.toBeChecked();
+    await user.keyboard("{Escape}");
+    await waitFor(() => expect(trigger).toHaveFocus());
+    expect(props.onModelsChange).not.toHaveBeenCalled();
+    expect(fetchModelsForConfig).toHaveBeenCalledTimes(1);
   });
 
   it("does not submit the provider form when Enter is pressed in the model search", async () => {
