@@ -33,3 +33,6 @@ Review reproduced a second stale write on a refetch that reused the query instan
 ### Q1. Cache ownership
 
 OpenCode, OpenClaw, Hermes, ZCode and Qoder now define their refresh policies in `lib/query`. The queries also own the Qoder and CodeBuddy snapshot types that were previously declared by a component. Tool-specific refresh scopes stay separate. The library boundary test uses the actual TypeScript aliases and checks static, type and literal dynamic imports. The original seven hook imports, session view import and two reverse type dependencies are gone. All 76 targeted tests passed, including provider list, Qoder and architecture.
+### Q2c. Interrupted reads
+
+A review of cancellation found that the first partial snapshot could be fresh for 30 seconds after the last observer left. Three red cases reproduced an immediate reopen, messages after completion or fallback, and callbacks past the grace timer. Partial reads now refetch on reopen, complete reads retain the original freshness window and the loader ignores callbacks after the terminal state. Both affected suites passed, 58 cases.

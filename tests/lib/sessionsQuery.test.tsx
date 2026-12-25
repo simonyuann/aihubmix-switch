@@ -193,12 +193,32 @@ describe("loadTranscript", () => {
     vi.useFakeTimers();
     try {
       api.streamMessages.mockImplementation(streamOf([header]));
-      const pending = loadTranscript("claude", "/a");
+      const progress = vi.fn();
+      const pending = loadTranscript("claude", "/a", progress);
       await vi.advanceTimersByTimeAsync(TRANSCRIPT_DONE_GRACE_MS);
       await expect(pending).resolves.toMatchObject({ header, done: true });
+      api.streamMessages.mock.calls[0][2]({ type: "done" });
+      expect(progress).toHaveBeenCalledTimes(1);
     } finally {
       vi.useRealTimers();
     }
+  });
+
+  it("ignores native callbacks after a terminal chunk or fallback", async () => {
+    const progress = vi.fn();
+    api.streamMessages
+      .mockImplementationOnce(streamOf([{ type: "done" }, header]))
+      .mockImplementationOnce(streamOf([], new Error("unknown command")));
+    api.getMessages.mockResolvedValueOnce([message("fallback")]);
+    await expect(
+      loadTranscript("claude", "/a", progress),
+    ).resolves.toMatchObject({
+      done: true,
+      header: null,
+    });
+    await loadTranscript("claude", "/a", progress);
+    api.streamMessages.mock.calls[1][2](header);
+    expect(progress).toHaveBeenCalledTimes(1);
   });
 
   it("后端先推 Error 再 reject：抛出该错误，不回退", async () => {
@@ -232,6 +252,43 @@ describe("loadTranscript", () => {
 });
 
 describe("useSessionTranscript", () => {
+  it("resumes an interrupted read immediately and keeps complete reads fresh", async () => {
+    let finish!: () => void;
+    api.streamMessages
+      .mockImplementationOnce(
+        (_p, _s, send) =>
+          new Promise<void>((resolve) => {
+            send(header);
+            finish = resolve;
+          }),
+      )
+      .mockImplementationOnce(
+        streamOf([
+          { type: "messages", start: 0, messages: [message("complete")] },
+          { type: "done" },
+        ]),
+      );
+    const client = newClient();
+    const open = () =>
+      renderHook(() => useSessionTranscript("claude", "/a"), {
+        wrapper: wrapperWith(client),
+      });
+    const first = open();
+    await waitFor(() => expect(first.result.current.header).toEqual(header));
+    first.unmount();
+    const second = open();
+    act(() => {
+      api.streamMessages.mock.calls[0][2]({ type: "done" });
+      finish();
+    });
+    await waitFor(() => expect(client.isFetching()).toBe(0));
+    expect(api.streamMessages).toHaveBeenCalledTimes(2);
+    second.unmount();
+    const reopened = open();
+    expect(reopened.result.current.messages).toEqual([message("complete")]);
+    expect(api.streamMessages).toHaveBeenCalledTimes(2);
+  });
+
   it("ignores the previous channel when refetch reuses the same query", async () => {
     let late!: (chunk: TranscriptChunk) => void;
     let finish!: () => void;

@@ -88,7 +88,9 @@ export const loadTranscript = async (
 ): Promise<TranscriptState> => {
   let state = EMPTY_TRANSCRIPT;
   let received = false;
+  let closed = false;
   let failure: unknown;
+  let timer: ReturnType<typeof setTimeout> | undefined;
   let settle: () => void = () => {};
   const finished = new Promise<void>((resolve) => {
     settle = resolve;
@@ -96,6 +98,8 @@ export const loadTranscript = async (
 
   try {
     await sessionsApi.streamMessages(providerId, sourcePath, (chunk) => {
+      // A native channel can keep sending after Done, fallback or timeout.
+      if (closed || state.done || failure) return;
       received = true;
       try {
         state = applyTranscriptChunk(state, chunk);
@@ -107,21 +111,23 @@ export const loadTranscript = async (
       onProgress?.(state);
       if (state.done) settle();
     });
+    if (!state.done && !failure) {
+      await Promise.race([
+        finished,
+        new Promise<void>((resolve) => {
+          timer = setTimeout(resolve, TRANSCRIPT_DONE_GRACE_MS);
+        }),
+      ]);
+    }
+    if (failure) throw failure;
+    return { ...state, done: true };
   } catch (error) {
     if (!received) return loadTranscriptOnce(providerId, sourcePath);
     throw error;
+  } finally {
+    closed = true;
+    clearTimeout(timer);
   }
-
-  let timer: ReturnType<typeof setTimeout> | undefined;
-  await Promise.race([
-    finished,
-    new Promise<void>((resolve) => {
-      timer = setTimeout(resolve, TRANSCRIPT_DONE_GRACE_MS);
-    }),
-  ]);
-  clearTimeout(timer);
-  if (failure) throw failure;
-  return { ...state, done: true };
 };
 
 export interface SessionTranscriptResult {
@@ -158,7 +164,8 @@ export const useSessionTranscript = (
       });
     },
     enabled: Boolean(providerId && sourcePath),
-    staleTime: 30 * 1000,
+    // Reopening an interrupted read must request its missing chunks.
+    staleTime: (query) => (query.state.data?.done ? 30_000 : 0),
   });
   const data = query.data ?? EMPTY_TRANSCRIPT;
   return {
