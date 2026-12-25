@@ -50,12 +50,12 @@ use super::{
     server::ProxyState,
     sse::{strip_sse_field, SseBlocks},
     types::*,
-    usage::parser::TokenUsage,
     ProxyError,
 };
 use crate::app_config::AppType;
 use crate::database::PRICING_SOURCE_REQUEST;
 use crate::provider_kind::ProviderKind;
+use crate::usage::TokenUsage;
 use axum::{extract::State, http::StatusCode, response::IntoResponse, Json};
 use bytes::Bytes;
 use futures::StreamExt;

@@ -1104,7 +1104,7 @@ fn test_request_logs_report_fresh_input_like_the_summary() -> Result<(), AppErro
 fn test_backfill_deducts_cache_read_for_grokbuild_total_rows() -> Result<(), AppError> {
     // 回归：回填侧的 cache-inclusive 判定曾硬编码 codex|gemini 漏掉
     // grokbuild，导致 TOTAL 行按全量 input 计价、cache_read 双算。
-    // 判定收敛到 database::usage::tokens::is_cache_inclusive_app 后按 450 fresh 计价。
+    // 判定收敛到 usage::is_cache_inclusive_app 后按 450 fresh 计价。
     let db = Database::memory()?;
     {
         let conn = lock_conn!(db.conn);

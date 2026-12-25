@@ -1856,7 +1856,7 @@ mod tests {
         });
 
         let result = openai_to_anthropic(input).unwrap();
-        let usage = crate::proxy::usage::parser::TokenUsage::from_claude_response(&result)
+        let usage = crate::usage::TokenUsage::from_claude_response(&result)
             .expect("converted Anthropic response should parse usage");
 
         assert_eq!(

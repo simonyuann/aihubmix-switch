@@ -2,7 +2,7 @@
 //! https://developers.openai.com/api/docs/models/gpt-6.3-astra
 //! https://openai.com/api-fast-mode/
 
-use super::calculator::ModelPricing;
+use crate::usage::ModelPricing;
 use rust_decimal::Decimal;
 use serde_json::Value;
 

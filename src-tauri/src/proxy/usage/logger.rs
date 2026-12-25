@@ -1,12 +1,13 @@
 //! Usage Logger - 记录 API 请求使用情况
 
-use super::calculator::{CostBreakdown, CostCalculator, ModelPricing};
-use super::parser::TokenUsage;
 use crate::app_config::AppType;
 use crate::database::usage::pricing::is_placeholder_pricing_model;
 use crate::database::usage::tokens::{INPUT_TOKEN_SEMANTICS_FRESH, INPUT_TOKEN_SEMANTICS_TOTAL};
 use crate::database::{Database, PRICING_SOURCE_REQUEST, PRICING_SOURCE_RESPONSE};
 use crate::error::AppError;
+use crate::usage::{
+    is_cache_inclusive_app, CostBreakdown, CostCalculator, ModelPricing, TokenUsage,
+};
 use rusqlite::OptionalExtension;
 use rust_decimal::Decimal;
 use sha2::{Digest, Sha256};
@@ -135,12 +136,11 @@ impl<'a> UsageLogger<'a> {
             };
 
         let created_at = chrono::Utc::now().timestamp();
-        let input_token_semantics =
-            if crate::database::usage::tokens::is_cache_inclusive_app(log.app_type.as_str()) {
-                INPUT_TOKEN_SEMANTICS_TOTAL
-            } else {
-                INPUT_TOKEN_SEMANTICS_FRESH
-            };
+        let input_token_semantics = if is_cache_inclusive_app(log.app_type.as_str()) {
+            INPUT_TOKEN_SEMANTICS_TOTAL
+        } else {
+            INPUT_TOKEN_SEMANTICS_FRESH
+        };
         let semantic = UsageSemantic::from_log(log, input_token_semantics);
         let existing = Self::load_existing_semantic(&conn, &log.request_id)?;
 
@@ -370,12 +370,10 @@ impl<'a> UsageLogger<'a> {
             );
         }
 
-        let has_usage = usage.input_tokens > 0
-            || usage.output_tokens > 0
-            || usage.cache_read_tokens > 0
-            || usage.cache_creation_tokens > 0;
-
-        if pricing.is_none() && has_usage && !is_placeholder_pricing_model(&pricing_model) {
+        if pricing.is_none()
+            && usage.has_billable_tokens()
+            && !is_placeholder_pricing_model(&pricing_model)
+        {
             log::warn!("[USG-002] 模型定价未找到，成本将记录为 0: {pricing_model}");
         }
 

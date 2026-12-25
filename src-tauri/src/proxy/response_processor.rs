@@ -13,10 +13,10 @@ use super::{
     },
     server::ProxyState,
     sse::{strip_sse_field, SseBuffer},
-    usage::parser::TokenUsage,
     ProxyError,
 };
 use crate::database::PRICING_SOURCE_REQUEST;
+use crate::usage::TokenUsage;
 use axum::http::HeaderMap;
 use axum::response::{IntoResponse, Response};
 use bytes::Bytes;
@@ -2495,7 +2495,6 @@ mod tests {
     #[tokio::test]
     async fn gemini_sse_stream_feeds_collector_and_parses_usage() {
         use crate::proxy::handler_config::GEMINI_PARSER_CONFIG;
-        use crate::proxy::usage::parser::TokenUsage;
         use futures::StreamExt;
 
         let sse_body = concat!(

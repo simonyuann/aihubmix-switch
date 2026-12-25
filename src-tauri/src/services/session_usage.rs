@@ -13,8 +13,10 @@ use crate::database::usage::dedup::{has_matching_proxy_usage_log, DedupKey};
 use crate::database::usage::pricing::find_model_pricing;
 use crate::database::{lock_conn, Database};
 use crate::error::AppError;
-use crate::proxy::usage::calculator::{CostCalculator, ModelPricing};
-use crate::proxy::usage::parser::{claude_cache_creation_1h_tokens, TokenUsage};
+use crate::usage::{
+    claude_cache_creation_1h_tokens, CostCalculator, ModelPricing, TokenUsage,
+    SESSION_REQUEST_ID_PREFIX,
+};
 use rusqlite::OptionalExtension;
 use rust_decimal::Decimal;
 use serde::{Deserialize, Serialize};
@@ -1058,11 +1060,7 @@ fn sync_single_file(
     let mut pricing_cache = SessionPricingCache::default();
 
     for (msg, timing) in messages.values() {
-        let request_id = format!(
-            "{}{}",
-            crate::proxy::usage::parser::SESSION_REQUEST_ID_PREFIX,
-            msg.message_id
-        );
+        let request_id = format!("{SESSION_REQUEST_ID_PREFIX}{}", msg.message_id);
 
         match upsert_session_log_entry_on_conn(&tx, &request_id, msg, *timing, &mut pricing_cache) {
             // 补全已有的行也算进 imported：数据变了，界面要跟着刷新
@@ -2298,10 +2296,7 @@ mod tests {
             let conn = lock_conn!(db.conn);
             let msg_x_rows: i64 = conn.query_row(
                 "SELECT COUNT(*) FROM proxy_request_logs WHERE request_id = ?1",
-                rusqlite::params![format!(
-                    "{}msg_x",
-                    crate::proxy::usage::parser::SESSION_REQUEST_ID_PREFIX
-                )],
+                rusqlite::params![format!("{SESSION_REQUEST_ID_PREFIX}msg_x")],
                 |row| row.get(0),
             )?;
             assert_eq!(msg_x_rows, 0, "重写内容不得入库");
@@ -2362,10 +2357,7 @@ mod tests {
         let conn = lock_conn!(db.conn);
         let msg_a_rows: i64 = conn.query_row(
             "SELECT COUNT(*) FROM proxy_request_logs WHERE request_id = ?1",
-            rusqlite::params![format!(
-                "{}msg_a",
-                crate::proxy::usage::parser::SESSION_REQUEST_ID_PREFIX
-            )],
+            rusqlite::params![format!("{SESSION_REQUEST_ID_PREFIX}msg_a")],
             |row| row.get(0),
         )?;
         drop(conn);

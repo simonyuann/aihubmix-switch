@@ -1,7 +1,7 @@
 //! Resolve stored usage prices from SQLite or a per-query catalog.
 
 use crate::error::AppError;
-use crate::proxy::usage::calculator::ModelPricing;
+use crate::usage::ModelPricing;
 use rusqlite::{Connection, OptionalExtension};
 use std::collections::{HashMap, VecDeque};
 use std::str::FromStr;

@@ -14,12 +14,12 @@ use crate::{
         Database,
     },
     error::AppError,
-    proxy::usage::{calculator::CostCalculator, parser::TokenUsage},
     qoder_config::QoderEdition,
     services::session_usage::{
         metadata_modified_nanos, parse_timestamp_millis, update_sync_state_on_conn,
         SessionSyncResult,
     },
+    usage::{CostCalculator, TokenUsage},
 };
 use rust_decimal::Decimal;
 use serde_json::Value;

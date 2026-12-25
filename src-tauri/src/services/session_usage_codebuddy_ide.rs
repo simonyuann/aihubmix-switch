@@ -24,11 +24,11 @@
 use crate::database::usage::tokens::INPUT_TOKEN_SEMANTICS_FRESH;
 use crate::database::{lock_conn, Database};
 use crate::error::AppError;
-use crate::proxy::usage::parser::TokenUsage;
 use crate::services::{
     session_usage::{metadata_modified_nanos, update_sync_state_on_conn, SessionSyncResult},
     session_usage_codebuddy::{costs, strip_custom_prefix},
 };
+use crate::usage::TokenUsage;
 use serde_json::Value;
 use std::{
     collections::HashSet,

@@ -5,8 +5,7 @@ use crate::app_config::AppType;
 use crate::database::usage::pricing::find_model_pricing;
 use crate::database::usage::tokens::INPUT_TOKEN_SEMANTICS_FRESH;
 use crate::live::engine::DeviceStore;
-use crate::proxy::usage::calculator::{CostCalculator, ModelPricing};
-use crate::proxy::usage::parser::TokenUsage;
+use crate::usage::{CostCalculator, ModelPricing, TokenUsage};
 use crate::{
     database::{lock_conn, Database},
     error::AppError,

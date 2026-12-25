@@ -21,12 +21,11 @@ use crate::database::usage::pricing::find_model_pricing;
 use crate::database::usage::tokens::INPUT_TOKEN_SEMANTICS_FRESH;
 use crate::database::{lock_conn, Database};
 use crate::error::AppError;
-use crate::proxy::usage::calculator::ModelPricing;
-use crate::proxy::usage::parser::TokenUsage;
 use crate::services::session_usage::{
     cost_columns, metadata_modified_nanos, update_sync_state_on_conn, SessionSyncResult,
     SyncCursors,
 };
+use crate::usage::{ModelPricing, TokenUsage};
 use crate::zcode_config::get_zcode_usage_db_path;
 use rust_decimal::Decimal;
 use std::collections::{HashMap, HashSet};

@@ -88,6 +88,7 @@ mod tray;
 #[cfg(target_os = "windows")]
 mod tray_compat;
 mod tray_panel;
+mod usage;
 mod usage_events;
 mod usage_script;
 mod window_fit;

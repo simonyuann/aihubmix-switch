@@ -7,7 +7,7 @@
 //! - Gemini API (非流式和流式)
 
 use crate::proxy::providers::transform::chat_completion_body;
-use serde::{Deserialize, Serialize};
+use crate::usage::{claude_cache_creation_1h_tokens, TokenUsage, SESSION_REQUEST_ID_PREFIX};
 use serde_json::Value;
 
 fn openai_cache_read_tokens(usage: &Value) -> u32 {
@@ -40,17 +40,6 @@ fn openai_cache_write_tokens(usage: &Value) -> u32 {
         .unwrap_or(0) as u32
 }
 
-/// Claude usage 中按 1 小时 TTL 写入的缓存 token（`cache_creation_input_tokens` 的子集）
-pub(crate) fn claude_cache_creation_1h_tokens(usage: &Value) -> u32 {
-    usage
-        .pointer("/cache_creation/ephemeral_1h_input_tokens")
-        .and_then(Value::as_u64)
-        .unwrap_or(0) as u32
-}
-
-/// Session 日志 request_id 前缀，与 `session_usage.rs` 中的格式保持一致
-pub const SESSION_REQUEST_ID_PREFIX: &str = "session:";
-
 /// Claude Code and Claude Desktop share Claude message ids with the session
 /// importer, so both use the bare `session:{message_id}` namespace. Other
 /// apps retain app/provider scoping to avoid collisions between upstreams.
@@ -80,24 +69,6 @@ fn gemini_token_count(value: &Value) -> Option<u32> {
         .map(|n| n as u32)
 }
 
-/// Token 使用量统计
-#[derive(Debug, Clone, Default, Serialize, Deserialize)]
-pub struct TokenUsage {
-    pub input_tokens: u32,
-    pub output_tokens: u32,
-    pub cache_read_tokens: u32,
-    pub cache_creation_tokens: u32,
-    /// `cache_creation_tokens` 中按 1 小时 TTL 写入的部分（Claude 单独计价）
-    pub cache_creation_1h_tokens: u32,
-    /// 从响应中提取的实际模型名称（如果可用）
-    pub model: Option<String>,
-    /// 从响应中提取的消息 ID（用于跨源去重）
-    ///
-    /// Claude API: `msg_xxx`，与 session JSONL 中的 `message.id` 一致
-    #[serde(skip)]
-    pub message_id: Option<String>,
-}
-
 impl TokenUsage {
     /// 生成稳定 request_id。Claude 不加作用域，以便继续与 session JSONL 的
     /// `session:{message_id}` 主键收敛；其他协议加入 app/provider 作用域，避免
@@ -112,18 +83,6 @@ impl TokenUsage {
                 None => format!("{SESSION_REQUEST_ID_PREFIX}{message_id}"),
             })
             .unwrap_or_else(|| uuid::Uuid::new_v4().to_string())
-    }
-
-    /// 是否产生了任一计费维度的 token。
-    ///
-    /// 用于在写入前过滤全 0 的空 usage：当 OpenAI 兼容上游在流式下省略 usage 时，
-    /// 转换器会合成一个全 0 的终止事件，若无 message_id 则 `dedup_request_id`
-    /// 退化为随机 UUID，导致每笔请求插入一条无意义的空行、虚增请求数。
-    pub fn has_billable_tokens(&self) -> bool {
-        self.input_tokens > 0
-            || self.output_tokens > 0
-            || self.cache_read_tokens > 0
-            || self.cache_creation_tokens > 0
     }
 }
 
@@ -663,6 +622,51 @@ mod tests {
     }
 
     #[test]
+    fn test_claude_1h_cache_writes_billed_at_1h_rate() {
+        use crate::usage::{CostCalculator, ModelPricing};
+        use rust_decimal::Decimal;
+        use std::str::FromStr;
+
+        // Claude Opus 4.8：5m 缓存写入 $6.25/M，1h 缓存写入 $10/M（输入价的 2 倍）
+        let pricing = ModelPricing::from_strings("5", "25", "0.50", "6.25").unwrap();
+        let usage = serde_json::json!({
+            "input_tokens": 2,
+            "output_tokens": 1,
+            "cache_read_input_tokens": 0,
+            "cache_creation_input_tokens": 1000,
+            "cache_creation": {
+                "ephemeral_5m_input_tokens": 400,
+                "ephemeral_1h_input_tokens": 600
+            }
+        });
+        let response = serde_json::json!({ "model": "claude-opus-4-8", "usage": usage });
+        let events = [
+            serde_json::json!({
+                "type": "message_start",
+                "message": { "model": "claude-opus-4-8", "usage": usage }
+            }),
+            serde_json::json!({ "type": "message_delta", "usage": { "output_tokens": 5 } }),
+        ];
+
+        for parsed in [
+            TokenUsage::from_claude_response(&response),
+            TokenUsage::from_claude_stream_events(&events),
+        ] {
+            let cost = CostCalculator::calculate_for_app(
+                "claude",
+                &parsed.unwrap(),
+                &pricing,
+                Decimal::ONE,
+            );
+            // 400 × 6.25 / 1M + 600 × 10 / 1M = 0.0085
+            assert_eq!(
+                cost.cache_creation_cost,
+                Decimal::from_str("0.0085").unwrap()
+            );
+        }
+    }
+
+    #[test]
     fn test_claude_response_parsing() {
         let response = json!({
             "model": "claude-sonnet-4-20250514",
@@ -680,25 +684,6 @@ mod tests {
         assert_eq!(usage.cache_read_tokens, 20);
         assert_eq!(usage.cache_creation_tokens, 10);
         assert_eq!(usage.model, Some("claude-sonnet-4-20250514".to_string()));
-    }
-
-    #[test]
-    fn test_has_billable_tokens_gates_empty_usage() {
-        // 全 0 usage（如上游省略 usage 时合成的全 0 终止事件）不应计费——
-        // 这是 Codex 流式空行多记修复（D）的闸门依据。
-        assert!(!TokenUsage::default().has_billable_tokens());
-        // 仅有 cache_read 也属于真实计费 token，必须计入。
-        let only_cache = TokenUsage {
-            cache_read_tokens: 100,
-            ..Default::default()
-        };
-        assert!(only_cache.has_billable_tokens());
-        let normal = TokenUsage {
-            input_tokens: 10,
-            output_tokens: 5,
-            ..Default::default()
-        };
-        assert!(normal.has_billable_tokens());
     }
 
     #[test]

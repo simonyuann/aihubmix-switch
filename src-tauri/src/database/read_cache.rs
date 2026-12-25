@@ -6,9 +6,7 @@ use super::usage::logs::LogCountCache;
 use super::usage::pricing::{parse_pricing_row, PricingLookup};
 use super::{dao::failover::FailoverReader, Database};
 use crate::{
-    error::AppError,
-    provider::Provider,
-    proxy::{types::AppProxyConfig, usage::calculator::ModelPricing},
+    error::AppError, provider::Provider, proxy::types::AppProxyConfig, usage::ModelPricing,
 };
 use std::{
     collections::HashMap,
