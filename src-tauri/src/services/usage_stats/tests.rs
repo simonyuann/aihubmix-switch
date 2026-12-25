@@ -861,6 +861,15 @@ fn ordinary_backfill_and_log_reads_still_report_a_malformed_price() -> Result<()
         db.backfill_missing_usage_costs_for_model("fixture-invalid")
             .unwrap_err(),
         db.get_request_detail("fixture-invalid").unwrap_err(),
+        db.get_request_logs(
+            &LogFilters {
+                model: Some("fixture-invalid".into()),
+                ..Default::default()
+            },
+            0,
+            1,
+        )
+        .unwrap_err(),
     ] {
         assert!(
             matches!(error, AppError::Database(message) if message.contains("解析输入价格失败"))
@@ -874,6 +883,60 @@ fn ordinary_backfill_and_log_reads_still_report_a_malformed_price() -> Result<()
         |row| row.get(0),
     )?;
     assert_eq!(untouched, 2);
+    Ok(())
+}
+
+#[test]
+fn pre_prune_rechecks_repaired_tier_prices_without_falling_back() -> Result<(), AppError> {
+    let db = Database::memory()?;
+    let conn = lock_conn!(db.conn);
+    conn.execute_batch(
+        "INSERT INTO model_pricing (model_id, display_name, input_cost_per_million,
+            output_cost_per_million) VALUES
+            ('fixture-tier', 'Base', '2', '1'),
+            ('fixture-tier:service-tier=priority', 'Explicit', '9', 'invalid');
+         INSERT INTO proxy_request_logs (request_id, provider_id, app_type, model, pricing_model,
+            input_tokens, total_cost_usd, latency_ms, status_code, created_at)
+         VALUES ('a', 'p', 'codex', 'fixture-tier', 'fixture-tier:service-tier=priority',
+                 1000, '0', 10, 200, 1),
+                ('b', 'p', 'codex', 'fixture-tier', 'fixture-tier:service-tier=priority',
+                 1000, '0', 10, 200, 2);",
+    )?;
+    // The broken explicit tier wins over the valid base. Both requests stay unpriced.
+    assert_eq!(Database::backfill_usage_costs_before_prune(&conn)?, 0);
+    conn.execute(
+        "UPDATE model_pricing SET output_cost_per_million = '1'
+         WHERE model_id = 'fixture-tier:service-tier=priority'",
+        [],
+    )?;
+    assert_eq!(Database::backfill_usage_costs_before_prune(&conn)?, 2);
+    let priced: i64 = conn.query_row(
+        "SELECT COUNT(*) FROM proxy_request_logs WHERE total_cost_usd = '0.009000'",
+        [],
+        |row| row.get(0),
+    )?;
+    assert_eq!(priced, 2);
+    Ok(())
+}
+
+#[test]
+fn pre_prune_invalid_base_for_a_derived_tier_is_still_a_lookup_error() -> Result<(), AppError> {
+    let db = Database::memory()?;
+    let conn = lock_conn!(db.conn);
+    conn.execute_batch(
+        "INSERT INTO model_pricing (model_id, display_name, input_cost_per_million,
+            output_cost_per_million) VALUES ('fixture-tier', 'Base', 'broken', '1');
+         INSERT INTO proxy_request_logs (request_id, provider_id, app_type, model, pricing_model,
+            input_tokens, total_cost_usd, latency_ms, status_code, created_at)
+         VALUES ('tier', 'p', 'codex', 'fixture-tier', 'fixture-tier:service-tier=priority',
+                 1000, '0', 10, 200, 1);",
+    )?;
+    // Tier synthesis fails inside PricingLookup, before it returns any price columns.
+    let error = Database::backfill_usage_costs_before_prune(&conn).unwrap_err();
+    assert!(
+        matches!(error, AppError::Database(message) if message.contains("解析服务档位价格失败"))
+    );
+    assert!(conn.is_autocommit());
     Ok(())
 }
 
@@ -905,7 +968,7 @@ fn pre_prune_backfill_keeps_database_failures_atomic() -> Result<(), AppError> {
             "0",
         )?;
     }
-    let error = Database::backfill_missing_usage_costs_on_conn(&conn, None).unwrap_err();
+    let error = Database::backfill_usage_costs_before_prune(&conn).unwrap_err();
     assert!(error.to_string().contains("blocked second cost"), "{error}");
     assert!(conn.is_autocommit());
     let untouched: i64 = conn.query_row(
@@ -916,7 +979,7 @@ fn pre_prune_backfill_keeps_database_failures_atomic() -> Result<(), AppError> {
     assert_eq!(untouched, 2);
 
     conn.execute_batch("DROP TRIGGER fail_second_cost; DROP TABLE model_pricing;")?;
-    let error = Database::backfill_missing_usage_costs_on_conn(&conn, None).unwrap_err();
+    let error = Database::backfill_usage_costs_before_prune(&conn).unwrap_err();
     assert!(error.to_string().contains("model_pricing"), "{error}");
     assert!(conn.is_autocommit());
     Ok(())

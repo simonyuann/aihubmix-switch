@@ -21,7 +21,7 @@ use chrono::{Local, NaiveDate, TimeZone, Timelike};
 use rusqlite::{params, Connection};
 use serde::{Deserialize, Serialize};
 use std::cell::OnceCell;
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::str::FromStr;
 
 /// 使用量汇总
@@ -1615,7 +1615,7 @@ impl Database {
         let rows = stmt.query_map(params_refs.as_slice(), row_to_request_log_detail)?;
 
         let mut logs = Vec::new();
-        let mut pricing_cache = HashMap::new();
+        let mut pricing_cache = BackfillPrices::default();
 
         for row in rows {
             let mut log = row?;
@@ -1643,7 +1643,7 @@ impl Database {
 
         match result {
             Ok(mut detail) => {
-                let mut pricing_cache = HashMap::new();
+                let mut pricing_cache = BackfillPrices::default();
                 Self::maybe_backfill_log_costs(&conn, &mut detail, &mut pricing_cache)?;
                 Ok(Some(detail))
             }
@@ -1657,7 +1657,7 @@ impl Database {
     /// Recalculate stored zero-cost usage rows once pricing becomes available.
     pub(crate) fn backfill_missing_usage_costs(&self) -> Result<u64, AppError> {
         let conn = lock_conn!(self.conn);
-        Self::backfill_missing_usage_costs_on_conn(&conn, None)
+        Self::backfill_missing_usage_costs_on_conn(&conn, None, &mut BackfillPrices::default())
     }
 
     /// 仅回填指定 model_id 相关的零成本行；用于单条定价更新后的精准回填。
@@ -1666,12 +1666,31 @@ impl Database {
         model_id: &str,
     ) -> Result<u64, AppError> {
         let conn = lock_conn!(self.conn);
-        Self::backfill_missing_usage_costs_on_conn(&conn, Some(model_id))
+        Self::backfill_missing_usage_costs_on_conn(
+            &conn,
+            Some(model_id),
+            &mut BackfillPrices::default(),
+        )
     }
 
-    pub(crate) fn backfill_missing_usage_costs_on_conn(
+    /// Isolate malformed decimals in the selected price rows before pruning.
+    /// Keep database errors transactional and preserve strict errors for ordinary callers.
+    pub(crate) fn backfill_usage_costs_before_prune(conn: &Connection) -> Result<u64, AppError> {
+        let mut prices = BackfillPrices {
+            malformed: Some(HashSet::new()),
+            ..Default::default()
+        };
+        let updated = Self::backfill_missing_usage_costs_on_conn(conn, None, &mut prices)?;
+        if let Some(skipped) = prices.malformed.filter(|models| !models.is_empty()) {
+            log::warn!("归档前回填跳过了 {} 个定价无法解析的模型", skipped.len());
+        }
+        Ok(updated)
+    }
+
+    fn backfill_missing_usage_costs_on_conn(
         conn: &Connection,
         only_model_id: Option<&str>,
+        pricing_cache: &mut BackfillPrices,
     ) -> Result<u64, AppError> {
         let mut logs = unpriced_request_logs(conn)?;
 
@@ -1699,9 +1718,8 @@ impl Database {
             .map_err(|e| AppError::Database(format!("启动用量成本回填事务失败: {e}")))?;
 
         let mut updated = 0u64;
-        let mut pricing_cache = HashMap::new();
         for log in &mut logs {
-            if Self::maybe_backfill_log_costs(&tx, log, &mut pricing_cache)? {
+            if Self::maybe_backfill_log_costs(&tx, log, pricing_cache)? {
                 updated += 1;
             }
         }
@@ -1719,7 +1737,7 @@ impl Database {
     fn maybe_backfill_log_costs(
         conn: &Connection,
         log: &mut RequestLogDetail,
-        pricing_cache: &mut HashMap<String, ModelPricing>,
+        pricing_cache: &mut BackfillPrices,
     ) -> Result<bool, AppError> {
         let existing_cost = rust_decimal::Decimal::from_str(&log.total_cost_usd)
             .unwrap_or(rust_decimal::Decimal::ZERO);
@@ -1747,7 +1765,7 @@ impl Database {
             return Ok(false);
         }
 
-        let mut pricing = match Self::get_log_model_pricing_cached(conn, pricing_cache, log)? {
+        let mut pricing = match pricing_cache.for_log(conn, log)? {
             Some(info) => info,
             None => return Ok(false),
         };
@@ -1845,39 +1863,64 @@ impl Database {
 
         Ok(true)
     }
+}
 
-    fn get_model_pricing_cached(
-        conn: &Connection,
-        cache: &mut HashMap<String, ModelPricing>,
-        model: &str,
-    ) -> Result<Option<ModelPricing>, AppError> {
-        if let Some(info) = cache.get(model) {
+/// Owned by a single query or backfill. Only the pre-prune pass remembers and skips
+/// malformed prices, so a later pass always sees corrected prices.
+#[derive(Default)]
+struct BackfillPrices {
+    valid: HashMap<String, ModelPricing>,
+    malformed: Option<HashSet<String>>,
+}
+
+impl BackfillPrices {
+    fn get(&mut self, conn: &Connection, model: &str) -> Result<Option<ModelPricing>, AppError> {
+        if let Some(info) = self.valid.get(model) {
             return Ok(Some(info.clone()));
         }
+        if self
+            .malformed
+            .as_ref()
+            .is_some_and(|models| models.contains(model))
+        {
+            return Ok(None);
+        }
 
-        let row = conn.find_model_pricing_row(model)?;
-        let Some((input, output, cache_read, cache_creation)) = row else {
+        // Lookup failures (including tier synthesis) propagate. Isolate only decimal
+        // errors on the selected price row, keeping the stored pricing model authoritative.
+        let Some((input, output, cache_read, cache_creation)) =
+            conn.find_model_pricing_row(model)?
+        else {
             return Ok(None);
         };
-
-        let pricing = ModelPricing {
-            input_cost_per_million: rust_decimal::Decimal::from_str(&input)
-                .map_err(|e| AppError::Database(format!("解析输入价格失败: {e}")))?,
-            output_cost_per_million: rust_decimal::Decimal::from_str(&output)
-                .map_err(|e| AppError::Database(format!("解析输出价格失败: {e}")))?,
-            cache_read_cost_per_million: rust_decimal::Decimal::from_str(&cache_read)
-                .map_err(|e| AppError::Database(format!("解析缓存读取价格失败: {e}")))?,
-            cache_creation_cost_per_million: rust_decimal::Decimal::from_str(&cache_creation)
-                .map_err(|e| AppError::Database(format!("解析缓存写入价格失败: {e}")))?,
+        let decode = || -> Result<ModelPricing, (&'static str, rust_decimal::Error)> {
+            use rust_decimal::Decimal;
+            Ok(ModelPricing {
+                input_cost_per_million: Decimal::from_str(&input).map_err(|e| ("输入", e))?,
+                output_cost_per_million: Decimal::from_str(&output).map_err(|e| ("输出", e))?,
+                cache_read_cost_per_million: Decimal::from_str(&cache_read)
+                    .map_err(|e| ("缓存读取", e))?,
+                cache_creation_cost_per_million: Decimal::from_str(&cache_creation)
+                    .map_err(|e| ("缓存写入", e))?,
+            })
         };
-
-        cache.insert(model.to_string(), pricing.clone());
+        let pricing = match decode() {
+            Ok(pricing) => pricing,
+            Err((field, error)) => {
+                if let Some(models) = &mut self.malformed {
+                    models.insert(model.to_owned());
+                    return Ok(None);
+                }
+                return Err(AppError::Database(format!("解析{field}价格失败: {error}")));
+            }
+        };
+        self.valid.insert(model.to_string(), pricing.clone());
         Ok(Some(pricing))
     }
 
-    fn get_log_model_pricing_cached(
+    fn for_log(
+        &mut self,
         conn: &Connection,
-        cache: &mut HashMap<String, ModelPricing>,
         log: &RequestLogDetail,
     ) -> Result<Option<ModelPricing>, AppError> {
         // 写入时的计价基准已落库（v11+）：回填只按它重算，找不到就保持 0 成本
@@ -1890,10 +1933,10 @@ impl Database {
             .as_deref()
             .filter(|pm| !is_placeholder_pricing_model(pm))
         {
-            return Self::get_model_pricing_cached(conn, cache, pricing_model);
+            return self.get(conn, pricing_model);
         }
 
-        if let Some(pricing) = Self::get_model_pricing_cached(conn, cache, &log.model)? {
+        if let Some(pricing) = self.get(conn, &log.model)? {
             return Ok(Some(pricing));
         }
 
@@ -1913,7 +1956,7 @@ impl Database {
             return Ok(None);
         }
 
-        Self::get_model_pricing_cached(conn, cache, request_model)
+        self.get(conn, request_model)
     }
 }
 

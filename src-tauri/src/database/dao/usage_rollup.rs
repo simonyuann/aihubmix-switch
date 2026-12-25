@@ -78,10 +78,10 @@ impl Database {
 
         // 剪枝是不可逆的：明细一旦汇总删除，0 成本行就永远失去按 pricing_model
         // 补价重算的机会（启动序列里 seed 定价先于 rollup、但启动回填在 rollup
-        // 之后；周期任务同理）。所以剪枝前先尽力回填一次。失败仅告警不阻断——
-        // 否则一行损坏的定价数据会永久卡死日志清理。
+        // 之后；周期任务同理）。剪枝前先尽力回填一次，查到的单价无法解析时
+        // 跳过对应模型。查价或写入失败仍回滚回填事务并告警，保留原有剪枝策略。
         // 注意必须在 SAVEPOINT 之外调用：回填内部自己开顶层事务。
-        if let Err(e) = Self::backfill_missing_usage_costs_on_conn(&conn, None) {
+        if let Err(e) = Self::backfill_usage_costs_before_prune(&conn) {
             log::warn!("Pre-prune cost backfill failed, pruning anyway: {e}");
         }
 
@@ -647,9 +647,9 @@ mod tests {
                 |row| row.get(0),
             )
         };
-        // Baseline: a single decimal parse error rolls back every new cost before pruning.
-        assert_eq!(cost("a")?, 0.0);
-        assert_eq!(cost("b")?, 0.0);
+        // A malformed cache price invalidates its whole row, even with zero cache usage.
+        assert_eq!(cost("a")?, 2.0);
+        assert_eq!(cost("b")?, 1.0);
         assert_eq!(cost("fixture-good")?, 0.0);
         assert_eq!(cost("c")?, 7.0);
         Ok(())
