@@ -389,6 +389,50 @@ mod tests {
     }
 
     #[test]
+    fn platform_identity_reserves_malformed_ids_without_granting_access() {
+        let app = AppType::Codex;
+        let mut p = crate::aihubmix::test_draft("codex", ORIGIN);
+        for (suffix, owned) in [
+            ("7", true),
+            ("7-service-1", true),
+            ("7-service-+01", true),
+            ("7-service-9223372036854775807", true),
+            ("", false),
+            ("07", false),
+            ("+7-service-1", false),
+            ("70-service-1", false),
+            ("7-service-", false),
+            ("7-service-0", false),
+            ("7-service--1", false),
+            ("7-service-1-service-2", false),
+            ("7-service-9223372036854775808", false),
+            ("7-service-1 ", false),
+        ] {
+            p.id = format!("aihubmix-codex-account-{suffix}");
+            assert!(reserved_platform_id(&p.id));
+            assert!(own_provider_for(&app, &p, false, 0));
+            assert_eq!(own_provider_for_account(&app, &p, 7), owned, "{suffix}");
+            for restricted in [true, false] {
+                assert_eq!(
+                    visible_provider_for(&app, &p, true, restricted, true, 7),
+                    owned,
+                    "{suffix}"
+                );
+                assert!(!visible_provider_for(&app, &p, true, restricted, false, 7));
+            }
+        }
+        assert!(reserved_platform_id("aihubmix-claude-desktop-account-"));
+        for id in [
+            "aihubmix-claude_desktop-account-7",
+            "aihubmix-Codex-account-7",
+            "aihubmix-codex-account",
+            "aihubmix-unknown-account-7",
+        ] {
+            assert!(!reserved_platform_id(id));
+        }
+    }
+
+    #[test]
     fn renamed_or_altered_platform_cards_cannot_bypass_advanced_mode() {
         let app = AppType::Codex;
         let mut provider = crate::aihubmix::test_draft("codex", ORIGIN);

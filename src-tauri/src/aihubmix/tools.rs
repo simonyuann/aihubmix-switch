@@ -948,6 +948,33 @@ mod tests {
     }
 
     #[test]
+    fn platform_identity_keeps_raw_group_bindings_distinct_and_checks_the_exact_prefix() {
+        let mut settings = Settings::default();
+        let mut checks = CodexBindingChecks::default();
+        let first = "aihubmix-codex-account-7-service-9";
+        let alias = "aihubmix-codex-account-7-service-09";
+        let malformed = "aihubmix-codex-account-7-service-x";
+        for id in [first, alias, malformed] {
+            assert!(checks.check(&settings, 7, id).is_err());
+        }
+        for id in [
+            "aihubmix-codex-account-7",
+            "aihubmix-codex-account-07-service-9",
+            "aihubmix-codex-account-70-service-9",
+        ] {
+            assert!(checks.check(&settings, 7, id).is_ok());
+        }
+        settings.service_key_ids.insert(first.into(), 1);
+        settings.service_key_ids.insert(alias.into(), 2);
+        settings.service_key_ids.insert(malformed.into(), 3);
+        let keys = json!([{"id":1, "groupId":9, "local":false, "status":"active"}]);
+        checks.refresh(&settings, 7, &[json!({"id":9})], &keys);
+        assert!(checks.check(&settings, 7, first).is_ok());
+        assert!(checks.check(&settings, 7, alias).is_err());
+        assert!(checks.check(&settings, 7, malformed).is_ok());
+    }
+
+    #[test]
     fn codex_connection_never_reactivates_a_known_invalid_or_unbound_key() {
         let id = service_id("codex", 7, 9);
         let groups = [json!({"id":9})];

@@ -1652,6 +1652,29 @@ mod tests {
     }
 
     #[test]
+    fn platform_identity_distinguishes_legacy_image_cards_from_authorized_owners() {
+        let mut p = provider("openai", "gpt-6.1-terra");
+        for (suffix, eligible, canonical) in [
+            ("17", true, true),
+            ("+17", true, false),
+            ("017-service-5", true, false),
+            ("17-service-+05", true, true),
+            ("17-service-5-service-5", false, false),
+            ("17-service-0", false, false),
+            ("0-service-5", false, false),
+            ("-17", false, false),
+        ] {
+            p.id = format!("aihubmix-codex-account-{suffix}");
+            assert_eq!(supported(&p), eligible, "{suffix}");
+            assert_eq!(
+                canonical_card_url(&p, LEGACY_V1).is_some(),
+                canonical,
+                "{suffix}"
+            );
+        }
+    }
+
+    #[test]
     fn only_own_openai_responses_cards_are_eligible() {
         let p = provider("openai", "gpt-6.1-terra");
         assert!(supported(&p));

@@ -2234,6 +2234,28 @@ mod tests {
     }
 
     #[test]
+    fn platform_identity_preflight_checks_the_owner_even_with_a_malformed_group() {
+        for (suffix, owner, allowed) in [
+            ("2", 2, true),
+            ("+02-service-", 2, true),
+            ("2-service-0-service-3", 2, true),
+            ("20-service-2", 2, false),
+            ("2-other", 2, false),
+            ("-2-service-x", -2, true),
+            ("", 2, false),
+        ] {
+            let text = format!(
+                "- id: llm-pi-ai\n  config:\n    providers:\n      aihubmix-dsh-account-{suffix}: {{}}\n"
+            );
+            assert_eq!(
+                ensure_no_other_platform_account([text.as_str()], owner).is_ok(),
+                allowed,
+                "{suffix}"
+            );
+        }
+    }
+
+    #[test]
     fn prior_platform_accounts_are_detected_across_all_profiles_without_exposing_data() {
         let current = "- id: llm-pi-ai\n  config:\n    providers:\n      aihubmix-dsh-account-2-service-7: {}\n";
         let old = "- id: llm-pi-ai\n  config:\n    providers:\n      aihubmix-dsh-account-1-service-7:\n        apiKey: secret-fixture\n";
