@@ -326,32 +326,25 @@ impl Database {
              ORDER BY e.added_at ASC, e.url ASC",
             )
             .map_err(|e| AppError::Database(e.to_string()))?;
-        let endpoints = stmt_endpoints
-            .query_map(params![app_type, failover_only], |row| {
-                Ok((
-                    row.get::<_, String>(0)?,
-                    row.get::<_, String>(1)?,
-                    row.get::<_, Option<i64>>(2)?,
-                ))
-            })
-            .map_err(|e| AppError::Database(e.to_string()))?;
-
-        for endpoint in endpoints {
-            let (provider_id, url, added_at) =
-                endpoint.map_err(|e| AppError::Database(e.to_string()))?;
-            if let Some(meta) = providers
+        let mut endpoints = stmt_endpoints.query(params![app_type, failover_only])?;
+        while let Some(row) = endpoints.next()? {
+            let provider_id: String = row.get(0)?;
+            // An unreadable provider's endpoints must not break the other rows.
+            let Some(meta) = providers
                 .get_mut(&provider_id)
                 .and_then(|provider| provider.meta.as_mut())
-            {
-                meta.custom_endpoints.insert(
-                    url.clone(),
-                    crate::settings::CustomEndpoint {
-                        url,
-                        added_at: added_at.unwrap_or(0),
-                        last_used: None,
-                    },
-                );
-            }
+            else {
+                continue;
+            };
+            let url: String = row.get(1)?;
+            meta.custom_endpoints.insert(
+                url.clone(),
+                crate::settings::CustomEndpoint {
+                    url,
+                    added_at: row.get::<_, Option<i64>>(2)?.unwrap_or(0),
+                    last_used: None,
+                },
+            );
         }
 
         Ok(Rows {

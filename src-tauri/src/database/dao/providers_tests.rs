@@ -80,7 +80,8 @@ fn provider_loading_skips_endpoints_for_empty_or_unreadable_queues_and_batches_o
              INSERT INTO provider_endpoints (provider_id, app_type, url, added_at) VALUES
              ('good', 'claude', 'shared', 20),
              ('good', 'claude', 'shared', 10),
-             ('broken', 'claude', 'ignored', 30),
+             ('broken', 'claude', X'FF', 30),
+             ('broken', 'claude', 'ignored', 'invalid-time'),
              ('outside', 'claude', 'outside', 40);",
         )
         .unwrap();
@@ -116,7 +117,14 @@ fn provider_loading_skips_endpoints_for_empty_or_unreadable_queues_and_batches_o
     assert!(rows.readable.contains_key("outside"));
     assert_eq!(rows.unreadable.len(), 1);
     assert_eq!(rows.unreadable[0].id, "broken");
-    assert!(rows.into_strict().is_err());
+    let error = rows.into_strict().unwrap_err().to_string();
+    assert!(
+        error.contains("broken") && error.contains("meta"),
+        "{error}"
+    );
+    let (_, route) = db.get_failover_route(&app, None, None).unwrap();
+    assert_eq!(route.len(), 1);
+    assert_eq!(route[0].id, "good");
 }
 
 #[test]
