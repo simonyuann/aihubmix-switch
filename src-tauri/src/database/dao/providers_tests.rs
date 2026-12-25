@@ -64,6 +64,85 @@ fn provider_list_batches_endpoints_without_crossing_apps_or_changing_order() {
 }
 
 #[test]
+fn provider_loading_skips_endpoints_for_empty_or_unreadable_queues_and_batches_once() {
+    use rusqlite::hooks::{AuthAction, AuthContext, Authorization};
+
+    let db = Database::memory().unwrap();
+    let app = AppType::Claude;
+    for id in ["outside", "broken", "good"] {
+        db.save_provider(&app, &provider(id)).unwrap();
+    }
+    let selects = Arc::new(AtomicUsize::new(0));
+    {
+        let conn = db.conn.lock().unwrap();
+        conn.execute_batch(
+            "UPDATE providers SET meta = '{' WHERE id = 'broken';
+             INSERT INTO provider_endpoints (provider_id, app_type, url, added_at) VALUES
+             ('good', 'claude', 'shared', 20),
+             ('good', 'claude', 'shared', 10),
+             ('broken', 'claude', 'ignored', 30),
+             ('outside', 'claude', 'outside', 40);",
+        )
+        .unwrap();
+        // The authorizer sees statement preparation, so disable reuse on this test connection.
+        conn.set_prepared_statement_cache_capacity(0);
+        let count = selects.clone();
+        conn.authorizer(Some(move |ctx: AuthContext<'_>| {
+            if matches!(ctx.action, AuthAction::Select) {
+                count.fetch_add(1, Ordering::Relaxed);
+            }
+            Authorization::Allow
+        }));
+    }
+
+    assert!(db.get_failover_providers(&app).unwrap().is_empty());
+    assert_eq!(selects.swap(0, Ordering::Relaxed), 1);
+    db.add_to_failover_queue(&app, "broken").unwrap();
+    assert!(db.get_failover_providers(&app).unwrap().is_empty());
+    assert_eq!(selects.swap(0, Ordering::Relaxed), 1);
+
+    db.add_to_failover_queue(&app, "good").unwrap();
+    let queue = db.get_failover_providers(&app).unwrap();
+    assert_eq!(selects.swap(0, Ordering::Relaxed), 2);
+    assert_eq!(queue.len(), 1);
+    assert_eq!(queue[0].id, "good");
+    let endpoints = &queue[0].meta.as_ref().unwrap().custom_endpoints;
+    assert_eq!(endpoints.len(), 1);
+    assert_eq!(endpoints["shared"].added_at, 20);
+
+    let rows = db.get_provider_rows(&app).unwrap();
+    assert_eq!(selects.load(Ordering::Relaxed), 2);
+    assert_eq!(rows.readable.len(), 2);
+    assert!(rows.readable.contains_key("outside"));
+    assert_eq!(rows.unreadable.len(), 1);
+    assert_eq!(rows.unreadable[0].id, "broken");
+    assert!(rows.into_strict().is_err());
+}
+
+#[test]
+fn failover_route_does_not_decode_malformed_endpoints_outside_the_queue() {
+    let db = Database::memory().unwrap();
+    let app = AppType::Claude;
+    db.save_provider(&app, &provider("outside")).unwrap();
+    db.save_provider(&app, &provider("good")).unwrap();
+    db.add_to_failover_queue(&app, "good").unwrap();
+    db.conn
+        .lock()
+        .unwrap()
+        .execute(
+            "INSERT INTO provider_endpoints (provider_id, app_type, url, added_at)
+             VALUES ('outside', 'claude', 'invalid-time', 'broken')",
+            [],
+        )
+        .unwrap();
+
+    let (_, queue) = db.get_failover_route(&app, None, None).unwrap();
+    assert_eq!(queue.len(), 1);
+    assert_eq!(queue[0].id, "good");
+    assert!(db.get_provider_rows(&app).is_err());
+}
+
+#[test]
 fn unchanged_provider_save_does_not_emit_a_database_change() {
     let db = Database::memory().unwrap();
     let mut provider = provider("same");

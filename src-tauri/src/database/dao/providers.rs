@@ -174,12 +174,13 @@ impl Database {
         &self,
         app_type: &AppType,
     ) -> Result<IndexMap<String, Provider>, AppError> {
-        self.load_providers(app_type, false)?.into_strict()
+        self.get_provider_rows(app_type)?.into_strict()
     }
 
     /// 能读的供应商照常返回，读不出来的单独列出，不让一行坏数据拖垮整个列表。
     pub fn get_provider_rows(&self, app_type: &AppType) -> Result<Rows<Provider>, AppError> {
-        self.load_providers(app_type, false)
+        let conn = lock_conn!(self.conn);
+        Self::load_providers_on_conn(&conn, app_type, false)
     }
 
     /// 这一行在库里、但存的 JSON 读不出来。
@@ -266,15 +267,6 @@ impl Database {
     }
 
     /// 路由只加载故障转移队列；端点一次批量读取，避免每张卡再查一次。
-    pub(super) fn load_providers(
-        &self,
-        app_type: &AppType,
-        failover_only: bool,
-    ) -> Result<Rows<Provider>, AppError> {
-        let conn = lock_conn!(self.conn);
-        Self::load_providers_on_conn(&conn, app_type, failover_only)
-    }
-
     pub(super) fn load_providers_on_conn(
         conn: &rusqlite::Connection,
         app_type: &AppType,
@@ -316,36 +308,6 @@ impl Database {
                 meta.custom_endpoints.clear();
             }
             providers.insert(provider.id.clone(), provider);
-        }
-
-        let mut stmt_endpoints = conn.prepare_cached(
-            "SELECT provider_id, url, added_at FROM provider_endpoints WHERE app_type = ?1 ORDER BY added_at ASC, url ASC"
-        ).map_err(|e| AppError::Database(e.to_string()))?;
-        let endpoints = stmt_endpoints
-            .query_map(params![app_type], |row| {
-                Ok((
-                    row.get::<_, String>(0)?,
-                    row.get::<_, String>(1)?,
-                    row.get::<_, Option<i64>>(2)?,
-                ))
-            })
-            .map_err(|e| AppError::Database(e.to_string()))?;
-        for endpoint in endpoints {
-            let (provider_id, url, added_at) =
-                endpoint.map_err(|e| AppError::Database(e.to_string()))?;
-            if let Some(meta) = providers
-                .get_mut(&provider_id)
-                .and_then(|provider| provider.meta.as_mut())
-            {
-                meta.custom_endpoints.insert(
-                    url.clone(),
-                    crate::settings::CustomEndpoint {
-                        url,
-                        added_at: added_at.unwrap_or(0),
-                        last_used: None,
-                    },
-                );
-            }
         }
 
         if providers.is_empty() {
