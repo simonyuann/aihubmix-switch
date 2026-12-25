@@ -32,7 +32,7 @@ import {
   type SidebarTodayItem,
   TREND_CHART_TYPES,
   type TrendChartType,
-} from "./format";
+} from "@/lib/usageFormat";
 import { ChecklistMenu } from "./ChecklistMenu";
 import { settingsCardClass, settingsGroupTitleClass } from "./settingsStyles";
 

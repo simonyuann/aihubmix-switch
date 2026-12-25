@@ -8,7 +8,7 @@ import {
   formatFirstTokenSeconds,
   formatTokensPerSecond,
   getAggregateTokensPerSecond,
-} from "./format";
+} from "@/lib/usageFormat";
 import { usageTable } from "./usageTable";
 import { formatHitPercent } from "./RequestLogTable";
 import type { StatsSort, StatsSortKey } from "./statsSort";

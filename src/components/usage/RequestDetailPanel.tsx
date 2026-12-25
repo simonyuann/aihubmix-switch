@@ -28,7 +28,7 @@ import {
   getResolvedLang,
   isSpeedBurstExcluded,
   parseFiniteNumber,
-} from "./format";
+} from "@/lib/usageFormat";
 import { appDisplayName } from "@/config/appConfig";
 import { getUsageProviderLabel } from "./providerLabel";
 

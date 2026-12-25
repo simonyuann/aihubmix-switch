@@ -13,7 +13,7 @@ import { useTranslation } from "react-i18next";
 import type { Provider } from "@/types";
 import { providersApi, type AppId } from "@/lib/api";
 import { appHas } from "@/config/appSpecs";
-import { getLocaleFromLanguage } from "@/components/usage/format";
+import { getLocaleFromLanguage } from "@/lib/usageFormat";
 
 /**
  * 供应商卡片的显示顺序：有 sortIndex 的按它排在前面，其余按创建时间、再按名称。

@@ -43,7 +43,7 @@ import {
   getLocaleFromLanguage,
   getResolvedLang,
   parseFiniteNumber,
-} from "@/components/usage/format";
+} from "@/lib/usageFormat";
 import { sessionMenuItemClass } from "../SessionItem";
 import {
   buildCdResumeCommand,

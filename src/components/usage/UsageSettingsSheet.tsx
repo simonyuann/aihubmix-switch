@@ -24,7 +24,7 @@ import { useGlobalProxyConfig } from "@/lib/query/proxy";
 import { APP_DISPLAY_NAME } from "@/config/appConfig";
 import { KNOWN_APP_TYPES } from "@/types/usage";
 import { cn } from "@/lib/utils";
-import { getResolvedLang, joinNames } from "./format";
+import { getResolvedLang, joinNames } from "@/lib/usageFormat";
 import { UsageDisplaySection } from "./UsageDisplaySection";
 import { settingsCardClass, settingsGroupTitleClass } from "./settingsStyles";
 

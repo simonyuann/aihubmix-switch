@@ -25,7 +25,7 @@ import {
   joinNames,
   joinClauses,
   USD_DISPLAY,
-} from "@/components/usage/format";
+} from "@/lib/usageFormat";
 
 describe("usage format helpers", () => {
   it.each(["zha", "zhb-CN", "jam", "trv-TW"])(

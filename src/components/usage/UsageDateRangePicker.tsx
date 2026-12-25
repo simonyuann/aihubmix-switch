@@ -18,7 +18,7 @@ import {
 import { cn } from "@/lib/utils";
 import { useUsageFirstDate } from "@/lib/query/usage";
 import { getUsageRangePresetLabel, resolveUsageRange } from "@/lib/usageRange";
-import { getLocaleFromLanguage } from "./format";
+import { getLocaleFromLanguage } from "@/lib/usageFormat";
 import type { UsageRangePreset, UsageRangeSelection } from "@/types/usage";
 
 type DraftField = "start" | "end";

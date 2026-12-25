@@ -1,5 +1,8 @@
 import { useCallback, useMemo, useState } from "react";
-import { getAggregateTokensPerSecond, parseFiniteNumber } from "./format";
+import {
+  getAggregateTokensPerSecond,
+  parseFiniteNumber,
+} from "@/lib/usageFormat";
 import type { CacheTotals, SpeedTotals } from "./statsColumns";
 
 /**

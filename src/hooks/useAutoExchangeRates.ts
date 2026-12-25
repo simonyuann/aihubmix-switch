@@ -3,7 +3,7 @@ import { isTauri } from "@tauri-apps/api/core";
 import {
   shouldRefreshRates,
   resolveMoneyDisplay,
-} from "@/components/usage/format";
+} from "@/lib/usageFormat";
 import { usageApi } from "@/lib/api";
 import type { UsageDisplaySettings } from "@/types";
 

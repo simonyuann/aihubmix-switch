@@ -8,7 +8,7 @@ import {
   formatTokensCompact,
   getLocaleFromLanguage,
   getResolvedLang,
-} from "./format";
+} from "@/lib/usageFormat";
 import { usageTable } from "./usageTable";
 import { getUsageProviderLabel, usageProviderTitle } from "./providerLabel";
 import {

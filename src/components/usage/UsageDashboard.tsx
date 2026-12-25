@@ -80,7 +80,11 @@ import {
   useRememberedChoice,
   writeRememberedChoice,
 } from "./rememberedChoice";
-import { fmtInt, formatRelativeTime, getLocaleFromLanguage } from "./format";
+import {
+  fmtInt,
+  formatRelativeTime,
+  getLocaleFromLanguage,
+} from "@/lib/usageFormat";
 import { getUsageProviderLabel, usageProviderTitle } from "./providerLabel";
 import { useElementWidth } from "./usageTable";
 

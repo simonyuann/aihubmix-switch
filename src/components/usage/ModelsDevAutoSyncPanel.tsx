@@ -58,7 +58,7 @@ import {
   type ModelsDevEntry,
 } from "@/lib/modelsDevPricing";
 import { usageKeys } from "@/lib/query/usage";
-import { formatRelativeTime } from "./format";
+import { formatRelativeTime } from "@/lib/usageFormat";
 import {
   MODEL_CATALOG_SOURCES,
   normalizeModelCatalogSource,

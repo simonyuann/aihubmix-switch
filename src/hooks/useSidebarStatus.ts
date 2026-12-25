@@ -8,7 +8,7 @@ import { proxyApi } from "@/lib/api/proxy";
 import { useSettingsQuery } from "@/lib/query";
 import { useUsageSummary } from "@/lib/query/usage";
 import { resolveAuthSections } from "@/components/settings/auth/authSectionOrder";
-import { parseFiniteNumber } from "@/components/usage/format";
+import { parseFiniteNumber } from "@/lib/usageFormat";
 import type { UsageRangeSelection } from "@/types/usage";
 import type { AppMode } from "@/types/proxy";
 import { ROUTE_MODE_APP_IDS, appHas } from "@/config/appSpecs";
