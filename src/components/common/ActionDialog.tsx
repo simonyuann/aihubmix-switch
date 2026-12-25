@@ -45,6 +45,7 @@ export function ActionDialog({
   describedBy,
   returnFocusRef,
   fallbackFocusRef,
+  deferReturnFocus = false,
 }: {
   open: boolean;
   onOpenChange: (open: boolean) => void;
@@ -57,11 +58,15 @@ export function ActionDialog({
   returnFocusRef?: RefObject<HTMLElement | null>;
   /** A page control to use if the original opener is no longer available. */
   fallbackFocusRef?: RefObject<HTMLElement | null>;
+  /** Wait for an opener temporarily disabled by an in-flight request. */
+  deferReturnFocus?: boolean;
 }) {
   const opener = useRef<HTMLElement | null>(null);
   const parentDialog = useRef<HTMLElement | null>(null);
+  const deferredTarget = useRef<HTMLElement | null>(null);
   useLayoutEffect(() => {
     if (!open) return;
+    deferredTarget.current = null;
     // Capture before the portal mounts its autoFocus controls.
     opener.current = returnFocusRef?.current ?? dialogOpener();
     // A nested confirmation can remove its own row. Radix makes the parent
@@ -69,6 +74,12 @@ export function ActionDialog({
     parentDialog.current =
       opener.current?.closest<HTMLElement>('[role="dialog"]') ?? null;
   }, [open, returnFocusRef]);
+
+  useLayoutEffect(() => {
+    if (open || deferReturnFocus || !deferredTarget.current) return;
+    restoreDialogFocus(deferredTarget.current);
+    deferredTarget.current = null;
+  }, [open, deferReturnFocus]);
 
   return (
     <Dialog open={open} onOpenChange={onOpenChange}>
@@ -80,11 +91,17 @@ export function ActionDialog({
           })}
           onCloseAutoFocus={(event) => {
             event.preventDefault();
-            restoreDialogFocus(
-              opener.current,
-              fallbackFocusRef?.current,
-              parentDialog.current,
-            );
+            if (document.activeElement !== document.body) return;
+            // The request may have finished before Radix delivers this event.
+            if (deferReturnFocus && opener.current?.matches(":disabled")) {
+              deferredTarget.current = opener.current;
+            } else {
+              restoreDialogFocus(
+                opener.current,
+                fallbackFocusRef?.current,
+                parentDialog.current,
+              );
+            }
             opener.current = null;
             parentDialog.current = null;
           }}

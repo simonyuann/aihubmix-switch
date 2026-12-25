@@ -118,6 +118,7 @@ export function FetchedModelPicker({
         width={560}
         onOpenChange={setOpen}
         returnFocusRef={triggerRef}
+        deferReturnFocus={isFetching}
       >
         <FetchedModelPickerBody
           models={models}
