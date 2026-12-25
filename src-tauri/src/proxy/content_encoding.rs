@@ -83,6 +83,45 @@ fn read_with_output_limit<R: Read>(
     Ok(out)
 }
 
+/// The Read adapters can return EOF on incomplete input. Require StreamEnd
+/// and report the consumed length so a valid prefix cannot hide a suffix.
+fn inflate_stream(
+    body: &[u8],
+    zlib_header: bool,
+    limit: usize,
+) -> Result<(Vec<u8>, usize), DecompressError> {
+    use flate2::{Decompress, FlushDecompress, Status};
+    use std::io::{Error, ErrorKind};
+
+    let mut decoder = Decompress::new(zlib_header);
+    let mut out = Vec::new();
+    let mut buffer = [0; 8192];
+    loop {
+        let start = decoder.total_in() as usize;
+        // One spare byte distinguishes an exact fit (including the trailer)
+        // from overflow. Keep draining buffered output even after input ends.
+        let capacity = (limit - out.len()).saturating_add(1).min(buffer.len());
+        let status = decoder.decompress(
+            &body[start..],
+            &mut buffer[..capacity],
+            FlushDecompress::None,
+        );
+        if decoder.total_out() > limit as u64 {
+            return Err(DecompressError::TooLarge { limit });
+        }
+        let status = status.map_err(Error::from)?;
+        let consumed = decoder.total_in() as usize;
+        let written = decoder.total_out() as usize - out.len();
+        out.extend_from_slice(&buffer[..written]);
+        if status == Status::StreamEnd {
+            return Ok((out, consumed));
+        }
+        if consumed == start && written == 0 {
+            return Err(Error::new(ErrorKind::UnexpectedEof, "incomplete deflate stream").into());
+        }
+    }
+}
+
 /// 解压单个 content-coding，输出上限 `max_output_bytes`。未知编码返回 `Ok(None)`。
 fn decompress_single(
     coding: &str,
@@ -91,24 +130,29 @@ fn decompress_single(
 ) -> Result<Option<Vec<u8>>, DecompressError> {
     match coding {
         "gzip" | "x-gzip" => {
-            let decoder = flate2::read::GzDecoder::new(body);
+            // A single gzip coding can contain multiple members. Check every
+            // trailer and charge all members against one output budget.
+            let decoder = flate2::read::MultiGzDecoder::new(body);
             Ok(Some(read_with_output_limit(decoder, max_output_bytes)?))
         }
         "deflate" => {
-            // RFC 9110: deflate 指 zlib 包裹格式；但部分上游 / 客户端发 raw deflate 流。
-            // 先按规范尝试 zlib，失败再回退 raw —— 否则合规来源必然解压失败，
-            // 原始压缩字节会被 fail-open 透传给 JSON 解析（#2234 形态 C 之一）。
-            let zlib = flate2::read::ZlibDecoder::new(body);
-            match read_with_output_limit(zlib, max_output_bytes) {
-                Ok(decompressed) => Ok(Some(decompressed)),
-                Err(zlib_err) => {
-                    // TooLarge 也要回退：raw 流被误判为 zlib 时可能在预算处截停，
-                    // 回退后若真是炸弹，raw 解码同样会触发 TooLarge。
-                    log::debug!("deflate 按 zlib 解压失败（{zlib_err}），回退 raw deflate");
-                    let raw = flate2::read::DeflateDecoder::new(body);
-                    Ok(Some(read_with_output_limit(raw, max_output_bytes)?))
+            // Prefer RFC 9110 zlib framing. Try legacy raw DEFLATE only if
+            // zlib failed before StreamEnd and did not exhaust the budget.
+            let (decoded, consumed) = match inflate_stream(body, true, max_output_bytes) {
+                Err(DecompressError::Io(error)) => {
+                    log::debug!("deflate 按 zlib 解压失败（{error}），回退 raw deflate");
+                    inflate_stream(body, false, max_output_bytes)?
                 }
+                result => result?,
+            };
+            if consumed != body.len() {
+                return Err(std::io::Error::new(
+                    std::io::ErrorKind::InvalidData,
+                    "trailing bytes after deflate stream",
+                )
+                .into());
             }
+            Ok(Some(decoded))
         }
         "br" => {
             let decoder = brotli::Decompressor::new(std::io::Cursor::new(body), 4096);
@@ -197,6 +241,24 @@ pub(crate) fn get_content_encoding(headers: &HeaderMap) -> Option<String> {
 }
 
 #[cfg(test)]
+pub(super) fn gzip_bytes(plain: &[u8]) -> bytes::Bytes {
+    use std::io::Write;
+    let mut encoder = flate2::write::GzEncoder::new(Vec::new(), flate2::Compression::default());
+    encoder.write_all(plain).unwrap();
+    bytes::Bytes::from(encoder.finish().unwrap())
+}
+
+#[cfg(test)]
+pub(super) fn deflate_variants(plain: &[u8]) -> [bytes::Bytes; 2] {
+    use std::io::Write;
+    let mut zlib = flate2::write::ZlibEncoder::new(Vec::new(), flate2::Compression::default());
+    let mut raw = flate2::write::DeflateEncoder::new(Vec::new(), flate2::Compression::default());
+    zlib.write_all(plain).unwrap();
+    raw.write_all(plain).unwrap();
+    [zlib.finish().unwrap().into(), raw.finish().unwrap().into()]
+}
+
+#[cfg(test)]
 mod tests {
     use super::*;
     use axum::http::HeaderValue;
@@ -205,10 +267,7 @@ mod tests {
     fn decompress_body_deflate_handles_zlib_wrapped_per_rfc9110() {
         // RFC 9110 规范的 deflate = zlib 包裹格式（合规来源发的就是这个）
         let payload = br#"{"ok":true}"#;
-        let mut encoder =
-            flate2::write::ZlibEncoder::new(Vec::new(), flate2::Compression::default());
-        std::io::Write::write_all(&mut encoder, payload).unwrap();
-        let compressed = encoder.finish().unwrap();
+        let [compressed, _] = deflate_variants(payload);
 
         let decompressed = decompress_body("deflate", &compressed).unwrap().unwrap();
         assert_eq!(decompressed, payload);
@@ -218,13 +277,91 @@ mod tests {
     fn decompress_body_deflate_falls_back_to_raw_stream() {
         // 部分来源违规发 raw deflate 流，保持兼容
         let payload = br#"{"ok":true}"#;
-        let mut encoder =
-            flate2::write::DeflateEncoder::new(Vec::new(), flate2::Compression::default());
-        std::io::Write::write_all(&mut encoder, payload).unwrap();
-        let compressed = encoder.finish().unwrap();
+        let [_, compressed] = deflate_variants(payload);
 
         let decompressed = decompress_body("deflate", &compressed).unwrap().unwrap();
         assert_eq!(decompressed, payload);
+    }
+
+    #[test]
+    fn deflate_fallback_keeps_the_output_limit_for_wrapped_and_raw_streams() {
+        for payload in [
+            Vec::new(),
+            vec![0; 128 * 1024],
+            pseudo_random_bytes(48 * 1024),
+        ] {
+            for wire in deflate_variants(&payload) {
+                let exact = decompress_body_with_limit("deflate", &wire, payload.len())
+                    .unwrap()
+                    .unwrap();
+                assert_eq!(exact, payload);
+                if let Some(limit) = payload.len().checked_sub(1) {
+                    assert!(matches!(
+                        decompress_body_with_limit("deflate", &wire, limit),
+                        Err(DecompressError::TooLarge { limit: actual }) if actual == limit
+                    ));
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn deflate_limit_cannot_be_bypassed_by_a_shorter_raw_interpretation() {
+        // As raw DEFLATE this is a one-byte stored block, an empty stored
+        // block and a final empty block. With the zlib header it starts a
+        // 65534-byte stored block. Stop at the budget before trying raw.
+        let wire = [0x78, 0x01, 0, 0xfe, 0xff, 1, 0, 0, 0, 0xff, 0xff, 3, 0];
+        assert_eq!(
+            decompress_body_with_limit("deflate", &wire, 64)
+                .unwrap()
+                .unwrap(),
+            [1]
+        );
+        assert!(matches!(
+            decompress_body_with_limit("deflate", &wire, 1),
+            Err(DecompressError::TooLarge { limit: 1 })
+        ));
+    }
+
+    #[test]
+    fn deflate_requires_a_single_complete_stream_and_no_trailing_input() {
+        let plain = br#"{"status":"failed"}"#;
+        for wire in deflate_variants(plain) {
+            for end in 0..wire.len() {
+                assert!(
+                    matches!(
+                        decompress_body_with_limit("deflate", &wire[..end], plain.len()),
+                        Err(DecompressError::Io(_))
+                    ),
+                    "accepted prefix of length {end}"
+                );
+            }
+            for suffix in [b"\0".as_slice(), b"junk", wire.as_ref()] {
+                let invalid = [wire.as_ref(), suffix].concat();
+                assert!(matches!(
+                    decompress_body_with_limit("deflate", &invalid, plain.len()),
+                    Err(DecompressError::Io(_))
+                ));
+            }
+        }
+        let [wrapped, _] = deflate_variants(plain);
+        let mut bad_checksum = wrapped.to_vec();
+        *bad_checksum.last_mut().unwrap() ^= 1;
+        // A preset dictionary is not negotiated, and gzip has its own coding.
+        let dictionary = [0x78, 0x20, 0, 0, 0, 1, 3, 0, 0, 0, 0, 1];
+        for wire in [
+            bad_checksum,
+            dictionary.to_vec(),
+            gzip_bytes(plain).to_vec(),
+        ] {
+            assert!(matches!(
+                decompress_body_with_limit("deflate", &wire, 128),
+                Err(DecompressError::Io(_))
+            ));
+        }
+        for unsupported in ["deflate-raw", "x-deflate", "zlib", "unknown, deflate"] {
+            assert!(decompress_body(unsupported, &wrapped).unwrap().is_none());
+        }
     }
 
     #[test]
@@ -240,9 +377,7 @@ mod tests {
     fn decompress_body_stacked_gzip_then_zstd_decodes_in_reverse() {
         // Content-Encoding: gzip, zstd 表示先 gzip 后 zstd，解压须反向（先 zstd 后 gzip）
         let payload = br#"{"stacked":true}"#;
-        let mut gz = flate2::write::GzEncoder::new(Vec::new(), flate2::Compression::default());
-        std::io::Write::write_all(&mut gz, payload).unwrap();
-        let gzipped = gz.finish().unwrap();
+        let gzipped = gzip_bytes(payload);
         let stacked = zstd::stream::encode_all(std::io::Cursor::new(&gzipped[..]), 0).unwrap();
 
         let decompressed = decompress_body("gzip, zstd", &stacked).unwrap().unwrap();
@@ -277,16 +412,35 @@ mod tests {
             .collect()
     }
 
-    fn gzip_compress(payload: &[u8]) -> Vec<u8> {
-        let mut encoder = flate2::write::GzEncoder::new(Vec::new(), flate2::Compression::default());
-        std::io::Write::write_all(&mut encoder, payload).unwrap();
-        encoder.finish().unwrap()
+    #[test]
+    fn gzip_members_decode_as_one_document_with_one_output_budget() {
+        let json = br#"{"value":"hello"}"#;
+        let (left, right) = json.split_at(12);
+        let mut wire = [gzip_bytes(left).as_ref(), gzip_bytes(right).as_ref()].concat();
+        for coding in ["gzip", "x-gzip"] {
+            let full = decompress_body_with_limit(coding, &wire, json.len())
+                .unwrap()
+                .unwrap();
+            assert_eq!(full, json);
+            let budget = json.len() - 1;
+            assert!(matches!(
+                decompress_body_with_limit(coding, &wire, budget),
+                Err(DecompressError::TooLarge { limit }) if limit == budget
+            ));
+        }
+        // Corrupt only the second CRC. An exact-size output still needs a valid trailer.
+        let crc = wire.len() - 8;
+        wire[crc] ^= 1;
+        assert!(matches!(
+            decompress_body_with_limit("gzip", &wire, json.len()),
+            Err(DecompressError::Io(_))
+        ));
     }
 
     #[test]
     fn decompress_body_with_limit_passes_payload_under_limit() {
         let payload = br#"{"ok":true}"#;
-        let compressed = gzip_compress(payload);
+        let compressed = gzip_bytes(payload);
 
         let out = decompress_body_with_limit("gzip", &compressed, 1024)
             .unwrap()
@@ -297,7 +451,7 @@ mod tests {
     #[test]
     fn decompress_body_with_limit_allows_exactly_limit_bytes() {
         let payload = vec![7u8; 64 * 1024];
-        let compressed = gzip_compress(&payload);
+        let compressed = gzip_bytes(&payload);
 
         let out = decompress_body_with_limit("gzip", &compressed, 64 * 1024)
             .unwrap()
@@ -313,7 +467,7 @@ mod tests {
         // 无界读取会一路读到残缺的流尾报 UnexpectedEof（Io）——两者可区分，
         // 因此该测试能识别"先完整展开再比较"的退化。
         let payload = pseudo_random_bytes(4 * 1024 * 1024);
-        let compressed = gzip_compress(&payload);
+        let compressed = gzip_bytes(&payload);
         assert!(compressed.len() > 2 * 1024 * 1024);
         let truncated = &compressed[..2 * 1024 * 1024];
 
@@ -363,7 +517,7 @@ mod tests {
         // 堆叠编码 gzip, zstd：zstd 先解出 gzip 流（小），gzip 再展开成 8 MiB。
         // 中间产物同样受预算约束，不能只在最后一级设防。
         let payload = vec![0u8; 8 * 1024 * 1024];
-        let gzipped = gzip_compress(&payload);
+        let gzipped = gzip_bytes(&payload);
         let stacked = zstd::stream::encode_all(std::io::Cursor::new(&gzipped[..]), 0).unwrap();
 
         let result = decompress_body_with_limit("gzip, zstd", &stacked, 1024 * 1024);
