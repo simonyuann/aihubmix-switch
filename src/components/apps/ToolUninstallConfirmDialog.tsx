@@ -5,6 +5,7 @@ import { settingsApi } from "@/lib/api";
 import type {
   ToolUninstallCandidate,
   ToolUninstallPlan,
+  WslShellPreference,
 } from "@/lib/api/settings";
 import {
   extractErrorMessage,
@@ -22,10 +23,7 @@ import {
 import { Radio } from "@/components/ui/radio";
 import { ToolInstallRow } from "@/components/settings/ToolInstallRow";
 import { toolDisplayName, type ToolName } from "@/config/cliTools";
-import {
-  hermesUninstallMayLeaveFiles,
-  type WslShellPreference,
-} from "./useToolManagement";
+import { hermesUninstallMayLeaveFiles } from "./useToolManagement";
 
 export function ToolUninstallConfirmDialog({
   tool,

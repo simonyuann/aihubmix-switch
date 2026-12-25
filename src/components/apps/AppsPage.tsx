@@ -51,6 +51,7 @@ import type {
   InstallMethod,
   ToolInstallation,
   ToolInstallationReport,
+  ToolLifecycleAction,
 } from "@/lib/api/settings";
 import type { VisibleApps } from "@/types";
 import {
@@ -122,15 +123,14 @@ import {
   type InstallApp,
 } from "./installCommands";
 import { InstallCommandsDialog } from "./InstallCommandsDialog";
+import { isDesktopManagedTool } from "@/hooks/useToolInstallState";
 import { ManualUninstallDialog } from "./ManualUninstallDialog";
 import {
   ENV_BADGE_CONFIG,
   availableInstallationUpdate,
   useToolManagement,
-  isDesktopManagedTool,
   WSL_SHELL_FLAG_OPTIONS,
   WSL_SHELL_OPTIONS,
-  type ToolLifecycleAction,
 } from "./useToolManagement";
 
 // WorkBuddy 是桌面应用、自己负责更新，这里和 Claude Desktop 一样只管侧栏显示

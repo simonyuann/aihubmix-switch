@@ -359,25 +359,8 @@ export const settingsApi = {
 
   async getToolVersions(
     tools?: string[],
-    wslShellByTool?: Record<
-      string,
-      { wslShell?: string | null; wslShellFlag?: string | null }
-    >,
-  ): Promise<
-    Array<{
-      name: string;
-      version: string | null;
-      latest_version: string | null;
-      error: string | null;
-      installed_but_broken: boolean;
-      desktop_installation?: DesktopToolInstallation;
-      desktop_managed?: boolean;
-      env_type: "windows" | "wsl" | "macos" | "linux" | "unknown";
-      wsl_distro: string | null;
-      update_blocked_by_node: NodeRequirementGap | null;
-      manual_update_only?: boolean;
-    }>
-  > {
+    wslShellByTool?: Record<string, WslShellPreference>,
+  ): Promise<ToolVersion[]> {
     return await invoke("get_tool_versions", { tools, wslShellByTool });
   },
 
@@ -388,11 +371,8 @@ export const settingsApi = {
   },
   async runToolLifecycleAction(
     tools: string[],
-    action: "install" | "update" | "uninstall",
-    wslShellByTool?: Record<
-      string,
-      { wslShell?: string | null; wslShellFlag?: string | null }
-    >,
+    action: ToolLifecycleAction,
+    wslShellByTool?: Record<string, WslShellPreference>,
     uninstallPlan?: ToolUninstallPlan,
     confirmedUpdate?: string,
     installMethod?: InstallMethod,
@@ -412,10 +392,7 @@ export const settingsApi = {
   /** List every installation with its read-only uninstall preview; execution checks the chosen one is still current. */
   async prepareToolUninstall(
     tool: string,
-    wslShellByTool?: Record<
-      string,
-      { wslShell?: string | null; wslShellFlag?: string | null }
-    >,
+    wslShellByTool?: Record<string, WslShellPreference>,
   ): Promise<ToolUninstallCandidate[]> {
     return await invoke("prepare_tool_uninstall", { tool, wslShellByTool });
   },
@@ -554,6 +531,30 @@ export interface ToolUninstallPlan {
   native: boolean;
   wsl_distro: string | null;
 }
+
+export interface ToolVersion {
+  name: string;
+  version: string | null;
+  latest_version: string | null;
+  error: string | null;
+  // 后端已定位到可执行文件但 --version 报错（装了却跑不起来）。直接读此字段，
+  // 不要靠匹配 error 文案反推，避免前端与后端字符串硬耦合。
+  installed_but_broken: boolean;
+  desktop_installation?: DesktopToolInstallation;
+  desktop_managed?: boolean;
+  env_type: "windows" | "wsl" | "macos" | "linux" | "unknown";
+  wsl_distro: string | null;
+  // 有新版本、但这处安装用的 Node 达不到新版本的要求：不给升级，提示先升级 Node。
+  update_blocked_by_node: NodeRequirementGap | null;
+  manual_update_only?: boolean;
+}
+
+export type ToolLifecycleAction = "install" | "update" | "uninstall";
+
+export type WslShellPreference = {
+  wslShell?: string | null;
+  wslShellFlag?: string | null;
+};
 
 export interface DesktopToolInstallation {
   path: string;

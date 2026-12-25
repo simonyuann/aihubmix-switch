@@ -25,7 +25,11 @@ import {
 } from "@/config/qoder";
 import { settingsApi } from "@/lib/api";
 import { useWorkbuddyStatus } from "@/hooks/useAppDisplayOrder";
-import type { InstallMethod, ToolInstallationReport } from "@/lib/api/settings";
+import type {
+  InstallMethod,
+  ToolInstallationReport,
+  ToolVersion,
+} from "@/lib/api/settings";
 import { getToolInstallSourceLabel } from "@/components/settings/ToolInstallRow";
 import { copyText } from "@/lib/clipboard";
 import { isLinux, isWindows } from "@/lib/platform";
@@ -45,10 +49,7 @@ import {
   toolDisplayName,
   type ToolName,
 } from "@/config/cliTools";
-import {
-  useDesktopCliInstallations,
-  type ToolVersion,
-} from "./useToolManagement";
+import { useDesktopCliInstallations } from "./useToolManagement";
 
 const PLATFORM_LABELS = { macos: "macOS", windows: "Windows", linux: "Linux" };
 

@@ -2,9 +2,8 @@ import { act, cleanup, renderHook } from "@testing-library/react";
 import { QueryClientProvider } from "@tanstack/react-query";
 import { createElement, type ReactNode } from "react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import type { ToolVersion } from "@/components/apps/useToolManagement";
 import { TOOL_NAMES } from "@/config/cliTools";
-import type { ToolInstallationReport } from "@/lib/api/settings";
+import type { ToolInstallationReport, ToolVersion } from "@/lib/api/settings";
 import { createTestQueryClient } from "../utils/testQueryClient";
 
 const api = vi.hoisted(() => ({
@@ -102,6 +101,34 @@ describe("tool detection recovery", () => {
     vi.restoreAllMocks();
   });
 
+  it("shares the sidebar scan with the Apps page without starting version checks early", async () => {
+    const { useToolInstallState, ensureInstallReportsLoaded } = await import(
+      "@/hooks/useToolInstallState"
+    );
+    const pending = deferred<ToolInstallationReport[]>();
+    api.listToolInstallations.mockReturnValueOnce(pending.promise);
+    const sidebar = renderHook(useToolInstallState);
+    expect(api.listToolInstallations).not.toHaveBeenCalled();
+    const scan = ensureInstallReportsLoaded();
+    expect(ensureInstallReportsLoaded()).toBe(scan);
+    expect(api.getToolVersions).not.toHaveBeenCalled();
+
+    const page = await mountTools();
+    expect(api.listToolInstallations).toHaveBeenCalledTimes(1);
+    expect(api.getToolVersions).toHaveBeenCalledTimes(toolCount);
+    page.unmount();
+    await act(async () => {
+      pending.resolve([installationReport()]);
+      await scan;
+    });
+    const reports = sidebar.result.current.installReports;
+    expect(reports?.grok).toEqual(installationReport());
+    const reopened = await mountTools();
+    expect(reopened.result.current.installReports).toBe(reports);
+    expect(api.listToolInstallations).toHaveBeenCalledTimes(1);
+    expect(api.getToolVersions).toHaveBeenCalledTimes(toolCount);
+  });
+
   it("retries once, then rechecks only the expired failure when focused", async () => {
     await mountTools();
     await advance(1999);
@@ -168,7 +195,7 @@ describe("tool detection recovery", () => {
 
   it("recovers failures cached by the startup background check", async () => {
     const { checkToolUpdatesInBackground } = await import(
-      "@/components/apps/useToolManagement"
+      "@/hooks/useToolInstallState"
     );
     await checkToolUpdatesInBackground();
     expect(api.getToolVersions).toHaveBeenCalledTimes(toolCount);
@@ -399,7 +426,7 @@ describe("tool detection recovery", () => {
       installationReport({ installs: [] }),
     ]);
     const { checkToolUpdatesInBackground } = await import(
-      "@/components/apps/useToolManagement"
+      "@/hooks/useToolInstallState"
     );
     await act(async () => checkToolUpdatesInBackground());
     expect(
@@ -455,7 +482,7 @@ describe("tool detection recovery", () => {
         () => pendingScan.promise,
       );
       const { checkToolUpdatesInBackground } = await import(
-        "@/components/apps/useToolManagement"
+        "@/hooks/useToolInstallState"
       );
       let background!: Promise<void>;
       await act(async () => {

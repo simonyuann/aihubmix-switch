@@ -5,6 +5,7 @@ import { settingsApi, type AppId } from "@/lib/api";
 import type {
   ToolInstallationOverview,
   ToolInstallationReport,
+  ToolVersion,
 } from "@/lib/api/settings";
 import { providersApi } from "@/lib/api/providers";
 import { CLAUDE_DESKTOP_STATUS_QUERY_KEY } from "@/lib/query/queries";
@@ -18,8 +19,7 @@ import type { Settings } from "@/types";
 import {
   ensureInstallReportsLoaded,
   useToolInstallState,
-  type ToolVersion,
-} from "@/components/apps/useToolManagement";
+} from "@/hooks/useToolInstallState";
 
 /**
  * WorkBuddy、ZCode 没有命令可探。「接入」看配置文件在不在；「装没装」认应用本体或配置文件：

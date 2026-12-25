@@ -28,7 +28,7 @@ import {
   toolDisplayName,
   type ToolName,
 } from "@/config/cliTools";
-import type { ToolVersion } from "./useToolManagement";
+import type { ToolVersion } from "@/lib/api/settings";
 import {
   UNINSTALL_METHODS,
   uninstallCommandsForTool,

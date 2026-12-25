@@ -18,7 +18,7 @@ vi.mock("@/lib/api/providers", () => ({
     getClaudeDesktopStatus: async () => ({ installed: false }),
   },
 }));
-vi.mock("@/components/apps/useToolManagement", async () => {
+vi.mock("@/hooks/useToolInstallState", async () => {
   const { TOOL_NAMES } = await import("@/config/cliTools");
   const state = {
     toolVersionsCache: null,

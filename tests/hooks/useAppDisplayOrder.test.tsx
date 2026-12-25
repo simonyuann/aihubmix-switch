@@ -3,7 +3,7 @@ import { QueryClientProvider } from "@tanstack/react-query";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import { APP_IDS } from "@/config/appSpecs";
 import { TOOL_NAMES } from "@/config/cliTools";
-import type { ToolVersion } from "@/components/apps/useToolManagement";
+import type { ToolVersion } from "@/lib/api/settings";
 import { createTestQueryClient } from "../utils/testQueryClient";
 
 const mocks = vi.hoisted(() => ({
@@ -62,7 +62,7 @@ describe("useAppDisplayOrder during asynchronous probes", () => {
         "@/hooks/useAppDisplayOrder"
       );
       const { checkToolUpdatesInBackground } = await import(
-        "@/components/apps/useToolManagement"
+        "@/hooks/useToolInstallState"
       );
       if (cached) {
         writeInstalledAppsCache(

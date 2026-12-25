@@ -768,7 +768,7 @@ describe("AppsPage layout, grouping and diagnostics", () => {
     );
     const [{ checkToolUpdatesInBackground }, { AppsPage }] =
       await Promise.all([
-        import("@/components/apps/useToolManagement"),
+        import("@/hooks/useToolInstallState"),
         import("@/components/apps/AppsPage"),
       ]);
 
@@ -815,7 +815,7 @@ describe("AppsPage layout, grouping and diagnostics", () => {
     });
     const [{ checkToolUpdatesInBackground }, { AppsPage }] =
       await Promise.all([
-        import("@/components/apps/useToolManagement"),
+        import("@/hooks/useToolInstallState"),
         import("@/components/apps/AppsPage"),
       ]);
 

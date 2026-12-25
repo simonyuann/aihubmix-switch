@@ -1563,7 +1563,7 @@ describe("AppsPage OpenCode Desktop bundled CLI", () => {
     outdated.clear();
     outdated.add("qodercn");
     const { checkToolUpdatesInBackground, useToolUpdatesAvailable } =
-      await import("@/components/apps/useToolManagement");
+      await import("@/hooks/useToolInstallState");
     const { result, rerender } = renderHook(
       ({ edition }: { edition: "qoder" | "qodercn" }) =>
         useToolUpdatesAvailable(edition),
@@ -1582,7 +1582,7 @@ describe("AppsPage OpenCode Desktop bundled CLI", () => {
     outdated.clear();
     outdated.add("opencode");
     const { checkToolUpdatesInBackground, useToolUpdatesAvailable } =
-      await import("@/components/apps/useToolManagement");
+      await import("@/hooks/useToolInstallState");
     const { result } = renderHook(() => useToolUpdatesAvailable());
 
     await act(async () => {

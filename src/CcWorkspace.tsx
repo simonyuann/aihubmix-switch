@@ -116,7 +116,7 @@ import { AuthSectionsControl } from "@/components/settings/auth/AuthSectionsCont
 import {
   checkToolUpdatesInBackground,
   useToolUpdatesAvailable,
-} from "@/components/apps/useToolManagement";
+} from "@/hooks/useToolInstallState";
 import { EnvWarningBanner } from "@/components/env/EnvWarningBanner";
 import { SwitchModePanel } from "@/components/providers/mode/SwitchModePanel";
 import { proxyApi } from "@/lib/api/proxy";

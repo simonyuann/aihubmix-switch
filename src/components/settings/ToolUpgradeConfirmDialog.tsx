@@ -10,18 +10,8 @@ import {
 import { Button } from "@/components/ui/button";
 import { AlertTriangle } from "lucide-react";
 import { useTranslation } from "react-i18next";
-import type { ToolInstallationReport } from "@/lib/api/settings";
+import type { ToolUpgradePreview } from "@/hooks/useToolInstallState";
 import { ToolInstallRow } from "./ToolInstallRow";
-
-export type ToolUpgradePreview = Pick<
-  ToolInstallationReport,
-  | "tool"
-  | "installs"
-  | "command"
-  | "anchored"
-  | "update_plan"
-  | "confirmation_token"
-> & { target_version?: string | null };
 
 interface ToolUpgradeConfirmDialogProps {
   isOpen: boolean;
