@@ -39,60 +39,83 @@ const files = fileNames
     ),
   );
 
-// A type-only edge does not execute another module when this file loads.
-function valueImport(node: ts.Statement) {
-  if (!ts.isImportDeclaration(node) && !ts.isExportDeclaration(node)) return;
-  const spec = node.moduleSpecifier;
-  if (!spec || !ts.isStringLiteral(spec)) return;
+// Eager cycles and architectural imports are different questions. Pure types
+// and deferred imports still couple their owners but do not run during startup.
+function typeOnly(node: ts.ImportDeclaration | ts.ExportDeclaration) {
   let names;
   if (ts.isImportDeclaration(node)) {
     const clause = node.importClause;
-    if (clause?.isTypeOnly) return;
-    if (!clause || clause.name) return spec.text;
+    if (clause?.isTypeOnly) return true;
+    if (!clause || clause.name) return false;
     names = clause.namedBindings;
   } else {
-    if (node.isTypeOnly) return;
+    if (node.isTypeOnly) return true;
     names = node.exportClause;
   }
-  if (
-    names &&
+  return (
+    !!names &&
     (ts.isNamedImports(names) || ts.isNamedExports(names)) &&
-    names.elements.length &&
+    names.elements.length > 0 &&
     names.elements.every((name) => name.isTypeOnly)
-  ) {
-    return;
-  }
-  return spec.text;
+  );
 }
 
 function importGraph() {
   const graph = new Map(
     files.map((file) => [relative(file.fileName), new Set<string>()]),
   );
+  const edges: [string, string][] = [];
   const cache = ts.createModuleResolutionCache(ROOT, (name) => name, options);
   for (const file of files) {
-    const targets = graph.get(relative(file.fileName))!;
-    for (const node of file.statements) {
-      const spec = valueImport(node);
-      if (!spec) continue;
+    const source = relative(file.fileName);
+    walk(file, (node) => {
+      let spec;
+      let eager = false;
+      if (ts.isImportDeclaration(node) || ts.isExportDeclaration(node)) {
+        spec = node.moduleSpecifier;
+        eager = !typeOnly(node);
+      } else if (
+        ts.isCallExpression(node) &&
+        node.expression.kind === ts.SyntaxKind.ImportKeyword
+      ) {
+        spec = node.arguments[0];
+      } else if (
+        ts.isImportTypeNode(node) &&
+        ts.isLiteralTypeNode(node.argument)
+      ) {
+        spec = node.argument.literal;
+      }
+      if (!spec || !ts.isStringLiteralLike(spec)) return;
       const found = ts.resolveModuleName(
-        spec,
+        spec.text,
         file.fileName,
         options,
         ts.sys,
         cache,
       ).resolvedModule;
-      if (!found || found.isExternalLibraryImport) continue;
+      if (!found || found.isExternalLibraryImport) return;
       const target = relative(found.resolvedFileName);
-      if (graph.has(target)) targets.add(target);
-    }
+      if (!graph.has(target)) return;
+      edges.push([source, target]);
+      if (eager) graph.get(source)!.add(target);
+    });
   }
-  return graph;
+  return { graph, edges };
 }
 
 describe("Renderer dependency direction", () => {
+  const { graph, edges } = importGraph();
+
+  it("keeps libraries independent of feature views, contexts and application hooks", () => {
+    const violations = edges.filter(
+      ([from, to]) =>
+        from.startsWith("src/lib/") &&
+        /^src\/(components|contexts|hooks|tray-panel)\//.test(to),
+    );
+    expect(violations).toEqual([]);
+  });
+
   it("keeps eager imports and re-exports acyclic", () => {
-    const graph = importGraph();
     expect(graph.get("src/main.tsx")?.size).toBeGreaterThan(0);
     const visited = new Set<string>();
     const stack: string[] = [];

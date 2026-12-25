@@ -29,3 +29,7 @@ Single and batch deletion now share one cache owner. The identity used for local
 ### Q2b. Transcript ownership
 
 Review reproduced a second stale write on a refetch that reused the query instance. A failing test captured the old data winning. The final implementation uses TanStack's request cancellation signal for both removal and refetch. The shared session domain now owns grouping, failure classification, step summaries and the legacy turn index. The reader owns formatting, virtual rows, search and visual styles. All readers and tests now pass the grouping policy only. The streaming fallback has no component imports. Eight affected suites passed, 174 cases in total.
+
+### Q1. Cache ownership
+
+OpenCode, OpenClaw, Hermes, ZCode and Qoder now define their refresh policies in `lib/query`. The queries also own the Qoder and CodeBuddy snapshot types that were previously declared by a component. Tool-specific refresh scopes stay separate. The library boundary test uses the actual TypeScript aliases and checks static, type and literal dynamic imports. The original seven hook imports, session view import and two reverse type dependencies are gone. All 76 targeted tests passed, including provider list, Qoder and architecture.

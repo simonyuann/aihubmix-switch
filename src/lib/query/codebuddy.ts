@@ -4,8 +4,16 @@ import { useTranslation } from "react-i18next";
 import { authApi } from "@/lib/api";
 import { toast } from "@/lib/toast";
 import type { Provider } from "@/types";
-import type { CodebuddyAccountsState } from "@/components/providers/presentation";
 import { extractErrorMessage } from "@/utils/errorUtils";
+
+export interface CodebuddyAccountsState {
+  status: "loading" | "error" | "ready";
+  /** CodeBuddy 现在登着的号 */
+  currentAccountId: string | null;
+  accounts: { id: string; requiresReauth: boolean }[];
+  /** 正在添加（切号）的卡 */
+  switchingId?: string | null;
+}
 
 const STATUS_KEY = ["managed-auth-status", "codebuddy_oauth"] as const;
 const LIVE_KEY = ["codebuddy-account-live"] as const;

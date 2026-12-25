@@ -1,3 +1,5 @@
+import type { CodebuddyAccountsState } from "@/lib/query/codebuddy";
+import type { QoderAccountsState } from "@/lib/query/qoder";
 import type { TFunction } from "i18next";
 import type { Provider } from "@/types";
 import type { AppId } from "@/lib/api";
@@ -806,26 +808,6 @@ export interface AdditiveInput {
     /** Copilot CLI 官方卡的主按钮 */
     openTerminal?: (provider: Provider) => void;
   };
-}
-
-export interface QoderAccountsState {
-  status: "loading" | "error" | "ready";
-  /** Qoder 现在登着的号 */
-  currentAccountId: string | null;
-  accountIds: string[];
-  /** Qoder 里登着、还没收录的号：切号会覆盖它，先收录 */
-  uncollectedLogin: string | null;
-  /** 正在添加（切号）的卡 */
-  switchingId?: string | null;
-}
-
-export interface CodebuddyAccountsState {
-  status: "loading" | "error" | "ready";
-  /** CodeBuddy 现在登着的号 */
-  currentAccountId: string | null;
-  accounts: { id: string; requiresReauth: boolean }[];
-  /** 正在添加（切号）的卡 */
-  switchingId?: string | null;
 }
 
 /**

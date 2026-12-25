@@ -7,9 +7,19 @@ import { qoderApi } from "@/lib/api/qoder";
 import { resolveManagedAccountId } from "@/lib/authBinding";
 import { toast } from "@/lib/toast";
 import type { Provider } from "@/types";
-import type { QoderAccountsState } from "@/components/providers/presentation";
 import { extractErrorMessage } from "@/utils/errorUtils";
 import { useSettingsQuery } from "./settings";
+
+export interface QoderAccountsState {
+  status: "loading" | "error" | "ready";
+  /** Qoder 现在登着的号 */
+  currentAccountId: string | null;
+  accountIds: string[];
+  /** Qoder 里登着、还没收录的号：切号会覆盖它，先收录 */
+  uncollectedLogin: string | null;
+  /** 正在添加（切号）的卡 */
+  switchingId?: string | null;
+}
 
 export const qoderKeys = {
   all: ["qoder"] as const,
