@@ -55,6 +55,14 @@ describe("app identity", () => {
     expect(appHas("claude-desktop", "skills")).toBe(false);
   });
 
+  it("rejects non-string ids without coercing them to property names", () => {
+    const invalid = [["codex"], { toString: () => "codex" }, {}, null];
+    for (const id of invalid) {
+      expect(isKnownAppId(id)).toBe(false);
+    }
+    expect(isKnownAppId(Object.create(null))).toBe(false);
+  });
+
   it.each(["future-app", "constructor", "__proto__", "toString"])(
     "preserves the raw label for %s without accepting it as an app",
     (id) => {
@@ -76,6 +84,11 @@ describe("orderAppIds", () => {
   it("keeps the saved order and drops unknown or repeated ids", () => {
     const saved = [...APP_IDS].reverse();
     expect(orderAppIds(["future-app", ...saved, "claude"])).toEqual(saved);
+  });
+
+  it("drops malformed stored entries without duplicating valid apps", () => {
+    const saved = JSON.parse('[["codex"], {}, null, "pi", "codex"]');
+    expect(orderAppIds(saved)).toEqual(orderAppIds(["pi", "codex"]));
   });
 
   it("puts an app missing from the saved order after its default predecessor", () => {

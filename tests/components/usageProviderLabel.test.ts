@@ -28,7 +28,7 @@ describe("getUsageProviderLabel", () => {
   it("translates every placeholder name the backend can return", () => {
     // 后端 provider_name_coalesce 里的占位名，新增应用时漏了前端对照表就会原样显示英文全名
     const rust = readFileSync(
-      resolve(__dirname, "../../src-tauri/src/services/usage_stats.rs"),
+      resolve(__dirname, "../../src-tauri/src/database/usage/logs.rs"),
       "utf8",
     );
     const names = [...rust.matchAll(/THEN '([^']+ \(Session\))'/g)].map(
@@ -56,6 +56,16 @@ describe("getUsageProviderLabel", () => {
       shortLabel: "DeepSeek",
     });
   });
+
+  it.each(["constructor", "__proto__", "toString", "hasOwnProperty"])(
+    "keeps %s as an ordinary provider name",
+    (name) => {
+      expect(getUsageProviderLabel(name, t)).toEqual({
+        label: name,
+        shortLabel: name,
+      });
+    },
+  );
 
   it("falls back to unknown provider for empty names", () => {
     expect(getUsageProviderLabel("", t).label).toBe("usage.unknownProvider");

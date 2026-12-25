@@ -326,8 +326,11 @@ export type AppIdWith<Cap extends keyof AppCaps> = {
 /** 所有应用，按默认顺序 */
 export const APP_IDS = Object.keys(APP_SPECS) as AppId[];
 
-export function isKnownAppId(app: string): app is AppId {
-  return Object.prototype.hasOwnProperty.call(APP_SPECS, app);
+export function isKnownAppId(app: unknown): app is AppId {
+  return (
+    typeof app === "string" &&
+    Object.prototype.hasOwnProperty.call(APP_SPECS, app)
+  );
 }
 
 /** 每项功能为 true 的应用，按默认顺序 */
