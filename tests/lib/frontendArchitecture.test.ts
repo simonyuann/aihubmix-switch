@@ -89,10 +89,10 @@ function importGraph() {
 describe("Renderer dependency direction", () => {
   const { graph, edges } = importGraph();
 
-  it("keeps libraries independent of feature views, contexts and application hooks", () => {
+  it("keeps libraries, configuration and utilities independent of views, contexts and hooks", () => {
     const violations = edges.filter(
       ([from, to]) =>
-        from.startsWith("src/lib/") &&
+        /^src\/(lib|config|utils|types)\//.test(from) &&
         /^src\/(?:(components|contexts|hooks|tray-panel)\/|(main|App|CcWorkspace)\.tsx$)/.test(
           to,
         ),
@@ -105,8 +105,7 @@ describe("Renderer dependency direction", () => {
       ([from, to]) =>
         from.startsWith("src/components/ui/") &&
         ((to.startsWith("src/components/") &&
-          !to.startsWith("src/components/ui/") &&
-          to !== "src/components/theme-provider.tsx") ||
+          !to.startsWith("src/components/ui/")) ||
           /^src\/(hooks|contexts|lib\/(api|query))\//.test(to)),
     );
     expect(violations).toEqual([]);
