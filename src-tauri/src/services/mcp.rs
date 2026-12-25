@@ -59,6 +59,37 @@ const MCP_IMPORT_APPS: [AppType; 17] = [
     AppType::Qoder,
 ];
 
+#[derive(Default)]
+struct ImportSummary {
+    total: usize,
+    failures: Vec<String>,
+}
+
+impl ImportSummary {
+    fn record(&mut self, app: &AppType, result: Result<usize, AppError>) {
+        // Partial failures report their own committed count in the per-app error.
+        match result {
+            Ok(count) => self.total += count,
+            Err(err) => {
+                log::warn!("从 {} 导入 MCP 失败: {err}", app.as_str());
+                self.failures.push(format!("{}: {err}", app.as_str()));
+            }
+        }
+    }
+
+    fn finish(self) -> Result<usize, AppError> {
+        if self.failures.is_empty() {
+            Ok(self.total)
+        } else {
+            Err(AppError::Message(format!(
+                "已导入 {} 个，部分应用导入失败: {}",
+                self.total,
+                self.failures.join("; ")
+            )))
+        }
+    }
+}
+
 /// 这些应用的 live 写入和数据库提交在同一步完成（各自的 `sync_and_commit`），
 /// 保存/删除之后的逐应用同步和移除要跳过它们。
 fn commits_with_db(app: &AppType) -> bool {
@@ -844,29 +875,25 @@ impl McpService {
         state: &AppState,
         selection: Option<&HashSet<String>>,
     ) -> Result<usize, AppError> {
-        // Only successful apps contribute to the total. A partial failure
-        // reports its own committed count in the per-app error.
-        let mut total = 0;
-        let mut failures: Vec<String> = Vec::new();
-
+        let mut summary = ImportSummary::default();
         for app in MCP_IMPORT_APPS {
-            match Self::import_selected_from_app(state, &app, selection) {
-                Ok(count) => total += count,
-                Err(err) => {
-                    log::warn!("从 {} 导入 MCP 失败: {err}", app.as_str());
-                    failures.push(format!("{}: {err}", app.as_str()));
-                }
-            }
+            summary.record(&app, Self::import_selected_from_app(state, &app, selection));
         }
+        summary.finish()
+    }
 
-        if failures.is_empty() {
-            Ok(total)
-        } else {
-            Err(AppError::Message(format!(
-                "已导入 {total} 个，部分应用导入失败: {}",
-                failures.join("; ")
-            )))
+    /// Command imports serialize with toggles, resyncs and provider switches.
+    /// Wait before reading each app. Never carry its guard into the next await.
+    pub(crate) async fn import_selected_locked(
+        state: &AppState,
+        selection: Option<&HashSet<String>>,
+    ) -> Result<usize, AppError> {
+        let mut summary = ImportSummary::default();
+        for app in MCP_IMPORT_APPS {
+            let _guard = state.proxy_service.lock_switch_for_app(app.as_str()).await;
+            summary.record(&app, Self::import_selected_from_app(state, &app, selection));
         }
+        summary.finish()
     }
 }
 
@@ -905,6 +932,38 @@ mod tests {
             )
             .optional()
             .unwrap()
+    }
+
+    #[tokio::test]
+    #[serial_test::serial]
+    async fn command_import_waits_before_reading_and_releases_each_app_before_the_next() {
+        use futures::FutureExt;
+
+        let home = TestHome::new();
+        let state = AppState::new(Arc::new(Database::memory().unwrap()));
+        let path = home.path().join(".claude.json");
+        std::fs::write(&path, r#"{"mcpServers":{"old":{"command":"node"}}}"#).unwrap();
+        let claude = state.proxy_service.lock_switch_for_app("claude").await;
+        let _codex = state.proxy_service.lock_switch_for_app("codex").await;
+        let selection = HashSet::from(["old", "new"].map(String::from));
+        let mut pending =
+            std::pin::pin!(McpService::import_selected_locked(&state, Some(&selection)));
+        assert!(pending.as_mut().now_or_never().is_none());
+        assert!(state.db.get_all_mcp_servers().unwrap().is_empty());
+
+        std::fs::write(&path, r#"{"mcpServers":{"new":{"command":"node"}}}"#).unwrap();
+        drop(claude);
+        // Codex is still locked. Claude must have committed from the new file
+        // and released its guard without waiting for the rest of the batch.
+        assert!(pending.as_mut().now_or_never().is_none());
+        let rows = state.db.get_all_mcp_servers().unwrap();
+        assert_eq!(rows.len(), 1);
+        assert!(rows["new"].apps.claude);
+        assert!(state
+            .proxy_service
+            .lock_switch_for_app("claude")
+            .now_or_never()
+            .is_some());
     }
 
     #[test]

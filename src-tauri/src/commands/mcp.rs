@@ -100,7 +100,7 @@ pub async fn import_mcp_from_apps(
     ids: Option<Vec<String>>,
 ) -> Result<usize, AppError> {
     let selection = ids.map(|ids| ids.into_iter().collect::<std::collections::HashSet<_>>());
-    McpService::import_selected(&state, selection.as_ref())
+    McpService::import_selected_locked(&state, selection.as_ref()).await
 }
 
 /// 按数据库里的开关把 MCP 重新写进各应用的 live 配置，逐应用返回结果。
