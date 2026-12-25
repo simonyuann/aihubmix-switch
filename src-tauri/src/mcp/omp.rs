@@ -4,7 +4,7 @@ use crate::app_config::AppType;
 use crate::error::AppError;
 use crate::store::AppState;
 use serde_json::{json, Value};
-use std::sync::Mutex;
+use std::sync::{Mutex, MutexGuard};
 
 use super::pi::{transport_spec, unified_spec, TRANSPORT_FIELDS};
 
@@ -39,21 +39,35 @@ pub fn remove_server_from_omp(id: &str) -> Result<(), AppError> {
 }
 
 fn sync(id: &str, change: OmpChange<'_>) -> Result<(), AppError> {
-    let _guard = crate::sync_utils::lock_file_operation(&WRITE_LOCK);
+    let _guard = lock_write();
     sync_locked(id, change)
 }
 
-pub(crate) fn sync_and_commit<T>(
-    id: &str,
-    change: OmpChange<'_>,
-    commit: impl FnOnce() -> Result<T, AppError>,
-) -> Result<T, AppError> {
-    let _guard = crate::sync_utils::lock_file_operation(&WRITE_LOCK);
-    crate::mcode_config::write_and_commit(
-        &crate::omp_config::get_omp_mcp_path()?,
-        || sync_locked(id, change),
-        commit,
-    )
+// Save and delete publish OMP at different points. Both acquire this guard
+// before the other adapters, then consume it at the original write step.
+pub(crate) struct WriteGuard {
+    _lock: MutexGuard<'static, ()>,
+}
+
+pub(crate) fn lock_write() -> WriteGuard {
+    WriteGuard {
+        _lock: crate::sync_utils::lock_file_operation(&WRITE_LOCK),
+    }
+}
+
+impl WriteGuard {
+    pub(crate) fn sync_and_commit<T>(
+        self,
+        id: &str,
+        change: OmpChange<'_>,
+        commit: impl FnOnce() -> Result<T, AppError>,
+    ) -> Result<T, AppError> {
+        crate::mcode_config::write_and_commit(
+            &crate::omp_config::get_omp_mcp_path()?,
+            || sync_locked(id, change),
+            commit,
+        )
+    }
 }
 
 fn update_list(document: &mut Value, field: &str, id: &str, include: bool) -> Result<(), AppError> {
@@ -169,7 +183,7 @@ pub(crate) fn is_disabled_managed(id: &str, spec: &Value) -> Result<bool, AppErr
 }
 
 pub(crate) fn remove_disabled_if_managed(id: &str, spec: &Value) -> Result<(), AppError> {
-    let _guard = crate::sync_utils::lock_file_operation(&WRITE_LOCK);
+    let _guard = lock_write();
     let document = read_document()?;
     if document["mcpServers"].get(id).is_some_and(|entry| {
         entry.get("enabled") == Some(&json!(false)) && transport_spec(entry) == transport_spec(spec)
@@ -215,7 +229,7 @@ pub(crate) fn import(
     selection: super::ImportSelection<'_>,
 ) -> Result<usize, AppError> {
     // read_document takes the separate OMP document lock internally.
-    let _guard = crate::sync_utils::lock_file_operation(&WRITE_LOCK);
+    let _guard = lock_write();
     let document = read_document()?;
     let app = &AppType::Omp;
     super::import::merge_json(
@@ -234,4 +248,56 @@ pub(crate) fn import(
         },
         transport_spec,
     )
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::app_config::McpServer;
+    use crate::database::Database;
+    use crate::services::McpService;
+    use crate::test_support::{EnvVars, TestHome};
+    use std::sync::{Arc, TryLockError};
+    use std::time::{Duration, Instant};
+
+    #[test]
+    #[serial_test::serial]
+    fn save_and_delete_reserve_omp_before_waiting_for_kimi() {
+        let home = TestHome::new();
+        let _env = EnvVars::new().set("KIMI_CODE_HOME", home.path());
+        let _omp = crate::omp_config::test_support::TestAgentDir::new();
+        let state = AppState::new(Arc::new(Database::memory().unwrap()));
+        let shared: McpServer = serde_json::from_value(json!({
+            "id":"shared", "name":"shared", "server":{"command":"node"},
+            "apps":{"kimi":true,"omp":true}
+        }))
+        .unwrap();
+
+        for delete in [false, true] {
+            // Keep Kimi busy until we observe OMP held. Only try_lock here,
+            // and join the worker after the Kimi callback has released its lock.
+            let reserved = std::thread::scope(|scope| {
+                crate::mcp::kimi::sync_and_commit("other", Some(&shared.server), || {
+                    let worker = scope.spawn(|| {
+                        if delete {
+                            assert!(McpService::delete_server(&state, "shared").unwrap());
+                        } else {
+                            McpService::upsert_server(&state, shared.clone()).unwrap();
+                        }
+                    });
+                    let deadline = Instant::now() + Duration::from_secs(5);
+                    while !worker.is_finished() && Instant::now() < deadline {
+                        if matches!(WRITE_LOCK.try_lock(), Err(TryLockError::WouldBlock)) {
+                            return Ok(true);
+                        }
+                        std::thread::yield_now();
+                    }
+                    Ok(false)
+                })
+                .unwrap()
+            });
+            assert!(reserved, "OMP must precede Kimi during delete={delete}");
+        }
+        assert!(state.db.get_all_mcp_servers().unwrap().is_empty());
+    }
 }

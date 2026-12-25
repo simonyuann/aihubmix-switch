@@ -211,6 +211,9 @@ impl McpService {
                 mcp::omp::is_disabled_managed(&saved.id, &saved.server).unwrap_or(false)
             });
         // Native MCP writes and managed state commit together.
+        // Reserve OMP first on both paths. Save publishes it after Kimi and
+        // WorkBuddy, while delete must publish it before them.
+        let omp = managed_omp.then(mcp::omp::lock_write);
         let save_with_copilot = || {
             if server.apps.copilot || prev_apps.copilot {
                 mcp::copilot::sync_and_commit(
@@ -223,8 +226,8 @@ impl McpService {
             }
         };
         let save_with_omp = || {
-            if managed_omp {
-                mcp::omp::sync_and_commit(
+            if let Some(guard) = omp {
+                guard.sync_and_commit(
                     &server.id,
                     mcp::omp::OmpChange::from_previous(
                         &server.server,
@@ -363,6 +366,7 @@ impl McpService {
         let server = state.db.get_mcp_server_rows()?.readable.shift_remove(id);
 
         if let Some(server) = server {
+            let omp = server.apps.omp.then(mcp::omp::lock_write);
             let delete_with_copilot = || {
                 if server.apps.copilot {
                     mcp::copilot::delete_and_commit(id, || state.db.delete_mcp_server(id))
@@ -399,8 +403,8 @@ impl McpService {
                 }
             };
             let delete_with_omp = || {
-                if server.apps.omp {
-                    mcp::omp::sync_and_commit(
+                if let Some(guard) = omp {
+                    guard.sync_and_commit(
                         id,
                         mcp::omp::OmpChange::Remove(Some(&server.server)),
                         delete_with_kimi,
@@ -522,7 +526,7 @@ impl McpService {
                 } else if app == AppType::Qoder {
                     mcp::qoder::sync_and_commit(server_id, spec, commit)?;
                 } else if app == AppType::Omp {
-                    mcp::omp::sync_and_commit(
+                    mcp::omp::lock_write().sync_and_commit(
                         server_id,
                         mcp::omp::OmpChange::from_enabled(&server.server, enabled),
                         commit,
@@ -964,6 +968,46 @@ mod tests {
             .lock_switch_for_app("claude")
             .now_or_never()
             .is_some());
+    }
+
+    #[test]
+    #[serial_test::serial]
+    fn mixed_omp_kimi_writes_keep_error_order_and_roll_back_the_first_file() {
+        let home = TestHome::new();
+        let _env = EnvVars::new().set("KIMI_CODE_HOME", home.path());
+        let _omp = crate::omp_config::test_support::TestAgentDir::new();
+        let state = AppState::new(Arc::new(Database::memory().unwrap()));
+        let mut shared = server("shared");
+        shared.apps.omp = true;
+        shared.apps.kimi = true;
+        state.db.save_mcp_server(&shared).unwrap();
+
+        let kimi = home.path().join("mcp.json");
+        let omp = crate::omp_config::get_omp_mcp_path().unwrap();
+        let original = r#"{ "mcpServers": {"shared":{"command":"npx","timeout":30}} }"#;
+        let save_error = || McpService::upsert_server(&state, shared.clone()).unwrap_err();
+        let delete_error = || McpService::delete_server(&state, "shared").unwrap_err();
+        // The lock order must not change which file is validated first.
+        std::fs::write(&kimi, "{").unwrap();
+        std::fs::write(&omp, "{").unwrap();
+        assert!(save_error()
+            .to_string()
+            .contains("Invalid Kimi Code MCP JSON"));
+        assert!(delete_error().to_string().contains("omp.errors.invalidMcp"));
+
+        std::fs::write(&kimi, original).unwrap();
+        assert!(save_error().to_string().contains("omp.errors.invalidMcp"));
+        assert_eq!(std::fs::read_to_string(&kimi).unwrap(), original);
+        std::fs::write(&kimi, "{").unwrap();
+        std::fs::write(&omp, original).unwrap();
+        assert!(delete_error()
+            .to_string()
+            .contains("Invalid Kimi Code MCP JSON"));
+        assert_eq!(std::fs::read_to_string(omp).unwrap(), original);
+        assert_eq!(
+            state.db.get_all_mcp_servers().unwrap()["shared"].apps,
+            shared.apps
+        );
     }
 
     #[test]
