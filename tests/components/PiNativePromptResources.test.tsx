@@ -104,19 +104,22 @@ describe("Pi native prompt resources", () => {
   });
 
   it("shows file configuration state and edits the recommended append file", async () => {
+    const user = userEvent.setup();
     renderWithQueryClient(<PiSystemPromptFiles />);
 
     await screen.findByText("pi.prompts.configuredSize");
     expect(screen.getByText("pi.prompts.notConfigured")).toBeInTheDocument();
 
-    fireEvent.click(
-      screen.getByRole("button", { name: "common.edit APPEND_SYSTEM.md" }),
-    );
+    const edit = screen.getByRole("button", {
+      name: "common.edit APPEND_SYSTEM.md",
+    });
+    edit.focus();
+    await user.keyboard("{Enter}");
     const editor = screen.getByPlaceholderText(
       "pi.prompts.instructionPlaceholder",
     );
     fireEvent.change(editor, { target: { value: "new append" } });
-    fireEvent.click(screen.getByRole("button", { name: "common.save" }));
+    await user.click(screen.getByRole("button", { name: "common.save" }));
 
     await waitFor(() =>
       expect(promptsApi.replacePiPromptFile).toHaveBeenCalledWith(
@@ -125,6 +128,24 @@ describe("Pi native prompt resources", () => {
         "new append",
       ),
     );
+    await waitFor(() => expect(edit).toHaveFocus());
+  });
+
+  it("does not take focus back from another control when the editor closes", async () => {
+    const user = userEvent.setup();
+    renderWithQueryClient(<PiSystemPromptFiles />);
+    const edit = await screen.findByRole("button", {
+      name: "common.edit APPEND_SYSTEM.md",
+    });
+    await user.click(edit);
+    expect(screen.getByRole("button", { name: "common.back" })).toHaveFocus();
+    const other = screen.getByRole("button", {
+      name: "pi.prompts.create SYSTEM.md",
+    });
+    other.focus();
+    await user.keyboard("{Escape}");
+    expect(screen.queryByRole("dialog")).not.toBeInTheDocument();
+    expect(other).toHaveFocus();
   });
 
   it("keeps the open draft and its base revision when the query refreshes", async () => {

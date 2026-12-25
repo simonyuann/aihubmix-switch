@@ -89,6 +89,23 @@ describe("Pi prompts page", () => {
     });
   });
 
+  it("returns focus to the library edit button on keyboard back", async () => {
+    const user = userEvent.setup();
+    renderWithClient(
+      <PromptPanel appId="pi" apps={["pi"]} onAppChange={vi.fn()} />,
+    );
+    const edit = await screen.findByRole("button", {
+      name: "prompts.editAria:Team",
+    });
+    edit.focus();
+    await user.keyboard("{Enter}");
+    expect(edit).toBeDisabled();
+    expect(screen.getByRole("button", { name: "common.back" })).toHaveFocus();
+    await user.keyboard("{Enter}");
+    expect(screen.queryByRole("dialog")).not.toBeInTheDocument();
+    await waitFor(() => expect(edit).toHaveFocus());
+  });
+
   it("switches between library, system prompt and templates", async () => {
     renderWithClient(
       <PromptPanel appId="pi" apps={["claude", "pi"]} onAppChange={vi.fn()} />,

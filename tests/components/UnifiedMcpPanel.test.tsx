@@ -1,15 +1,12 @@
-import {
-  QueryClient,
-  QueryClientProvider,
-  useMutation,
-} from "@tanstack/react-query";
+import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { act, render, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
-import { beforeEach, describe, expect, it, vi } from "vitest";
+import { beforeEach, describe, expect, it, onTestFinished, vi } from "vitest";
 
 import { http, HttpResponse } from "msw";
 import UnifiedMcpPanel from "@/components/mcp/UnifiedMcpPanel";
 import { settingsApi } from "@/lib/api";
+import { mcpApi } from "@/lib/api/mcp";
 import type { McpApps, McpServer, McpServerSpec } from "@/types";
 import { server } from "../msw/server";
 import { waitForOverlayTransition } from "../utils/overlayTransition";
@@ -46,8 +43,8 @@ const mocks = vi.hoisted(() => ({
   },
 }));
 
-vi.mock("@/hooks/useMcp", () => ({
-  MCP_UPSERT_MUTATION_KEY: ["mcp", "upsert"],
+vi.mock("@/hooks/useMcp", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("@/hooks/useMcp")>()),
   useAllMcpServers: () => ({
     data: mocks.serversMap,
     isLoading: mocks.isLoading,
@@ -89,12 +86,6 @@ vi.mock("@/hooks/useMcpConnectivity", () => ({
   useMcpConnectivity: () => mocks.connectivity,
 }));
 
-vi.mock("@/components/mcp/McpFormModal", () => ({
-  default: ({ editingId }: { editingId?: string }) => (
-    <div data-testid="mcp-drawer">{editingId ?? "add"}</div>
-  ),
-}));
-
 vi.mock("sonner", () => ({
   toast: {
     error: mocks.toastError,
@@ -129,29 +120,12 @@ function makeServer(id: string, overrides: ServerOverrides = {}): McpServer {
   } as McpServer;
 }
 
-const renderPanel = (
-  onBlocked?: (blocked: boolean) => void,
-  extra?: React.ReactNode,
-) =>
+const renderPanel = (onBlocked?: (blocked: boolean) => void) =>
   render(
     <QueryClientProvider client={new QueryClient()}>
       <UnifiedMcpPanel onInteractionBlockedChange={onBlocked} />
-      {extra}
     </QueryClientProvider>,
   );
-
-/** 模拟编辑页发起、一直没完成的保存 */
-function PendingEditorSave() {
-  const save = useMutation({
-    mutationKey: ["mcp", "upsert"],
-    mutationFn: () => new Promise<void>(() => {}),
-  });
-  return (
-    <button type="button" onClick={() => save.mutate()}>
-      start-editor-save
-    </button>
-  );
-}
 
 const rowNames = () =>
   within(screen.getByRole("list", { name: "mcpPage.listLabel" }))
@@ -701,15 +675,20 @@ describe("UnifiedMcpPanel", () => {
     );
   });
 
-  it("opens the edit drawer from the pencil button", async () => {
+  it("returns focus to the pencil button after Escape in the editor", async () => {
+    const user = userEvent.setup();
     mocks.serversMap = {
       serena: makeServer("serena", { apps: { claude: true, hermes: true } }),
     };
     renderPanel();
-    await userEvent.click(
-      screen.getByRole("button", { name: "mcpPage.editAria" }),
-    );
-    expect(screen.getByTestId("mcp-drawer")).toHaveTextContent("serena");
+    const edit = screen.getByRole("button", { name: "mcpPage.editAria" });
+    act(() => edit.focus());
+    await user.keyboard("{Enter}");
+    expect(screen.getByDisplayValue("serena")).toHaveAttribute("readonly");
+    expect(screen.getByRole("button", { name: "common.back" })).toHaveFocus();
+    await user.keyboard("{Escape}");
+    expect(screen.queryByRole("dialog")).not.toBeInTheDocument();
+    await waitFor(() => expect(edit).toHaveFocus());
   });
 
   it("returns keyboard focus to the row menu after cancelling deletion", async () => {
@@ -795,13 +774,30 @@ describe("UnifiedMcpPanel", () => {
   });
 
   it("locks navigation while the editor page is saving", async () => {
-    const onBlocked = vi.fn();
-    renderPanel(onBlocked, <PendingEditorSave />);
-    expect(onBlocked).toHaveBeenLastCalledWith(false);
-    await userEvent.click(
-      screen.getByRole("button", { name: "start-editor-save" }),
+    const user = userEvent.setup();
+    let finish!: () => void;
+    const upsert = vi.spyOn(mcpApi, "upsertUnifiedServer").mockReturnValue(
+      new Promise<void>((resolve) => {
+        finish = resolve;
+      }),
     );
+    onTestFinished(() => upsert.mockRestore());
+    mocks.serversMap = { alpha: makeServer("alpha") };
+    const onBlocked = vi.fn();
+    renderPanel(onBlocked);
+    expect(onBlocked).toHaveBeenLastCalledWith(false);
+    const edit = screen.getByRole("button", { name: "mcpPage.editAria" });
+    await user.click(edit);
+    await user.click(screen.getByRole("button", { name: "common.save" }));
     await waitFor(() => expect(onBlocked).toHaveBeenLastCalledWith(true));
+    const back = screen.getByRole("button", { name: "common.back" });
+    act(() => back.focus());
+    await user.keyboard("{Escape}{Enter}");
+    expect(back).toHaveFocus();
+    expect(upsert).toHaveBeenCalledOnce();
+    await act(async () => finish());
+    await waitFor(() => expect(edit).toHaveFocus());
+    expect(onBlocked).toHaveBeenLastCalledWith(false);
   });
 
   it("does not lock navigation just because the editor page is open", async () => {

@@ -28,39 +28,54 @@ export const SheetPageContent = React.forwardRef<
     /** 返回按钮的无障碍名字 */
     closeLabel: string;
   }
->(({ title, closeLabel, children, ...props }, ref) => (
-  <DialogPrimitive.Portal
-    container={document.getElementById("content-area") ?? undefined}
-  >
-    <DialogPrimitive.Content
-      ref={ref}
-      className="absolute inset-0 z-[60] flex flex-col bg-app text-fg-1 outline-none"
-      onInteractOutside={(event) => event.preventDefault()}
-      {...props}
+>(({ title, closeLabel, children, ...props }, ref) => {
+  // 受控编辑页打开时才挂载，没有 Radix Trigger。父页可能在同一次提交中禁用入口，
+  // 要在它失焦前记住它。关闭时若焦点已移到侧栏等其他位置，就不再移回。
+  const [opener] = React.useState(() => document.activeElement);
+  return (
+    <DialogPrimitive.Portal
+      container={document.getElementById("content-area") ?? undefined}
     >
-      <AppPageHeader
-        variant="app"
-        truncateTitle
-        title={
-          <DialogPrimitive.Title asChild>
-            <span className="pointer-events-none">{title}</span>
-          </DialogPrimitive.Title>
-        }
-        leading={
-          <DialogPrimitive.Close asChild>
-            <Button
-              variant="quiet"
-              size="icon-compact"
-              className="h-8 w-8"
-              aria-label={closeLabel}
-            >
-              <ChevronLeft className="h-4 w-4" strokeWidth={1.5} />
-            </Button>
-          </DialogPrimitive.Close>
-        }
-      />
-      <UnsavedChangesScope>{children}</UnsavedChangesScope>
-    </DialogPrimitive.Content>
-  </DialogPrimitive.Portal>
-));
+      <DialogPrimitive.Content
+        ref={ref}
+        className="absolute inset-0 z-[60] flex flex-col bg-app text-fg-1 outline-none"
+        onInteractOutside={(event) => event.preventDefault()}
+        onCloseAutoFocus={() => {
+          if (
+            document.activeElement === document.body &&
+            opener instanceof HTMLElement &&
+            opener !== document.body &&
+            opener.isConnected
+          ) {
+            opener.focus({ preventScroll: true });
+          }
+        }}
+        {...props}
+      >
+        <AppPageHeader
+          variant="app"
+          truncateTitle
+          title={
+            <DialogPrimitive.Title asChild>
+              <span className="pointer-events-none">{title}</span>
+            </DialogPrimitive.Title>
+          }
+          leading={
+            <DialogPrimitive.Close asChild>
+              <Button
+                variant="quiet"
+                size="icon-compact"
+                className="h-8 w-8"
+                aria-label={closeLabel}
+              >
+                <ChevronLeft className="h-4 w-4" strokeWidth={1.5} />
+              </Button>
+            </DialogPrimitive.Close>
+          }
+        />
+        <UnsavedChangesScope>{children}</UnsavedChangesScope>
+      </DialogPrimitive.Content>
+    </DialogPrimitive.Portal>
+  );
+});
 SheetPageContent.displayName = "SheetPageContent";
