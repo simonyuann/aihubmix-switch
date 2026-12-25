@@ -4,6 +4,7 @@ import {
   useQuery,
   useQueryClient,
 } from "@tanstack/react-query";
+import { sessionKeys, stableKey } from "./sessionCache";
 import { sessionsApi } from "@/lib/api/sessions";
 import type {
   ContentRef,
@@ -17,35 +18,6 @@ import { buildTurnIndex, buildTurns } from "@/components/sessions/reader/turns";
  * 会话阅读页的数据层：
  * 分块流式读取会话、按需取块全文、图片转 Blob URL。
  */
-
-export const sessionKeys = {
-  messages: (providerId?: string, sourcePath?: string) =>
-    ["sessionMessages", providerId, sourcePath] as const,
-  transcript: (providerId?: string, sourcePath?: string) =>
-    ["sessionTranscript", providerId, sourcePath] as const,
-  blockContent: (providerId?: string, sourcePath?: string, ref?: ContentRef) =>
-    [
-      "sessionBlockContent",
-      providerId,
-      sourcePath,
-      ref ? stableKey(ref) : null,
-    ] as const,
-};
-
-/** 键顺序无关的序列化：ContentRef / ImageRef 做 query key、缓存 key 用 */
-export const stableKey = (value: unknown): string => {
-  if (Array.isArray(value)) return `[${value.map(stableKey).join(",")}]`;
-  if (value && typeof value === "object") {
-    const entries = Object.entries(value as Record<string, unknown>)
-      .filter(([, item]) => item !== undefined)
-      .sort(([a], [b]) => (a < b ? -1 : 1))
-      .map(([key, item]) => `${JSON.stringify(key)}:${stableKey(item)}`);
-    return `{${entries.join(",")}}`;
-  }
-  return JSON.stringify(value);
-};
-
-// ─── 分块流式读取 ─────────────────────────────────────────────────────────
 
 export type TranscriptHeader = Extract<TranscriptChunk, { type: "header" }>;
 
@@ -178,9 +150,18 @@ export const useSessionTranscript = (
     queryKey,
     queryFn: async () => {
       const previous = queryClient.getQueryData<TranscriptState>(queryKey);
-      const live = !previous?.done;
+      const cache = queryClient.getQueryCache();
+      const current = cache.find({ queryKey, exact: true });
       return loadTranscript(providerId!, sourcePath!, (state) => {
-        if (live) queryClient.setQueryData(queryKey, state);
+        // Removing a query cannot close a native Channel. A later request may
+        // already own this key when the original stream emits its next chunk.
+        if (
+          !previous?.done &&
+          current &&
+          cache.get(current.queryHash) === current
+        ) {
+          queryClient.setQueryData(queryKey, state);
+        }
       });
     },
     enabled: Boolean(providerId && sourcePath),

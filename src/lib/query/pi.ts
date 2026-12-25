@@ -1,3 +1,4 @@
+import { sessionKeys } from "@/lib/query/sessionCache";
 import { useQuery, type QueryClient } from "@tanstack/react-query";
 import { piApi } from "@/lib/api/pi";
 import type { AppIdWith } from "@/config/appSpecs";
@@ -26,7 +27,7 @@ export const invalidatePiDirectoryCaches = async (
     queryClient.invalidateQueries({ queryKey: [app] }),
     queryClient.invalidateQueries({ queryKey: ["providers", app] }),
     queryClient.invalidateQueries({ queryKey: ["skills", "installed"] }),
-    queryClient.invalidateQueries({ queryKey: ["sessions"] }),
+    queryClient.invalidateQueries({ queryKey: sessionKeys.list }),
   ]);
 };
 

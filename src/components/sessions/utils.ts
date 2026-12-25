@@ -110,9 +110,6 @@ export interface SessionTimeGroup {
   sessions: SessionMeta[];
 }
 
-export const getSessionKey = (session: SessionMeta) =>
-  `${session.providerId}:${session.sessionId}:${session.sourcePath ?? ""}`;
-
 export const getSessionTime = (session: SessionMeta) =>
   session.lastActiveAt ?? session.createdAt ?? 0;
 

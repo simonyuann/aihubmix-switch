@@ -1,3 +1,4 @@
+import { sessionKeys } from "@/lib/query/sessionCache";
 import { useCallback, useMemo, useRef } from "react";
 import { useTranslation } from "react-i18next";
 import { toast } from "@/lib/toast";
@@ -578,7 +579,7 @@ export function useSettings(options?: UseSettingsOptions): UseSettingsResult {
             queryClient.invalidateQueries({
               queryKey: ["skills", "installed"],
             }),
-            queryClient.invalidateQueries({ queryKey: ["sessions"] }),
+            queryClient.invalidateQueries({ queryKey: sessionKeys.list }),
             // DSH_ACCOUNT_STATUS_KEY：登录凭据也在 DSH 主目录里，不刷新会显示旧目录的账号
             queryClient.invalidateQueries({
               queryKey: ["dsh-account-status"],
@@ -638,7 +639,7 @@ export function useSettings(options?: UseSettingsOptions): UseSettingsResult {
         }
         if (invalidateSkillsAndSessions) {
           invalidate(["skills", "installed"]);
-          invalidate(["sessions"]);
+          invalidate(sessionKeys.list);
         }
         if (invalidations.length > 0) {
           await Promise.all(invalidations);

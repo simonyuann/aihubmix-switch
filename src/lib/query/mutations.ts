@@ -6,7 +6,7 @@ import { providersApi, sessionsApi, settingsApi, type AppId } from "@/lib/api";
 import type { DeleteSessionOptions } from "@/lib/api/sessions";
 import type { ProviderEditorSave, SwitchResult } from "@/lib/api/providers";
 import { parseLiveEditConflict } from "@/lib/errors/liveEditConflict";
-import type { Provider, SessionMeta, Settings } from "@/types";
+import type { Provider, Settings } from "@/types";
 import {
   extractErrorMessage,
   translateKimiProviderMutationError,
@@ -19,7 +19,7 @@ import { invalidateZcodeProviderCaches } from "@/hooks/useZcode";
 import { proxyKeys } from "@/lib/query/proxy";
 import { CLAUDE_DESKTOP_STATUS_QUERY_KEY } from "@/lib/query/queries";
 import { usageKeys } from "@/lib/query/usage";
-import { sessionKeys } from "@/lib/query/sessions";
+import { reconcileDeletedSessions } from "@/lib/query/sessionCache";
 import { invalidatePiProviderCaches } from "@/lib/query/pi";
 import {
   invalidateAgyLoginCaches,
@@ -502,33 +502,8 @@ export const useDeleteSessionMutation = () => {
       return input;
     },
     onSuccess: async (input) => {
-      const deleted = queryClient
-        .getQueryData<SessionMeta[]>(["sessions"])
-        ?.find(
-          (session) =>
-            session.providerId === input.providerId &&
-            session.sessionId === input.sessionId &&
-            session.sourcePath === input.sourcePath,
-        );
+      const [deleted] = await reconcileDeletedSessions(queryClient, [input]);
       const deletedTitle = deleted?.title?.trim() || deleted?.summary?.trim();
-      queryClient.setQueryData<SessionMeta[]>(["sessions"], (current) =>
-        (current ?? []).filter(
-          (session) =>
-            !(
-              session.providerId === input.providerId &&
-              session.sessionId === input.sessionId &&
-              session.sourcePath === input.sourcePath
-            ),
-        ),
-      );
-      queryClient.removeQueries({
-        queryKey: sessionKeys.messages(input.providerId, input.sourcePath),
-      });
-      queryClient.removeQueries({
-        queryKey: sessionKeys.transcript(input.providerId, input.sourcePath),
-      });
-
-      await queryClient.invalidateQueries({ queryKey: ["sessions"] });
 
       toast.success(
         deletedTitle

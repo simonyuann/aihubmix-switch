@@ -1,3 +1,4 @@
+import { sessionKeys } from "@/lib/query/sessionCache";
 import { useRef } from "react";
 import { useQuery, type UseQueryResult } from "@tanstack/react-query";
 import { providersApi } from "@/lib/api/providers";
@@ -302,7 +303,7 @@ export const useUsageQuery = (
 
 export const useSessionsQuery = () => {
   return useQuery<SessionMeta[]>({
-    queryKey: ["sessions"],
+    queryKey: sessionKeys.list,
     queryFn: async () => sessionsApi.list(),
     staleTime: 30 * 1000,
   });

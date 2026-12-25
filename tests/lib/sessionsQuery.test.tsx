@@ -20,14 +20,18 @@ const api = vi.hoisted(() => ({
 vi.mock("@/lib/api/sessions", () => ({ sessionsApi: api }));
 
 import {
+  getSessionKey,
+  reconcileDeletedSessions,
+  sessionKeys,
+  stableKey,
+} from "@/lib/query/sessionCache";
+import {
   applyTranscriptChunk,
   BLOCK_PAGE_CHARS,
   clearSessionImageCache,
   EMPTY_TRANSCRIPT,
   loadTranscript,
   SESSION_IMAGE_CACHE_SIZE,
-  sessionKeys,
-  stableKey,
   TRANSCRIPT_DONE_GRACE_MS,
   useBlockContent,
   useSessionImage,
@@ -86,6 +90,56 @@ describe("stableKey / sessionKeys", () => {
       "s",
       null,
     ]);
+  });
+});
+
+describe("session deletion", () => {
+  const target = { providerId: "claude", sessionId: "a:b", sourcePath: "c" };
+  const other = { ...target, sessionId: "a", sourcePath: "b:c" };
+  const neighbor = { ...target, providerId: "codex" };
+
+  it("clears every successful session's pages without touching other paths or providers", async () => {
+    const client = newClient();
+    const second = { ...target, sessionId: "two", sourcePath: "second" };
+    const all = [target, other, neighbor, second];
+    const keys = ({ providerId, sourcePath }: typeof target) => [
+      sessionKeys.messages(providerId, sourcePath),
+      sessionKeys.transcript(providerId, sourcePath),
+      sessionKeys.blockContent(providerId, sourcePath),
+      ...["first", "last"].map((relPath) =>
+        sessionKeys.blockContent(providerId, sourcePath, {
+          kind: "sidecar",
+          relPath,
+        }),
+      ),
+    ];
+    expect(getSessionKey(target)).not.toEqual(getSessionKey(other));
+    client.setQueryData(sessionKeys.list, all);
+    all.forEach((row) =>
+      keys(row).forEach((key) => client.setQueryData(key, row)),
+    );
+    const removed = await reconcileDeletedSessions(client, [target, second]);
+    expect(removed).toEqual([target, second]);
+    expect(client.getQueryData(sessionKeys.list)).toEqual([other, neighbor]);
+    expect(client.getQueryState(sessionKeys.list)?.isInvalidated).toBe(true);
+    for (const row of all) {
+      for (const key of keys(row)) {
+        expect(client.getQueryData(key)).toEqual(
+          removed.includes(row) ? undefined : row,
+        );
+      }
+    }
+  });
+
+  it("refreshes the list after total failure without evicting a session", async () => {
+    const client = newClient();
+    client.setQueryData(sessionKeys.list, [target]);
+    const key = sessionKeys.transcript(target.providerId, target.sourcePath);
+    client.setQueryData(key, header);
+    expect(await reconcileDeletedSessions(client, [])).toEqual([]);
+    expect(client.getQueryData(key)).toEqual(header);
+    expect(client.getQueryData(sessionKeys.list)).toEqual([target]);
+    expect(client.getQueryState(sessionKeys.list)?.isInvalidated).toBe(true);
   });
 });
 
@@ -178,6 +232,39 @@ describe("loadTranscript", () => {
 });
 
 describe("useSessionTranscript", () => {
+  it("ignores late chunks after the cached session is removed and reopened", async () => {
+    let push!: (chunk: TranscriptChunk) => void;
+    let finish!: () => void;
+    api.streamMessages.mockImplementation(
+      (_p: string, _s: string, onChunk: typeof push) =>
+        new Promise<void>((resolve) => {
+          push = onChunk;
+          finish = resolve;
+        }),
+    );
+    const client = newClient();
+    const key = sessionKeys.transcript("claude", "/a");
+    const { unmount } = renderHook(() => useSessionTranscript("claude", "/a"), {
+      wrapper: wrapperWith(client),
+    });
+    await waitFor(() => expect(push).toBeDefined());
+    act(() => push(header));
+    unmount();
+    client.removeQueries({ queryKey: key });
+    const reopened = {
+      ...EMPTY_TRANSCRIPT,
+      done: true,
+      messages: [message("new")],
+    };
+    client.setQueryData(key, reopened);
+    act(() => {
+      push({ type: "messages", start: 0, messages: [message("stale")] });
+      push({ type: "done" });
+      finish();
+    });
+    expect(client.getQueryData(key)).toEqual(reopened);
+  });
+
   it("首包到达即有数据，Done 后结束流式状态", async () => {
     let push: (chunk: TranscriptChunk) => void = () => {};
     let finish: () => void = () => {};

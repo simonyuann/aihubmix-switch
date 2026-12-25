@@ -68,12 +68,15 @@ import {
   sessionMenuItemClass,
 } from "./SessionItem";
 import { SessionReader } from "./reader/SessionReader";
-import { sessionKeys, useSessionTranscript } from "@/lib/query/sessions";
+import {
+  getSessionKey,
+  reconcileDeletedSessions,
+} from "@/lib/query/sessionCache";
+import { useSessionTranscript } from "@/lib/query/sessions";
 import { SessionDeleteDialog, SessionSourcesDialog } from "./SessionDialogs";
 import {
   canDeleteSession,
   formatRelativeTime,
-  getSessionKey,
   groupSessionsByProject,
   groupSessionsByTime,
   isArchivedSession,
@@ -646,48 +649,20 @@ export function SessionManagerPage({
         })),
       );
 
-      const deletedKeys = results
-        .filter((result) => result.success)
-        .map(
-          (result) =>
-            `${result.providerId}:${result.sessionId}:${result.sourcePath ?? ""}`,
-        );
+      const deleted = results.filter((result) => result.success);
+      const deletedKeys = deleted.map(getSessionKey);
       const failedErrors = results
         .filter((result) => !result.success)
         .map((result) => result.error || t("common.unknown"));
 
-      if (deletedKeys.length > 0) {
-        const deletedKeySet = new Set(deletedKeys);
-        queryClient.setQueryData<SessionMeta[]>(["sessions"], (current) =>
-          (current ?? []).filter(
-            (session) => !deletedKeySet.has(getSessionKey(session)),
-          ),
-        );
-      }
-      results
-        .filter((result) => result.success)
-        .forEach((result) => {
-          queryClient.removeQueries({
-            queryKey: sessionKeys.messages(
-              result.providerId,
-              result.sourcePath,
-            ),
-          });
-          queryClient.removeQueries({
-            queryKey: sessionKeys.transcript(
-              result.providerId,
-              result.sourcePath,
-            ),
-          });
-        });
-
+      const refresh = reconcileDeletedSessions(queryClient, deleted);
       setSelectedKeys((current) => {
         const next = new Set(current);
         deletedKeys.forEach((key) => next.delete(key));
         return next;
       });
 
-      await queryClient.invalidateQueries({ queryKey: ["sessions"] });
+      await refresh;
 
       if (deletedKeys.length > 0) {
         toast.success(

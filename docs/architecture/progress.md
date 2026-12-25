@@ -21,3 +21,7 @@ The ordinary typecheck passed but checking `tsconfig.node.json` exposed TS2769 i
 ### U1. Quota views
 
 An eager import check failed on `QuotaLines → QuotaBreakdown → QuotaLines` before the change. Both views and account settings now consume the same quota readout, colors, accessible reset slot and ticking clock. Keeping the display helpers in the parent would have required prop plumbing or repeated timers. Checked all imports, including clock tests. All 46 focused tests passed. The dependency check reuses the TypeScript tree from the existing command reachability suite and runs under the default Vitest glob.
+
+### Q2a. Session selection and deletion
+
+Single and batch deletion now share one cache owner. The identity used for local selection and removal is a collision-free tuple. The persisted formats and existing query key prefixes are unchanged. Eviction covers all full-text pages for successful deletions and keeps failed entries, other providers and reference-counted images intact. A red test showed a late chunk replacing a reopened transcript. Progress updates now verify that the same query still owns the key. All 124 session and related settings tests passed.
