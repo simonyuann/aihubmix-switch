@@ -1,17 +1,11 @@
 import { Toaster as SonnerToaster } from "sonner";
-import { useTheme } from "@/components/theme-provider";
+import type { ColorScheme } from "@/lib/theme";
 
-export function Toaster() {
-  const { theme } = useTheme();
-
-  // 将应用主题映射到 Sonner 的主题
-  // 如果是 "system"，Sonner 会自己处理
-  const sonnerTheme = theme === "system" ? "system" : theme;
-
+export function Toaster({ theme }: { theme: ColorScheme }) {
   return (
     <SonnerToaster
       position="bottom-center"
-      theme={sonnerTheme}
+      theme={theme}
       toastOptions={{
         duration: 2000,
         // unstyled：sonner 自带样式的选择器比 Tailwind 类更具体，会盖掉这里的底色和关闭按钮位置，

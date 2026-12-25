@@ -13,6 +13,7 @@ import { MotionConfig } from "framer-motion";
 import { queryClient } from "@/lib/query/queryClient";
 import { settingsApi } from "@/lib/api/settings";
 import { Toaster } from "@/components/ui/sonner";
+import { useDarkMode } from "@/hooks/useDarkMode";
 import { listen } from "@tauri-apps/api/event";
 import { hostApi, type InitErrorPayload } from "@/lib/api/host";
 import { isMac } from "@/lib/platform";
@@ -32,6 +33,12 @@ installGlobalErrorHandlers();
 disableContextMenu();
 
 if (isMac()) document.body.classList.add("is-mac");
+
+function AppToaster() {
+  // Use the applied colors so Sonner doesn't start its own system listener.
+  const dark = useDarkMode();
+  return <Toaster theme={dark ? "dark" : "light"} />;
+}
 
 /**
  * 处理配置加载失败：显示错误消息并强制退出应用
@@ -92,7 +99,7 @@ async function bootstrap() {
           <FrontendErrorBoundary>
             <ThemeProvider>
               <DatabaseUpgrade payload={initError} />
-              <Toaster />
+              <AppToaster />
             </ThemeProvider>
           </FrontendErrorBoundary>
         </React.StrictMode>,
@@ -132,7 +139,7 @@ async function bootstrap() {
                   <App />
                 </TooltipProvider>
               </MotionConfig>
-              <Toaster />
+              <AppToaster />
             </UpdateProvider>
           </ThemeProvider>
         </QueryClientProvider>
