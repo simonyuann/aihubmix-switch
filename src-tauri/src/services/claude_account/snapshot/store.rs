@@ -50,10 +50,20 @@ impl Slot {
     /// 这个槽位的 `.claude.json`（账号资料 `oauthAccount` 在这里）。和 Claude Code 一样：
     /// 目录里有非空的旧版 `.config.json` 时用它。
     pub fn global_config(&self) -> PathBuf {
+        self.try_global_config()
+            .unwrap_or_else(|_| self.standard_config())
+    }
+
+    /// 恢复和切换时无法检查旧版配置就停止，不能退回另一个槽位文件。
+    pub(super) fn try_global_config(&self) -> Result<PathBuf, AppError> {
         let legacy = self.secure_dir().join(".config.json");
-        if std::fs::metadata(&legacy).is_ok_and(|meta| meta.is_file() && meta.len() > 0) {
-            return legacy;
+        if profile_metadata(&legacy)?.is_some_and(|meta| meta.len() > 0) {
+            return Ok(legacy);
         }
+        Ok(self.standard_config())
+    }
+
+    fn standard_config(&self) -> PathBuf {
         match self {
             Slot::Default { home } => home.join(".claude.json"),
             Slot::Account(dir) => dir.join(".claude.json"),
@@ -71,6 +81,18 @@ impl Slot {
             Slot::Default { .. } => "Claude Code-credentials".to_string(),
             Slot::Account(dir) => layout::keychain_service(dir),
         }
+    }
+}
+
+pub(super) fn profile_metadata(path: &Path) -> Result<Option<std::fs::Metadata>, AppError> {
+    let metadata = match std::fs::symlink_metadata(path) {
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(None),
+        Ok(meta) if meta.is_symlink() => std::fs::metadata(path),
+        other => other,
+    };
+    match metadata {
+        Ok(meta) if meta.is_file() => Ok(Some(meta)),
+        _ => Err(super::unreadable_profile()),
     }
 }
 

@@ -170,14 +170,7 @@ pub fn recover_login_switch(db: &Database) {
 
 fn try_recover_login_switch(db: &Database) -> Result<(), AppError> {
     let data_dir = crate::config::get_app_config_dir();
-    let Some(journal) = snapshot::load_state(&data_dir)?.journal else {
-        return Ok(());
-    };
-    if journal.step != snapshot::Step::Done {
-        with_snapshot_ctx(&data_dir, snapshot::recover)?;
-    }
-    let Some(journal) = snapshot::load_state(&data_dir)?
-        .journal
+    let Some(journal) = with_snapshot_ctx(&data_dir, snapshot::recover)?
         .filter(|journal| journal.step == snapshot::Step::Done)
     else {
         return Ok(());

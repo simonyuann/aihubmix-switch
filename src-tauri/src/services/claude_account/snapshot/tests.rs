@@ -973,6 +973,81 @@ fn recovery_waits_when_the_target_profile_is_gone() {
         Some("rt-work")
     );
     assert!(unfinished(&fx.data));
+
+    let (another, dir) = fx.account("another", "org-other", "rt-other");
+    let path = state::state_path(&fx.data);
+    let original = std::fs::read(&path).unwrap();
+    assert!(check_out(&fx.ctx(), &another, &dir).is_err());
+    assert_eq!(std::fs::read(path).unwrap(), original);
+    assert_eq!(fx.refresh_of(&fx.default()).as_deref(), Some("rt-work"));
+}
+
+#[test]
+fn profile_lookup_distinguishes_absence_from_an_unreadable_legacy_profile() {
+    let fx = Fixture::new();
+    let slot = fx.default();
+    let legacy = slot.secure_dir().join(".config.json");
+    assert_eq!(profile_owner(&slot).unwrap(), None);
+    fx.sign_in_default("me", "org-me", "rt-me");
+    std::fs::write(&legacy, b"").unwrap();
+    assert_eq!(profile_owner(&slot).unwrap().as_deref(), Some("me:org-me"));
+    std::fs::write(&legacy, br#"{"oauthAccount":null}"#).unwrap();
+    assert_eq!(profile_owner(&slot).unwrap(), None);
+    std::fs::remove_file(&legacy).unwrap();
+    std::fs::create_dir(&legacy).unwrap();
+    assert!(profile_owner(&slot).is_err());
+    #[cfg(unix)]
+    {
+        std::fs::remove_dir(&legacy).unwrap();
+        std::os::unix::fs::symlink(fx.home.join("missing"), &legacy).unwrap();
+        assert!(profile_owner(&slot).is_err());
+    }
+}
+
+#[test]
+fn recovery_does_not_infer_a_refresh_from_an_unreadable_profile() {
+    for had_login in [true, false] {
+        let fx = Fixture::new();
+        if had_login {
+            fx.sign_in_default("me", "org-me", "rt-me");
+        }
+        let (work, dir) = fx.account("work", "team", "rt-work");
+        commit_without_finishing(&fx, &work, &dir);
+        fx.store.put(&fx.default(), secret("team", "rt-rotated"));
+        let journal_path = state::state_path(&fx.data);
+        let original = std::fs::read(&journal_path).unwrap();
+        let path = fx.default().global_config();
+        for bytes in [
+            b"{".as_slice(),
+            b"[]",
+            br#"{"oauthAccount":{"future":"private-marker"}}"#,
+        ] {
+            std::fs::write(&path, bytes).unwrap();
+            let error = recover(&fx.ctx()).unwrap_err();
+            assert!(!format!("{error:?}").contains("private-marker"));
+            assert_eq!(std::fs::read(&journal_path).unwrap(), original);
+            assert_eq!(std::fs::read(&path).unwrap(), bytes);
+            assert_eq!(
+                fx.refresh_of(&Slot::Account(dir.clone())).as_deref(),
+                Some("rt-work")
+            );
+        }
+    }
+}
+
+#[test]
+fn vacate_refuses_a_mixed_or_unreadable_default_login() {
+    let fx = Fixture::new();
+    let (work, dir) = fx.account("work", "org-work", "rt-work");
+    check_out(&fx.ctx(), &work, &dir).unwrap();
+    let journal = done(&fx.data).unwrap();
+    fx.store.put(&fx.default(), secret("org-other", "rt-other"));
+    assert!(vacate(&fx.ctx(), &work, &dir).is_err());
+    std::fs::write(fx.default().global_config(), b"{").unwrap();
+    assert!(vacate(&fx.ctx(), &work, &dir).is_err());
+    assert_eq!(fx.refresh_of(&fx.default()).as_deref(), Some("rt-other"));
+    assert!(fx.refresh_of(&Slot::Account(dir)).is_none());
+    assert_eq!(done(&fx.data), Some(journal));
 }
 
 #[test]

@@ -118,8 +118,23 @@ pub fn is_live(account: &str) -> bool {
 
 /// 默认槽位现在登的是哪个账号（只看 `.claude.json` 的资料，不读凭据）。
 pub fn default_owner(default: &Slot) -> Option<String> {
-    let profile = files::read_profile(&default.global_config())?;
-    identity::identity_from_profile(&profile).map(|found| found.key)
+    profile_owner(default).ok().flatten()
+}
+
+fn unreadable_profile() -> AppError {
+    AppError::localized(
+        "claude.snapshot.profile_unreadable",
+        "无法确认 Claude Code 的登录资料，已保留切换记录，请稍后重试",
+        "The Claude Code sign-in profile could not be verified. The switch record was preserved. Try again later.",
+    )
+}
+
+fn profile_owner(slot: &Slot) -> Result<Option<String>, AppError> {
+    let profile = files::read_profile(&slot.try_global_config()?)?;
+    Ok(profile
+        .as_ref()
+        .and_then(identity::identity_from_profile)
+        .map(|found| found.key))
 }
 
 /// 账号 `account` 现在的登录在哪个槽位，查额度用：它在默认槽位里就是默认槽位，否则是它自己
@@ -155,7 +170,7 @@ fn resolve_slot(
 /// 默认槽位里的凭据（加默认 `.claude.json` 的资料）认出来确实是 `account`。
 fn default_login_is(account: &str, default: &Slot, store: &dyn CredentialStore) -> bool {
     let secret = store.read(default).ok().flatten();
-    let profile = files::read_profile(&default.global_config());
+    let profile = files::read_profile(&default.global_config()).ok().flatten();
     creds::owner_of(secret.as_ref(), profile.as_ref())
         .ok()
         .flatten()
@@ -238,9 +253,8 @@ pub enum Outcome {
 /// 账号 `account`（没收录的）暂存着的登录目录：目录在、资料认得出是它时才有。
 pub fn stashed_dir(data_dir: &Path, account: &str) -> Option<PathBuf> {
     let dir = layout::stash_dir(data_dir, account);
-    let profile = files::read_profile(&Slot::Account(dir.clone()).global_config())?;
-    let found = identity::identity_from_profile(&profile)?;
-    (found.key == account).then_some(dir)
+    let found = profile_owner(&Slot::Account(dir.clone())).ok()??;
+    (found == account).then_some(dir)
 }
 
 /// 删掉一个暂存槽位：凭据（含它的备份槽位）和整个暂存目录。切换失败换回原来的号之后用。

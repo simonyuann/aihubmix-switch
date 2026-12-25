@@ -3,24 +3,24 @@
 use super::creds::{account_fingerprint, credential_org, strip_account_keys};
 use super::files::{backup_slot, read_profile, refresh_locks, storage_lock, write_profile};
 use super::store::Slot;
-use super::{default_owner, identity, load_state, update_state, Ctx, Journal, Step, SWITCH};
+use super::{identity, load_state, profile_owner, update_state, Ctx, Journal, Step, SWITCH};
 use crate::error::AppError;
 use crate::sync_utils::MutexExt;
 use serde_json::Value;
 
 /// 补完上一次没做完的切换（启动时、每次切换前）。补完的切换停在 [`Step::Done`]，等调用方确认。
-pub fn recover(ctx: &Ctx<'_>) -> Result<(), AppError> {
+pub fn recover(ctx: &Ctx<'_>) -> Result<Option<Journal>, AppError> {
     let _serial = SWITCH.lock_recover();
     recover_locked(ctx)
 }
 
-pub(super) fn recover_locked(ctx: &Ctx<'_>) -> Result<(), AppError> {
-    let Some(journal) = load_state(ctx.data_dir)?
-        .journal
-        .filter(|journal| journal.step != Step::Done)
-    else {
-        return Ok(());
+pub(super) fn recover_locked(ctx: &Ctx<'_>) -> Result<Option<Journal>, AppError> {
+    let Some(journal) = load_state(ctx.data_dir)?.journal else {
+        return Ok(None);
     };
+    if journal.step == Step::Done {
+        return Ok(Some(journal));
+    }
     let _refresh = refresh_locks(&ctx.default)?;
     let now = ctx.store.read(&ctx.default)?;
     let now_account = now.as_ref().map(account_fingerprint);
@@ -28,37 +28,46 @@ pub(super) fn recover_locked(ctx: &Ctx<'_>) -> Result<(), AppError> {
     // 只换令牌：组织不变，`.claude.json` 的资料也还是 T 的（已换过）或切换前那个号的（还没
     // 换）。用户之后在 Claude Code 里登了别的号——哪怕同一个 Team 组织——资料就是那个号的，
     // 什么都不动。
-    let refreshed = journal.step == Step::Committed
+    let exact = now_account.as_deref() == Some(journal.target_account.as_str());
+    let refreshed = !exact
+        && journal.step == Step::Committed
         && journal.target_org.is_some()
         && now.as_ref().and_then(credential_org) == journal.target_org
         && {
-            let owner = default_owner(&ctx.default);
+            let owner = profile_owner(&ctx.default)?;
+            if owner.is_none() && journal.before_owner.is_some() {
+                return Ok(Some(journal));
+            }
             owner.as_deref() == Some(journal.target.as_str()) || owner == journal.before_owner
         };
-    if now_account.as_deref() == Some(journal.target_account.as_str()) || refreshed {
+    if exact || refreshed {
         // T 之后在授权中心重新登录过：旧目录已删，资料在它现在的目录里
-        let found = [
-            Some(journal.target_dir.clone()),
-            ctx.accounts.dir_of(&journal.target),
-        ]
-        .into_iter()
-        .flatten()
-        .find_map(|dir| {
-            let profile = read_profile(&Slot::Account(dir.clone()).global_config())?;
-            let owner = identity::identity_from_profile(&profile)?;
-            (owner.key == journal.target).then_some((dir, profile))
-        });
+        let mut found = None;
+        for dir in std::iter::once(journal.target_dir.clone())
+            .chain(std::iter::once_with(|| ctx.accounts.dir_of(&journal.target)).flatten())
+        {
+            let slot = Slot::Account(dir.clone());
+            let Some(profile) = read_profile(&slot.try_global_config()?)? else {
+                continue;
+            };
+            if identity::identity_from_profile(&profile)
+                .is_some_and(|owner| owner.key == journal.target)
+            {
+                found = Some((dir, profile));
+                break;
+            }
+        }
         let Some((target_dir, profile)) = found else {
             // 读不到 T 的资料就不收尾：换不了资料，也不清 T 的登录，日志留着
             log::warn!("[ClaudeAccount] 上次切换没做完，读不到目标账号的资料，暂不补完");
-            return Ok(());
+            return Ok(Some(journal));
         };
         log::info!("[ClaudeAccount] 补完上次没做完的切换");
         let journal = Journal {
             target_dir,
             ..journal
         };
-        return finish(ctx, &journal, &profile);
+        return finish(ctx, &journal, &profile).map(Some);
     }
     if now_account != journal.before_account {
         // 既不是写之前的、也不是 T：Claude Code 在这之后登录过。账号槽位都还在，不补。
@@ -67,7 +76,7 @@ pub(super) fn recover_locked(ctx: &Ctx<'_>) -> Result<(), AppError> {
     // 提交点没写进去：收回那一步写进 O 账号槽位的是 O 当时的登录，和默认槽位里的是同一份，
     // 下次切走时会再覆盖一次，不影响使用。
     update_state(ctx.data_dir, |state| state.journal = None)?;
-    Ok(())
+    Ok(None)
 }
 
 /// 提交点之后的步骤（切换和恢复共用，可重复执行）：换资料，把 T 的账号键从它自己的槽位里
@@ -77,7 +86,7 @@ pub(super) fn finish(
     ctx: &Ctx<'_>,
     journal: &Journal,
     target_profile: &Value,
-) -> Result<(), AppError> {
+) -> Result<Journal, AppError> {
     let mut profile = target_profile
         .get("oauthAccount")
         .cloned()
@@ -90,9 +99,10 @@ pub(super) fn finish(
             Value::from(chrono::Utc::now().timestamp_millis()),
         );
     }
-    if profile.is_object() {
-        write_profile(&ctx.default.global_config(), Some(&profile))?;
+    if !profile.is_object() {
+        return Err(super::unreadable_profile());
     }
+    write_profile(&ctx.default.try_global_config()?, Some(&profile))?;
     // 用的是备份时，备份里那份现在就在默认槽位
     let backup = backup_slot(&journal.target_dir);
     if let Some(secret) = ctx.store.read(&backup)? {
@@ -109,13 +119,14 @@ pub(super) fn finish(
             }
         }
     }
+    let done = Journal {
+        step: Step::Done,
+        ..journal.clone()
+    };
     update_state(ctx.data_dir, |state| {
         // 在默认槽位里由 Claude Code 自己续期
         state.login_expiry.remove(&journal.target);
-        state.journal = Some(Journal {
-            step: Step::Done,
-            ..journal.clone()
-        });
+        state.journal = Some(done.clone());
     })?;
-    Ok(())
+    Ok(done)
 }

@@ -15,9 +15,7 @@ use super::files::{
 };
 use super::recover::{finish, recover_locked};
 use super::store::{CredentialStore, Secret, Slot};
-use super::{
-    default_owner, identity, update_state, Ctx, Journal, Outcome, Step, COMMIT_DEADLINE, SWITCH,
-};
+use super::{identity, update_state, Ctx, Journal, Outcome, Step, COMMIT_DEADLINE, SWITCH};
 use crate::error::AppError;
 use crate::services::claude_account::{create_private_dir, layout};
 
@@ -66,9 +64,17 @@ pub fn replace_live(ctx: &Ctx<'_>, target: &str, target_dir: &Path) -> Result<bo
     Ok(matches!(outcome, Outcome::Switched { .. }))
 }
 
+fn prepare_switch(ctx: &Ctx<'_>) -> Result<(), AppError> {
+    // 目标资料暂时缺失时恢复会延期，不能让新切换把仍要补完的日志覆盖掉。
+    if recover_locked(ctx)?.is_some_and(|journal| journal.step != Step::Done) {
+        return Err(super::unreadable_profile());
+    }
+    Ok(())
+}
+
 fn run(ctx: &Ctx<'_>, target: &str, target_dir: &Path, mode: Mode) -> Result<Outcome, AppError> {
     let _serial = SWITCH.lock_recover();
-    recover_locked(ctx)?;
+    prepare_switch(ctx)?;
 
     let started = Instant::now();
     // 刷新锁：挡住 Claude Code 在我们读写之间刷新令牌（两个槽位都拿）
@@ -101,7 +107,7 @@ fn plan(
 ) -> Result<Option<Plan>, AppError> {
     let target_slot = Slot::Account(target_dir.to_path_buf());
     let live = ctx.store.read(&ctx.default)?;
-    let live_profile = read_profile(&ctx.default.global_config());
+    let live_profile = read_profile(&ctx.default.try_global_config()?)?;
     let live_owner = owner_of(live.as_ref(), live_profile.as_ref())?;
 
     // 切换时默认槽位里已经是 T（切卡时移进去的，或用户在 Claude Code 里登的就是它）：不动。
@@ -124,7 +130,7 @@ fn plan(
             })?
         }
     };
-    let target_profile = read_profile(&target_slot.global_config()).ok_or_else(|| {
+    let target_profile = read_profile(&target_slot.try_global_config()?)?.ok_or_else(|| {
         AppError::localized(
             "claude.snapshot.target_profile_missing",
             "读不到这个 Claude 账号的资料，请在授权中心重新登录",
@@ -247,17 +253,18 @@ fn commit(ctx: &Ctx<'_>, plan: &Plan, started: Instant) -> Result<(), AppError> 
 /// 空的、后面写卡片失败时用。默认槽位里已经不是 `target`（用户期间登了别的号）就不动。
 pub fn vacate(ctx: &Ctx<'_>, target: &str, target_dir: &Path) -> Result<(), AppError> {
     let _serial = SWITCH.lock_recover();
-    recover_locked(ctx)?;
+    prepare_switch(ctx)?;
     let default = &ctx.default;
     // 目标槽位的锁由 park 拿（锁不可重入，这里先拿会自己等自己）
     let _refresh = refresh_locks(default)?;
     let Some(live) = ctx.store.read(default)?.filter(has_login) else {
         return Ok(());
     };
-    if default_owner(default).as_deref() != Some(target) {
+    let profile_path = default.try_global_config()?;
+    let live_profile = read_profile(&profile_path)?;
+    if owner_of(Some(&live), live_profile.as_ref())?.is_none_or(|owner| owner.key != target) {
         return Ok(());
     }
-    let live_profile = read_profile(&default.global_config());
     park(
         ctx.store,
         &live,
@@ -273,7 +280,7 @@ pub fn vacate(ctx: &Ctx<'_>, target: &str, target_dir: &Path) -> Result<(), AppE
         }
         strip_account_keys(ctx.store, default, &live)?;
     }
-    write_profile(&default.global_config(), None)?;
+    write_profile(&profile_path, None)?;
     update_state(ctx.data_dir, |state| note_expiry(state, target, &live))?;
     log::info!("[ClaudeAccount] 已把登录移回账号目录，默认登录恢复为空");
     Ok(())
@@ -290,8 +297,8 @@ fn park(
     slot: &Slot,
 ) -> Result<(), AppError> {
     let _refresh = refresh_locks(slot)?;
-    let path = slot.global_config();
-    let dir_owner = read_profile(&path).and_then(|doc| identity::identity_from_profile(&doc));
+    let path = slot.try_global_config()?;
+    let dir_owner = read_profile(&path)?.and_then(|doc| identity::identity_from_profile(&doc));
     if dir_owner.map(|found| found.key).as_deref() != Some(owner) {
         if let Some(account) = live_profile.and_then(|doc| doc.get("oauthAccount")) {
             write_profile(&path, Some(account))?;

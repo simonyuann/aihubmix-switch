@@ -5,8 +5,8 @@ use std::time::Duration;
 
 use serde_json::{Map, Value};
 
-use super::store::Slot;
-use super::ACCOUNT_CACHE_KEYS;
+use super::store::{profile_metadata, Slot};
+use super::{identity, unreadable_profile, ACCOUNT_CACHE_KEYS};
 use crate::error::AppError;
 use crate::services::claude_account::cc_lock::{CcLock, LockSpec};
 
@@ -46,9 +46,20 @@ pub(super) fn storage_lock(slot: &Slot) -> Result<CcLock, AppError> {
     CcLock::acquire(&slot.secure_dir().join(".storage-write.lock"), STORAGE_LOCK)
 }
 
-pub(super) fn read_profile(path: &Path) -> Option<Value> {
-    let bytes = std::fs::read(path).ok()?;
-    serde_json::from_slice(&bytes).ok()
+pub(super) fn read_profile(path: &Path) -> Result<Option<Value>, AppError> {
+    if profile_metadata(path)?.is_none() {
+        return Ok(None);
+    }
+    let bytes = std::fs::read(path).map_err(|_| unreadable_profile())?;
+    let doc: Value = serde_json::from_slice(&bytes).map_err(|_| unreadable_profile())?;
+    if !doc.is_object()
+        || doc.get("oauthAccount").is_some_and(|account| {
+            !account.is_null() && identity::identity_from_profile(&doc).is_none()
+        })
+    {
+        return Err(unreadable_profile());
+    }
+    Ok(Some(doc))
 }
 
 /// 在 Claude Code 的配置锁里改 `.claude.json`：换 `oauthAccount`（`None` 是删掉）、删账号
@@ -57,19 +68,10 @@ pub(super) fn write_profile(path: &Path, account: Option<&Value>) -> Result<(), 
     let mut lock_path = path.as_os_str().to_owned();
     lock_path.push(".lock");
     let _lock = CcLock::acquire(Path::new(&lock_path), CONFIG_LOCK)?;
-    let text = match std::fs::read_to_string(path) {
-        Ok(text) => text,
-        Err(error) if error.kind() == std::io::ErrorKind::NotFound => "{}".to_string(),
-        Err(source) => return Err(AppError::io(path, source)),
-    };
-    let mut doc: Map<String, Value> = match serde_json::from_str(&text) {
-        Ok(Value::Object(map)) => map,
-        _ => {
-            return Err(AppError::Config(format!(
-                "{} 不是 JSON 对象，没有改动",
-                path.display()
-            )))
-        }
+    let mut doc = match read_profile(path)? {
+        Some(Value::Object(map)) => map,
+        None => Map::new(),
+        Some(_) => return Err(unreadable_profile()),
     };
     match account {
         Some(account) => {
