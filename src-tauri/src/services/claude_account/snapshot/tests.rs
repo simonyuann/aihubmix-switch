@@ -564,6 +564,10 @@ fn recovery_finishes_a_committed_switch() {
 
     recover(&fx.ctx()).unwrap();
     assert_eq!(fx.default_profile()["oauthAccount"]["accountUuid"], "work");
+    // Startup recovery can run again before the caller acknowledges Step::Done.
+    let profile = fx.default_profile();
+    recover(&fx.ctx()).unwrap();
+    assert_eq!(fx.default_profile(), profile);
     assert!(fx.refresh_of(&Slot::Account(work_dir)).is_none());
     assert_eq!(done(&fx.data).map(|journal| journal.target), Some(work));
 }

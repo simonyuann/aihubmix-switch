@@ -13,7 +13,7 @@ use super::creds::{
 use super::files::{
     backup_dir, backup_slot, read_profile, refresh_locks, storage_lock, write_profile,
 };
-use super::recover::recover_locked;
+use super::recover::{finish, recover_locked};
 use super::store::{CredentialStore, Secret, Slot};
 use super::{
     default_owner, identity, update_state, Ctx, Journal, Outcome, Step, COMMIT_DEADLINE, SWITCH,
@@ -239,56 +239,6 @@ fn commit(ctx: &Ctx<'_>, plan: &Plan, started: Instant) -> Result<(), AppError> 
         if let Some(journal) = state.journal.as_mut() {
             journal.step = Step::Committed;
         }
-    })?;
-    Ok(())
-}
-
-/// 提交点之后的步骤（切换和恢复共用，可重复执行）：换资料，把 T 的账号键从它自己的槽位里
-/// 去掉（只在那份还是被移走的同一份时；MCP 授权等其余凭据留在原处）。`target_profile` 是 T
-/// 账号目录里的 `.claude.json`。
-pub(super) fn finish(
-    ctx: &Ctx<'_>,
-    journal: &Journal,
-    target_profile: &Value,
-) -> Result<(), AppError> {
-    let mut profile = target_profile
-        .get("oauthAccount")
-        .cloned()
-        .unwrap_or(Value::Null);
-    if let Some(account) = profile.as_object_mut() {
-        // 记成刚拉过：资料超过 24 小时，还没换过来的旧会话会用它内存里的旧令牌重拉、把旧号的
-        // 资料写回来
-        account.insert(
-            "profileFetchedAt".to_string(),
-            Value::from(chrono::Utc::now().timestamp_millis()),
-        );
-    }
-    if profile.is_object() {
-        write_profile(&ctx.default.global_config(), Some(&profile))?;
-    }
-    // 用的是备份时，备份里那份现在就在默认槽位
-    let backup = backup_slot(&journal.target_dir);
-    if let Some(secret) = ctx.store.read(&backup)? {
-        if account_fingerprint(&secret) == journal.target_account {
-            ctx.store.delete(&backup)?;
-        }
-    }
-    let target_slot = Slot::Account(journal.target_dir.clone());
-    {
-        let _storage = storage_lock(&target_slot)?;
-        if let Some(secret) = ctx.store.read(&target_slot)? {
-            if account_fingerprint(&secret) == journal.target_account {
-                strip_account_keys(ctx.store, &target_slot, &secret)?;
-            }
-        }
-    }
-    update_state(ctx.data_dir, |state| {
-        // 在默认槽位里由 Claude Code 自己续期
-        state.login_expiry.remove(&journal.target);
-        state.journal = Some(Journal {
-            step: Step::Done,
-            ..journal.clone()
-        });
     })?;
     Ok(())
 }
