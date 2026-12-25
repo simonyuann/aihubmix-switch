@@ -1,7 +1,7 @@
-import { readFileSync } from "node:fs";
+import { mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import path from "node:path";
 import ts from "typescript";
-import { describe, expect, it } from "vitest";
+import { beforeAll, describe, expect, it } from "vitest";
 
 const ROOT = path.resolve(__dirname, "../..");
 
@@ -39,55 +39,125 @@ const files = fileNames
     ),
   );
 
+type ImportKind = "eager" | "type" | "lazy";
+type ImportEdge = [from: string, to: string, kind: ImportKind];
+
 // With verbatimModuleSyntax only a whole-clause 'import type' or
 // 'export type' is erased. Inline type names may leave a side-effect import.
-function importGraph() {
+function importGraph(sources = files, host: ts.ModuleResolutionHost = ts.sys) {
   const graph = new Map(
-    files.map((file) => [relative(file.fileName), new Set<string>()]),
+    sources.map((file) => [relative(file.fileName), new Set<string>()]),
   );
-  const edges: [string, string][] = [];
+  const edges = new Map<string, ImportEdge>();
   const cache = ts.createModuleResolutionCache(ROOT, (name) => name, options);
-  for (const file of files) {
+  for (const file of sources) {
     const source = relative(file.fileName);
     walk(file, (node) => {
-      let spec;
-      let eager = false;
-      if (ts.isImportDeclaration(node) || ts.isExportDeclaration(node)) {
+      let spec: ts.Node | undefined;
+      let kind: ImportKind;
+      if (ts.isImportDeclaration(node)) {
         spec = node.moduleSpecifier;
-        eager = ts.isImportDeclaration(node)
-          ? !node.importClause?.isTypeOnly
-          : !node.isTypeOnly;
+        kind = node.importClause?.isTypeOnly ? "type" : "eager";
+      } else if (ts.isExportDeclaration(node)) {
+        spec = node.moduleSpecifier;
+        kind = node.isTypeOnly ? "type" : "eager";
       } else if (
         ts.isCallExpression(node) &&
         node.expression.kind === ts.SyntaxKind.ImportKeyword
       ) {
         spec = node.arguments[0];
+        kind = "lazy";
       } else if (
         ts.isImportTypeNode(node) &&
         ts.isLiteralTypeNode(node.argument)
       ) {
         spec = node.argument.literal;
-      }
+        kind = "type";
+      } else return;
       if (!spec || !ts.isStringLiteralLike(spec)) return;
       const found = ts.resolveModuleName(
         spec.text,
         file.fileName,
         options,
-        ts.sys,
+        host,
         cache,
       ).resolvedModule;
       if (!found || found.isExternalLibraryImport) return;
       const target = relative(found.resolvedFileName);
       if (!graph.has(target)) return;
-      edges.push([source, target]);
-      if (eager) graph.get(source)!.add(target);
+      const edge: ImportEdge = [source, target, kind];
+      // NUL cannot occur in a path, so sorting keys orders each field in turn.
+      edges.set(edge.join("\0"), edge);
+      if (kind === "eager") graph.get(source)!.add(target);
     });
   }
-  return { graph, edges };
+  return {
+    graph,
+    modules: [...graph.keys()].sort(),
+    edges: [...edges.keys()].sort().map((key) => edges.get(key)!),
+  };
 }
 
 describe("Renderer dependency direction", () => {
-  const { graph, edges } = importGraph();
+  const { graph, modules, edges } = importGraph();
+
+  beforeAll(() => {
+    const dir = process.env.AIHUB_ARCH_REPORT_DIR;
+    if (!dir) return;
+    mkdirSync(dir, { recursive: true });
+    writeFileSync(
+      path.join(dir, "renderer.json"),
+      JSON.stringify({ modules, edges }),
+    );
+  });
+
+  it("keeps isolated modules and distinct labels for each local dependency", () => {
+    const fixture = new Map([
+      ["src/isolated.ts", ""],
+      ["src/c.ts", 'import { type T } from "./b"; import(`./a`);'],
+      ["src/b.ts", 'export type { T } from "./a"; type U = import("./c").U;'],
+      [
+        "src/a.ts",
+        [
+          'import "./b";',
+          'import "@/b";',
+          'import type { T } from "@/b";',
+          'import("./b");',
+          'export * from "./c";',
+          'import "react";',
+          "import(variable);",
+        ].join("\n"),
+      ],
+    ]);
+    const sources = [...fixture].map(([name, text]) =>
+      ts.createSourceFile(path.join(ROOT, name), text, ts.ScriptTarget.Latest),
+    );
+    const result = importGraph(sources, {
+      fileExists: (file) => fixture.has(relative(file)),
+      readFile: (file) => fixture.get(relative(file)),
+    });
+    expect(result.modules).toEqual([
+      "src/a.ts",
+      "src/b.ts",
+      "src/c.ts",
+      "src/isolated.ts",
+    ]);
+    expect(result.edges).toEqual([
+      ["src/a.ts", "src/b.ts", "eager"],
+      ["src/a.ts", "src/b.ts", "lazy"],
+      ["src/a.ts", "src/b.ts", "type"],
+      ["src/a.ts", "src/c.ts", "eager"],
+      ["src/b.ts", "src/a.ts", "type"],
+      ["src/b.ts", "src/c.ts", "type"],
+      ["src/c.ts", "src/a.ts", "lazy"],
+      ["src/c.ts", "src/b.ts", "eager"],
+    ]);
+    expect(result.graph.get("src/a.ts")).toEqual(
+      new Set(["src/b.ts", "src/c.ts"]),
+    );
+    expect(result.graph.get("src/b.ts")).toEqual(new Set());
+    expect(result.graph.get("src/c.ts")).toEqual(new Set(["src/b.ts"]));
+  });
 
   it("keeps libraries, configuration and utilities independent of views, contexts and hooks", () => {
     const violations = edges.filter(
