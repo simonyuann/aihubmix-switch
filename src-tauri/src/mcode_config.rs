@@ -683,9 +683,11 @@ mod capability_tests {
 
     #[test]
     #[ignore = "runs alone in an isolated CC_SWITCH_TEST_HOME; prepares real MCode validation"]
+    #[serial_test::serial]
     fn mcode_capability_lifecycle() {
         let home = std::env::var("CC_SWITCH_TEST_HOME").expect("isolated home");
         assert_ne!(Some(PathBuf::from(&home)), dirs::home_dir());
+        let _agents = crate::mcp::isolated_agent_dirs();
         let db = Arc::new(Database::memory().unwrap());
         let state = AppState::new(db.clone());
         fs::create_dir_all(data_dir()).unwrap();

@@ -944,6 +944,7 @@ mod tests {
         use futures::FutureExt;
 
         let home = TestHome::new();
+        let _agents = mcp::isolated_agent_dirs();
         let state = AppState::new(Arc::new(Database::memory().unwrap()));
         let path = home.path().join(".claude.json");
         std::fs::write(&path, r#"{"mcpServers":{"old":{"command":"node"}}}"#).unwrap();
@@ -975,7 +976,7 @@ mod tests {
     fn mixed_omp_kimi_writes_keep_error_order_and_roll_back_the_first_file() {
         let home = TestHome::new();
         let _env = EnvVars::new().set("KIMI_CODE_HOME", home.path());
-        let _omp = crate::omp_config::test_support::TestAgentDir::new();
+        let _agents = mcp::isolated_agent_dirs();
         let state = AppState::new(Arc::new(Database::memory().unwrap()));
         let mut shared = server("shared");
         shared.apps.omp = true;
@@ -1047,7 +1048,10 @@ mod tests {
     }
 
     #[test]
+    #[serial_test::serial]
     fn an_unreadable_server_is_listed_apart_left_untouched_and_can_only_be_deleted() {
+        let _home = TestHome::new();
+        let _agents = mcp::isolated_agent_dirs();
         let state = AppState::new(Arc::new(Database::memory().unwrap()));
         for id in ["good", "broken"] {
             state.db.save_mcp_server(&server(id)).unwrap();
@@ -1088,6 +1092,7 @@ mod tests {
     #[serial_test::serial]
     fn an_unreadable_server_only_blocks_writes_to_its_own_id() {
         let home = TestHome::new();
+        let _agents = mcp::isolated_agent_dirs();
         let _env = EnvVars::new().set("HOME", home.path());
         let state = AppState::new(Arc::new(Database::memory().unwrap()));
         for id in ["good", "broken"] {

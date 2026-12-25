@@ -57,3 +57,17 @@ pub(crate) mod workbuddy;
 pub(crate) mod zcode;
 
 pub mod qoder;
+
+/// Deleting any managed MCP can clean up disabled entries in both agents.
+/// Keep both overrides alive for the whole serial test, including worker joins.
+#[cfg(test)]
+#[must_use]
+pub(crate) fn isolated_agent_dirs() -> (
+    crate::pi_config::test_support::TestAgentDir,
+    crate::omp_config::test_support::TestAgentDir,
+) {
+    (
+        crate::pi_config::test_support::TestAgentDir::new(),
+        crate::omp_config::test_support::TestAgentDir::new(),
+    )
+}

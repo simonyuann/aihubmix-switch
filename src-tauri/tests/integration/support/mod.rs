@@ -28,8 +28,16 @@ pub fn ensure_test_home() -> &'static Path {
         // 涉及 Claude Desktop 供应商切换的测试会写进开发者真实的桌面版配置。
         #[cfg(windows)]
         std::env::set_var("LOCALAPPDATA", base.join("AppData").join("Local"));
-        // Pi 配置目录优先认 PI_CODING_AGENT_DIR：开发者 shell 里设了它，Pi 相关测试会写进真实目录
-        std::env::remove_var("PI_CODING_AGENT_DIR");
+        // Deleting an MCP can clean up Pi and OMP even when both flags are off.
+        // Inherited agent and profile overrides must not redirect that cleanup.
+        for key in [
+            "PI_CODING_AGENT_DIR",
+            "PI_CONFIG_DIR",
+            "OMP_PROFILE",
+            "PI_PROFILE",
+        ] {
+            std::env::remove_var(key);
+        }
         base
     })
     .as_path()

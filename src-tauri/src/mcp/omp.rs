@@ -264,8 +264,18 @@ mod tests {
     #[serial_test::serial]
     fn save_and_delete_reserve_omp_before_waiting_for_kimi() {
         let home = TestHome::new();
-        let _env = EnvVars::new().set("KIMI_CODE_HOME", home.path());
-        let _omp = crate::omp_config::test_support::TestAgentDir::new();
+        let inherited = home.path().join("inherited-agent");
+        let _env = EnvVars::new()
+            .set("KIMI_CODE_HOME", home.path())
+            .set("PI_CODING_AGENT_DIR", &inherited);
+        // Deleting "shared" would also clean up this matching disabled Pi entry
+        // if either agent could still resolve to the inherited directory.
+        std::fs::create_dir(&inherited).unwrap();
+        let original = r#"{"mcpServers":{"shared":{"command":"node","enabled":false}}}"#;
+        std::fs::write(inherited.join("mcp.json"), original).unwrap();
+        let _agents = crate::mcp::isolated_agent_dirs();
+        assert_ne!(crate::pi_config::get_pi_agent_dir().unwrap(), inherited);
+        assert_ne!(crate::omp_config::get_omp_agent_dir().unwrap(), inherited);
         let state = AppState::new(Arc::new(Database::memory().unwrap()));
         let shared: McpServer = serde_json::from_value(json!({
             "id":"shared", "name":"shared", "server":{"command":"node"},
@@ -299,5 +309,9 @@ mod tests {
             assert!(reserved, "OMP must precede Kimi during delete={delete}");
         }
         assert!(state.db.get_all_mcp_servers().unwrap().is_empty());
+        assert_eq!(
+            std::fs::read_to_string(inherited.join("mcp.json")).unwrap(),
+            original
+        );
     }
 }
