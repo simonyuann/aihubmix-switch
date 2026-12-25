@@ -592,6 +592,19 @@ pub fn run() {
 
                 let settings = crate::settings::get_settings();
 
+                if needs_minimize_fallback(window.label(), &settings, || {
+                    let app = window.app_handle();
+                    // 托盘注册前已缓存图标，无需查询路由或数据库。
+                    app.tray_by_id(tray::TRAY_ID).is_some() && tray::base_tray_icon(app).is_some()
+                }) {
+                    // 保留任务栏或 Dock 入口，避免隐藏后没有托盘可唤回。
+                    api.prevent_close();
+                    if let Err(error) = window.minimize() {
+                        log::warn!("托盘不可用，最小化主窗口失败: {error}");
+                    }
+                    return;
+                }
+
                 if settings.minimize_to_tray_on_close {
                     api.prevent_close();
                     #[cfg(target_os = "macos")]
@@ -2535,6 +2548,17 @@ fn show_database_init_error_dialog(
 // 退出请求分类
 // ============================================================
 
+/// 关闭到托盘本就能保持 Codex 路由。仅在主窗口无法从托盘唤回时退回普通最小化。
+fn needs_minimize_fallback(
+    label: &str,
+    settings: &AppSettings,
+    has_tray_icon: impl FnOnce() -> bool,
+) -> bool {
+    label == "main"
+        && settings.minimize_to_tray_on_close
+        && (!settings.show_in_tray || !has_tray_icon())
+}
+
 /// `RunEvent::ExitRequested` 的三类来源，处理方式必须区分。
 ///
 /// 关键约束：重启请求（`code == RESTART_EXIT_CODE`）上 `prevent_exit()` 会被
@@ -2740,10 +2764,33 @@ fn relaunch_macos_bundle(env: &tauri::Env) {
 #[cfg(test)]
 mod tests {
     use super::{
-        classify_exit_request, error_for_log, redact_url_for_log, redact_url_for_log_with_secrets,
-        redact_url_origin_for_log, runtime_log_level_allows, window_state_unreliable,
-        ExitRequestAction,
+        classify_exit_request, error_for_log, needs_minimize_fallback, redact_url_for_log,
+        redact_url_for_log_with_secrets, redact_url_origin_for_log, runtime_log_level_allows,
+        window_state_unreliable, AppSettings, ExitRequestAction,
     };
+
+    #[test]
+    fn closing_main_respects_the_saved_exit_preference() {
+        let saved: AppSettings =
+            serde_json::from_str(r#"{"minimizeToTrayOnClose":false}"#).unwrap();
+        assert!(!needs_minimize_fallback("main", &saved, || panic!(
+            "exit needs no tray lookup"
+        )));
+    }
+
+    #[test]
+    fn closing_main_keeps_a_way_to_reopen_the_window() {
+        for settings in [AppSettings::default(), serde_json::from_str("{}").unwrap()] {
+            assert!(settings.minimize_to_tray_on_close);
+            assert!(!needs_minimize_fallback("main", &settings, || true));
+            assert!(needs_minimize_fallback("main", &settings, || false));
+        }
+        let hidden: AppSettings = serde_json::from_str(r#"{"showInTray":false}"#).unwrap();
+        assert!(needs_minimize_fallback("main", &hidden, || true));
+        assert!(!needs_minimize_fallback("other", &hidden, || panic!(
+            "main window only"
+        )));
+    }
 
     #[test]
     fn hidden_main_window_state_is_not_saved() {

@@ -115,10 +115,17 @@ impl ProxyServer {
         }
     }
 
+    /// 监听任务被取消或 panic 时不会执行循环末尾的清理，不能只看缓存的 running。
+    /// 只有启停过程持有写锁，服务层在此期间也独占服务器实例。
+    pub(crate) fn is_running(&self) -> bool {
+        self.server_handle
+            .try_read()
+            .is_ok_and(|slot| slot.as_ref().is_some_and(|task| !task.is_finished()))
+    }
+
     pub async fn start(&self) -> Result<ProxyServerInfo, ProxyError> {
         let mut handle_slot = self.server_handle.write().await;
-        // 检查是否已在运行
-        if self.shutdown_tx.read().await.is_some() {
+        if handle_slot.as_ref().is_some_and(|task| !task.is_finished()) {
             return Err(ProxyError::AlreadyRunning);
         }
 
@@ -334,6 +341,11 @@ impl ProxyServer {
             })
             .collect();
 
+        // 读取其他状态期间任务也可能退出，返回前再检查句柄。
+        if !self.is_running() {
+            status.running = false;
+            status.uptime_seconds = 0;
+        }
         status
     }
 

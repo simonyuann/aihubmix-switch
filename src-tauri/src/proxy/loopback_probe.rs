@@ -4,7 +4,7 @@
 //! Windows 读绕过列表但不认 `127.*` 这类写法。发往 `127.0.0.1` 的请求因此可能被送进
 //! Clash 一类的代理，规则把它分给远端节点时就回一个空正文 502，CC Switch 这边一行日志
 //! 都没有（#4789、#8611、#9221）。CC Switch 用的是同一个网络库，照同样的规则走一遍，
-//! 回不到自己就说明客户端的请求也会被接走。
+//! 只有直接访问同一端口能返回正确随机值，才把经系统网络的失败归到代理。
 
 use std::time::Duration;
 
@@ -16,16 +16,30 @@ const PROBE_TIMEOUT: Duration = Duration::from_secs(5);
 /// 跟随系统代理访问 `<origin>/health`，`origin` 是写进客户端的本地路由地址。回到了自己
 /// 返回 `None`，没回来返回原因（只给日志用）；客户端建不起来时判断不了，也返回 `None`。
 pub async fn hijack_reason(origin: &str) -> Option<String> {
-    // 不能用 http_client 里的客户端：那些对本机地址一律直连，也会套上 CC Switch 自己的出站代理，
-    // 和客户端看到的系统代理不是一回事。
-    let client = match reqwest::Client::builder().timeout(PROBE_TIMEOUT).build() {
-        Ok(client) => client,
-        Err(error) => {
-            log::debug!("[LOOPBACK] 建自检客户端失败，跳过: {error}");
-            return None;
-        }
-    };
-    check(&client, origin).await
+    if !super::http_client::is_loopback_url(origin) {
+        return None;
+    }
+    // Test the system route first. Only on failure probe the same local
+    // listener directly to distinguish interception from a stopped server.
+    let client = probe_builder().build().ok()?;
+    confirmed_interception(&client, origin).await
+}
+
+fn probe_builder() -> reqwest::ClientBuilder {
+    reqwest::Client::builder()
+        .timeout(PROBE_TIMEOUT)
+        .retry(reqwest::retry::never())
+        .redirect(reqwest::redirect::Policy::none())
+}
+
+async fn confirmed_interception(client: &reqwest::Client, origin: &str) -> Option<String> {
+    let reason = check(client, origin).await?;
+    let direct = probe_builder().no_proxy().build().ok()?;
+    if let Some(local_error) = check(&direct, origin).await {
+        log::debug!("[LOOPBACK] 本地路由直连检查也失败，跳过代理告警: {local_error}");
+        return None;
+    }
+    Some(reason)
 }
 
 async fn check(client: &reqwest::Client, origin: &str) -> Option<String> {
@@ -105,8 +119,16 @@ mod tests {
         let origin = format!("http://127.0.0.1:{}", info.port);
 
         assert_eq!(check(&direct(), &origin).await, None);
+        let intercept = via(canned_server(
+            "HTTP/1.1 502 Bad Gateway\r\ncontent-length: 0\r\nconnection: close\r\n\r\n",
+        )
+        .await);
+        assert!(confirmed_interception(&intercept, &origin)
+            .await
+            .is_some_and(|r| r.contains("502")));
 
         proxy.stop().await.expect("stop test proxy");
+        assert_eq!(confirmed_interception(&intercept, &origin).await, None);
     }
 
     /// #9221：Clash 规则把环回地址分给远端节点时回空正文 502

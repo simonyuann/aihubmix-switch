@@ -233,9 +233,19 @@ pub async fn update_global_proxy_config(
     state: tauri::State<'_, AppState>,
     config: GlobalProxyConfig,
 ) -> Result<(), String> {
-    let restarted = state.proxy_service.update_global_config(&config).await?;
-    if restarted {
-        resync_proxy_clients(state.inner()).await?;
+    save_global_proxy_config(state.inner(), &config).await
+}
+
+async fn save_global_proxy_config(
+    state: &AppState,
+    config: &GlobalProxyConfig,
+) -> Result<(), String> {
+    let service = &state.proxy_service;
+    // 只串行化设置保存。同步要拿应用切换锁并回读监听地址，此时服务的写锁已释放。
+    let mut pending = service.client_sync_pending.lock().await;
+    if service.apply_global_config(config, &mut pending).await? {
+        resync_proxy_clients(state).await?;
+        *pending = None;
     }
     Ok(())
 }
@@ -259,8 +269,11 @@ pub async fn set_proxy_client_host(
 }
 
 pub(crate) async fn save_proxy_client_host(state: &AppState, host: &str) -> Result<(), String> {
+    let mut pending = state.proxy_service.client_sync_pending.lock().await;
     crate::settings::set_proxy_client_host(host)?;
-    resync_proxy_clients(state).await
+    resync_proxy_clients(state).await?;
+    *pending = None;
+    Ok(())
 }
 
 /// 按当前的代理地址重写接上路由的客户端（含 Claude Desktop 的路由模式）。
@@ -370,4 +383,109 @@ pub async fn get_provider_health(
     let app = require_mode_app(&app_type)?;
     let db = &state.db;
     Ok(db.get_provider_health(&provider_id, &app).await?)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::live::engine::DeviceStore;
+    use crate::mode::state::{self, Mode};
+    use std::{fs, sync::Arc, time::Duration};
+
+    #[tokio::test]
+    #[serial_test::serial]
+    async fn same_listen_config_retries_failed_codex_sync_but_logging_does_not() {
+        let home = crate::test_support::TestHome::new();
+        let store = DeviceStore::for_device();
+        let path = crate::codex_config::get_codex_config_path();
+        assert!(store.state_path().starts_with(home.path()));
+        assert!(path.starts_with(home.path()));
+        assert!(crate::config::get_app_config_dir().starts_with(home.path()));
+        let db = Arc::new(crate::database::Database::memory().unwrap());
+        let mut config = db.get_global_proxy_config().await.unwrap();
+        config.listen_port = 0;
+        db.update_global_proxy_config(config).await.unwrap();
+        let app = AppState::new(db);
+        let port = app.proxy_service.start().await.unwrap().port;
+        let row = crate::Provider::with_id(
+            "test".into(),
+            "Test".into(),
+            serde_json::json!({
+                "auth": {"OPENAI_API_KEY": "fixture"},
+                "config": "model_provider = 'custom'\n[model_providers.custom]\nname = 'Test'\nbase_url = 'https://example.invalid/v1'\nwire_api = 'responses'\n"
+            }),
+            None,
+        );
+        app.db.save_provider(&AppType::Codex, &row).unwrap();
+        // 直接构造已接上的模式，避免进入模式时触发系统代理探测。
+        state::update(&store, |live| {
+            let codex = live.apps.entry("codex".into()).or_default();
+            codex.mode = Some(Mode::Proxy);
+            codex.attached = true;
+            codex.proxy_route = Some(row.id.clone());
+        })
+        .unwrap();
+        resync_proxy_clients(&app).await.unwrap();
+        let before = fs::read_to_string(&path).unwrap();
+        assert_eq!(
+            crate::codex_config::extract_codex_base_url(&before),
+            Some(format!("http://127.0.0.1:{port}/v1"))
+        );
+
+        let mut cached = app.db.get_global_proxy_config().await.unwrap();
+        let mut next = cached.clone();
+        next.listen_port = std::net::TcpListener::bind("127.0.0.1:0")
+            .unwrap()
+            .local_addr()
+            .unwrap()
+            .port();
+        fs::write(&path, "[broken").unwrap();
+        let failed = tokio::time::timeout(
+            Duration::from_secs(5),
+            save_global_proxy_config(&app, &next),
+        )
+        .await
+        .expect("client sync must not hold the listener lock")
+        .unwrap_err();
+        assert!(failed.contains("codex"), "{failed}");
+        assert_eq!(
+            app.proxy_service.get_status().await.unwrap().port,
+            next.listen_port
+        );
+        assert!(save_global_proxy_config(&app, &next).await.is_err());
+
+        // 保存失败后，设置页仍可能把旧端口和新的日志开关一同提交。
+        cached.enable_logging = !cached.enable_logging;
+        save_global_proxy_config(&app, &cached)
+            .await
+            .expect("cached logging change");
+        let saved = app.db.get_global_proxy_config().await.unwrap();
+        assert_eq!(saved.listen_port, next.listen_port);
+        assert_eq!(saved.enable_logging, cached.enable_logging);
+        save_global_proxy_config(&app, &next)
+            .await
+            .expect("logging must not resync");
+        assert_eq!(fs::read_to_string(&path).unwrap(), "[broken");
+        fs::write(&path, before).unwrap();
+        save_global_proxy_config(&app, &next)
+            .await
+            .expect("retry identical settings");
+        let repaired = fs::read_to_string(&path).unwrap();
+        assert_eq!(
+            crate::codex_config::extract_codex_base_url(&repaired),
+            Some(format!("http://127.0.0.1:{}/v1", next.listen_port))
+        );
+        assert!(app.proxy_service.client_sync_pending.lock().await.is_none());
+        // 再次保存无需获取应用切换锁，即使底层契约已相同也不应进入同步流程。
+        let guard = app.proxy_service.lock_switch_for_app("codex").await;
+        tokio::time::timeout(
+            Duration::from_secs(5),
+            save_global_proxy_config(&app, &next),
+        )
+        .await
+        .expect("a clean save must not resync")
+        .unwrap();
+        drop(guard);
+        app.proxy_service.stop().await.unwrap();
+    }
 }

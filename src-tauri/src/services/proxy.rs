@@ -14,14 +14,24 @@ use crate::store::{AppState, WeakAppState};
 use serde_json::{json, Value};
 use std::sync::{Arc, OnceLock, Weak};
 use tauri::Emitter;
-use tokio::sync::RwLock;
+use tokio::sync::{Mutex, RwLock};
 
 use crate::live::project::claude::PROXY_TOKEN_PLACEHOLDER;
+
+/// 只在换址后客户端同步未完成时保留。设置页失败时仍可能用旧地址提交日志开关。
+pub(crate) struct PendingClientSync {
+    previous: GlobalProxyConfig,
+    requested: GlobalProxyConfig,
+    bound_port: u16,
+}
 
 #[derive(Clone)]
 pub struct ProxyService {
     db: Arc<Database>,
+    /// 启停和重绑共用这把写锁，从读取监听配置直到发布实例。持锁期间不能获取应用切换锁。
     server: Arc<RwLock<Option<ProxyServer>>>,
+    /// 仅设置命令持有，串行化地址保存与后续客户端同步。失败后允许同配置重试。
+    pub(crate) client_sync_pending: Arc<Mutex<Option<PendingClientSync>>>,
     /// AppHandle，用于传递给 ProxyServer 以支持故障转移时的 UI 更新
     app_handle: Arc<RwLock<Option<tauri::AppHandle>>>,
     /// AppState 弱引用：让故障转移路由写回在无桌面 AppHandle 时也能执行，且不形成强引用环
@@ -33,6 +43,7 @@ pub struct ProxyService {
 pub(crate) struct WeakProxyService {
     db: Weak<Database>,
     server: Weak<RwLock<Option<ProxyServer>>>,
+    client_sync_pending: Weak<Mutex<Option<PendingClientSync>>>,
     app_handle: Weak<RwLock<Option<tauri::AppHandle>>>,
     app_state: Weak<OnceLock<WeakAppState>>,
     switch_locks: SwitchLockManager,
@@ -43,6 +54,7 @@ impl WeakProxyService {
         Some(ProxyService {
             db: self.db.upgrade()?,
             server: self.server.upgrade()?,
+            client_sync_pending: self.client_sync_pending.upgrade()?,
             app_handle: self.app_handle.upgrade()?,
             app_state: self.app_state.upgrade()?,
             switch_locks: self.switch_locks.clone(),
@@ -70,6 +82,7 @@ impl ProxyService {
         Self {
             db,
             server: Arc::new(RwLock::new(None)),
+            client_sync_pending: Arc::new(Mutex::new(None)),
             app_handle: Arc::new(RwLock::new(None)),
             app_state: Arc::new(OnceLock::new()),
             switch_locks: SwitchLockManager::new(),
@@ -85,6 +98,7 @@ impl ProxyService {
         let weak_proxy = WeakProxyService {
             db: Arc::downgrade(&self.db),
             server: Arc::downgrade(&self.server),
+            client_sync_pending: Arc::downgrade(&self.client_sync_pending),
             app_handle: Arc::downgrade(&self.app_handle),
             app_state: Arc::downgrade(&self.app_state),
             switch_locks: self.switch_locks.clone(),
@@ -128,86 +142,34 @@ impl ProxyService {
     }
 
     async fn start_server(&self) -> Result<ProxyServerInfo, String> {
-        // 1. 启动时自动设置 proxy_enabled = true
-        let mut global_config = self
+        let mut slot = self.server.write().await;
+        if let Some(server) = slot.as_ref() {
+            let status = server.get_status().await;
+            if status.running {
+                return Ok(ProxyServerInfo {
+                    address: status.address,
+                    port: status.port,
+                    // 无法精确取回首次启动时间，返回当前时间用于 UI 展示即可
+                    started_at: chrono::Utc::now().to_rfc3339(),
+                });
+            }
+        }
+
+        // 已结束的任务不再占有监听端口，丢弃旧实例后重新绑定。
+        *slot = None;
+        let config = self
             .db
             .get_global_proxy_config()
             .await
             .map_err(|e| format!("获取全局代理配置失败: {e}"))?;
-
-        if !global_config.proxy_enabled {
-            global_config.proxy_enabled = true;
-            self.db
-                .update_global_proxy_config(global_config.clone())
-                .await
-                .map_err(|e| format!("更新代理总开关失败: {e}"))?;
-        }
-
-        // 2. 获取配置
-        let config = self
-            .db
-            .get_listen_config()
-            .await
-            .map_err(|e| format!("获取代理配置失败: {e}"))?;
-
-        // 3. 若已在运行：确保持久化状态（如需要）并返回当前信息
-        if let Some(server) = self.server.read().await.as_ref() {
-            let status = server.get_status().await;
-            return Ok(ProxyServerInfo {
-                address: status.address,
-                port: status.port,
-                // 无法精确取回首次启动时间，返回当前时间用于 UI 展示即可
-                started_at: chrono::Utc::now().to_rfc3339(),
-            });
-        }
-
-        // 4. 创建并启动服务器
-        let app_handle = self.app_handle.read().await.clone();
-        let server = ProxyServer::new_with_failover_state(
-            config.clone(),
-            self.db.clone(),
-            app_handle,
-            self.headless_app_state_handle(),
-        );
-        let info = server
-            .start()
+        let (server, info) = self
+            .start_with(&config, None)
             .await
             .map_err(|e| format!("启动代理服务器失败: {e}"))?;
-        if let Err(e) = self
-            .persist_ephemeral_listen_port_if_needed(&config, info.port)
-            .await
-        {
-            let _ = server.stop().await;
-            return Err(e);
-        }
-
-        // 5. 保存服务器实例
-        *self.server.write().await = Some(server);
+        *slot = Some(server);
 
         log::info!("代理服务器已启动: {}:{}", info.address, info.port);
         Ok(info)
-    }
-
-    async fn persist_ephemeral_listen_port_if_needed(
-        &self,
-        config: &ProxyConfig,
-        actual_port: u16,
-    ) -> Result<(), String> {
-        if config.listen_port != 0 {
-            return Ok(());
-        }
-
-        // 端口是全局字段，不能通过旧接口回写各应用独立的重试和超时配置。
-        let mut resolved_config = self
-            .db
-            .get_global_proxy_config()
-            .await
-            .map_err(|e| format!("获取全局代理配置失败: {e}"))?;
-        resolved_config.listen_port = actual_port;
-        self.db
-            .update_global_proxy_config(resolved_config)
-            .await
-            .map_err(|e| format!("保存动态代理端口失败: {e}"))
     }
 
     /// 各应用是否处于代理模式（读设备本地的模式状态，不读会随云同步的
@@ -250,11 +212,14 @@ impl ProxyService {
     }
 
     async fn stop_server(&self) -> Result<(), String> {
-        if let Some(server) = self.server.write().await.take() {
-            server
-                .stop()
-                .await
-                .map_err(|e| format!("停止代理服务器失败: {e}"))?;
+        let mut slot = self.server.write().await;
+        if let Some(server) = slot.take() {
+            if server.is_running() {
+                server
+                    .stop()
+                    .await
+                    .map_err(|e| format!("停止代理服务器失败: {e}"))?;
+            }
 
             // 停止时设置 proxy_enabled = false
             let mut global_config = self
@@ -279,24 +244,27 @@ impl ProxyService {
 
     /// 构造写入 Live 的代理地址（处理 0.0.0.0 / IPv6 等特殊情况）
     pub(crate) async fn build_proxy_urls(&self) -> Result<(String, String), String> {
-        let config = self
-            .db
-            .get_listen_config()
-            .await
-            .map_err(|e| format!("获取代理配置失败: {e}"))?;
-
-        let mut listen_port = config.listen_port;
-        if let Some(server) = self.server.read().await.as_ref() {
+        // 同一次读取取得地址和端口，避免重绑时拼出旧主机和新端口。
+        let slot = self.server.read().await;
+        let (listen_address, listen_port) = if let Some(server) = slot.as_ref() {
             let status = server.get_status().await;
-            if status.running {
-                listen_port = status.port;
+            if !status.running {
+                return Err("代理监听任务已退出，请重新启动本地路由".to_string());
             }
-        }
+            (status.address, status.port)
+        } else {
+            let config = self
+                .db
+                .get_listen_config()
+                .await
+                .map_err(|e| format!("获取代理配置失败: {e}"))?;
+            (config.listen_address, config.listen_port)
+        };
         if listen_port == 0 {
             return Err("代理监听端口为 0，但代理服务器尚未运行，无法生成接管地址".to_string());
         }
 
-        let host = crate::settings::get_proxy_client_host().unwrap_or(config.listen_address);
+        let host = crate::settings::get_proxy_client_host().unwrap_or(listen_address);
         let proxy_url = proxy_origin(&host, listen_port);
         let proxy_codex_base_url = format!("{proxy_url}/v1");
         Ok((proxy_url, proxy_codex_base_url))
@@ -498,44 +466,64 @@ impl ProxyService {
     /// 是否因地址或端口变了而重启：重启后调用方要按新地址重写接上代理的客户端
     /// （`mode::controller::resync_route`）。
     pub async fn update_global_config(&self, config: &GlobalProxyConfig) -> Result<bool, String> {
+        self.apply_global_config(config, &mut None).await
+    }
+
+    /// 返回是否需要同步客户端。只有前一次同步未完成且本次原样保存时才额外重试。
+    pub(crate) async fn apply_global_config(
+        &self,
+        request: &GlobalProxyConfig,
+        pending: &mut Option<PendingClientSync>,
+    ) -> Result<bool, String> {
+        let mut server_guard = self.server.write().await;
         let previous = self
             .db
             .get_global_proxy_config()
             .await
             .map_err(|e| format!("获取全局代理配置失败: {e}"))?;
 
-        self.db
-            .update_global_proxy_config(config.clone())
-            .await
-            .map_err(|e| format!("保存全局代理配置失败: {e}"))?;
+        let mut config = request.clone();
+        if let Some(change) = pending.as_ref() {
+            if previous.listen_address != change.requested.listen_address
+                || previous.listen_port != change.bound_port
+            {
+                *pending = None;
+            } else if request.enable_logging != previous.enable_logging
+                && request.listen_address == change.previous.listen_address
+                && request.listen_port == change.previous.listen_port
+            {
+                // 换址后的同步失败不会刷新设置页缓存。只切日志时保留已绑定的地址。
+                config = previous.clone();
+                config.enable_logging = request.enable_logging;
+            } else if request.listen_address == change.requested.listen_address
+                && request.listen_port == change.requested.listen_port
+                && request.proxy_enabled == change.requested.proxy_enabled
+            {
+                // 同一请求可以带动态端口 0 或启动前缓存的开关，沿用本次绑定的实际值。
+                config.listen_port = change.bound_port;
+                config.proxy_enabled = previous.proxy_enabled;
+            }
+        }
 
         let require_restart = config.listen_address != previous.listen_address
             || config.listen_port != previous.listen_port;
-        self.apply_saved_config(require_restart, previous).await
-    }
-
-    /// 让运行中的服务用上刚写进库的配置：地址或端口变了就重启（返回 true），否则实时应用。
-    /// 服务没在跑时什么都不做。新地址绑不上就把 `previous` 写回库、按旧地址重新拉起，让
-    /// 「保存失败」就是什么都没变：服务停着不管的话，下一次保存会因为没在跑而假成功，
-    /// 客户端也还指着旧地址。
-    async fn apply_saved_config(
-        &self,
-        require_restart: bool,
-        previous: GlobalProxyConfig,
-    ) -> Result<bool, String> {
-        let mut server_guard = self.server.write().await;
-        if server_guard.is_none() {
-            return Ok(false);
+        let running = server_guard.as_ref().is_some_and(ProxyServer::is_running);
+        if !require_restart
+            && config.enable_logging == previous.enable_logging
+            && config.proxy_enabled == previous.proxy_enabled
+        {
+            return Ok(running && pending.is_some());
         }
-        let new_config = self
-            .db
-            .get_listen_config()
-            .await
-            .map_err(|e| format!("获取代理配置失败: {e}"))?;
 
-        if !require_restart {
-            if let Some(server) = server_guard.as_ref() {
-                server.apply_runtime_config(&new_config).await;
+        if !running || !require_restart {
+            self.db
+                .update_global_proxy_config(config.clone())
+                .await
+                .map_err(|e| format!("保存全局代理配置失败: {e}"))?;
+            if let Some(server) = server_guard.as_ref().filter(|_| running) {
+                server
+                    .apply_runtime_config(&Self::listen_config(&config))
+                    .await;
                 log::info!("代理配置已实时应用，无需重启代理服务器");
             }
             return Ok(false);
@@ -548,18 +536,24 @@ impl ProxyService {
                 .map_err(|e| format!("重启前停止代理服务器失败: {e}"))?;
         }
 
-        let error = match self.start_with(&new_config).await {
-            Ok(server) => {
+        let error = match self.start_with(&previous, Some(&config)).await {
+            Ok((server, info)) => {
                 *server_guard = Some(server);
+                *pending = Some(PendingClientSync {
+                    previous,
+                    requested: request.clone(),
+                    bound_port: info.port,
+                });
                 log::info!("代理配置已更新，服务器已自动重启应用最新配置");
                 return Ok(true);
             }
             Err(error) => format!("重启代理服务器失败: {error}"),
         };
 
-        log::warn!("{error}，恢复原配置并重新启动");
-        match self.restore_and_start(previous).await {
-            Ok(server) => {
+        // 新地址绑定失败时库里仍是原配置，直接按原地址恢复。
+        log::warn!("{error}，按原配置重新启动");
+        match self.start_with(&previous, None).await {
+            Ok((server, _)) => {
                 *server_guard = Some(server);
                 Err(format!("{error}；已按原配置重新启动"))
             }
@@ -567,48 +561,60 @@ impl ProxyService {
         }
     }
 
-    /// 按 `config` 起一个新服务，动态端口回写进库。
-    async fn start_with(&self, config: &ProxyConfig) -> Result<ProxyServer, String> {
+    fn listen_config(config: &GlobalProxyConfig) -> ProxyConfig {
+        ProxyConfig {
+            listen_address: config.listen_address.clone(),
+            listen_port: config.listen_port,
+            enable_logging: config.enable_logging,
+        }
+    }
+
+    /// 由持有实例写锁的调用方发布，启动、重绑和回滚走同一条路径。
+    async fn start_with(
+        &self,
+        saved: &GlobalProxyConfig,
+        replacement: Option<&GlobalProxyConfig>,
+    ) -> Result<(ProxyServer, ProxyServerInfo), String> {
+        let config = replacement.unwrap_or(saved);
         let app_handle = self.app_handle.read().await.clone();
         let server = ProxyServer::new_with_failover_state(
-            config.clone(),
+            Self::listen_config(config),
             self.db.clone(),
             app_handle,
             self.headless_app_state_handle(),
         );
         let info = server.start().await.map_err(|e| e.to_string())?;
-        if let Err(e) = self
-            .persist_ephemeral_listen_port_if_needed(config, info.port)
-            .await
-        {
-            let _ = server.stop().await;
-            return Err(e);
+        // 只在绑定成功后写一次，外部读者不会看到临时的 0 或未能绑定的地址。
+        if replacement.is_some() || !saved.proxy_enabled || saved.listen_port == 0 {
+            let resolved = GlobalProxyConfig {
+                proxy_enabled: true,
+                listen_port: info.port,
+                ..config.clone()
+            };
+            if let Err(e) = self.db.update_global_proxy_config(resolved).await {
+                let _ = server.stop().await;
+                return Err(format!("保存代理运行配置失败: {e}"));
+            }
         }
-        Ok(server)
-    }
-
-    async fn restore_and_start(&self, previous: GlobalProxyConfig) -> Result<ProxyServer, String> {
-        self.db
-            .update_global_proxy_config(previous)
-            .await
-            .map_err(|e| format!("恢复原代理配置失败: {e}"))?;
-        let config = self
-            .db
-            .get_listen_config()
-            .await
-            .map_err(|e| format!("获取代理配置失败: {e}"))?;
-        self.start_with(&config).await
+        Ok((server, info))
     }
 
     /// 检查服务器是否正在运行
     pub async fn is_running(&self) -> bool {
-        self.server.read().await.is_some()
+        self.server
+            .read()
+            .await
+            .as_ref()
+            .is_some_and(ProxyServer::is_running)
     }
 
     /// 同 [`Self::is_running`]，但不等锁：托盘菜单这种同步路径用。正在启动 / 停止、拿不到锁时
     /// 为 `None`（按「不知道」处理，不报问题）。
     pub fn running_now(&self) -> Option<bool> {
-        self.server.try_read().ok().map(|server| server.is_some())
+        self.server
+            .try_read()
+            .ok()
+            .map(|slot| slot.as_ref().is_some_and(ProxyServer::is_running))
     }
 
     /// 热更新指定应用的熔断器配置
@@ -672,6 +678,116 @@ impl ProxyService {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    async fn ephemeral_service() -> ProxyService {
+        let db = Arc::new(Database::memory().unwrap());
+        let mut config = db.get_global_proxy_config().await.unwrap();
+        config.listen_port = 0;
+        db.update_global_proxy_config(config).await.unwrap();
+        ProxyService::new(db)
+    }
+
+    #[test]
+    fn cancelled_listener_is_reported_stopped_and_can_restart_on_the_saved_port() {
+        let runtime = || {
+            tokio::runtime::Builder::new_current_thread()
+                .enable_all()
+                .build()
+                .unwrap()
+        };
+        // 销毁运行时以取消监听任务，保留服务实例及未清零的运行标志。
+        let (service, port) = runtime().block_on(async {
+            let service = ephemeral_service().await;
+            let port = service.start().await.unwrap().port;
+            assert!(service.is_running().await);
+            (service, port)
+        });
+        runtime().block_on(async {
+            assert!(!service.is_running().await);
+            assert_eq!(service.running_now(), Some(false));
+            assert!(!service.get_status().await.unwrap().running);
+            assert!(service.build_proxy_urls().await.is_err());
+            assert_eq!(service.start().await.unwrap().port, port);
+            assert_eq!(service.running_now(), Some(true));
+            let stream = tokio::net::TcpStream::connect(("127.0.0.1", port))
+                .await
+                .unwrap();
+            drop(stream);
+            service.stop().await.unwrap();
+        });
+    }
+
+    #[tokio::test]
+    async fn concurrent_starts_share_one_port_and_stop_waits_for_publication() {
+        let service = ephemeral_service().await;
+        let other = service.clone();
+        // 让第一次启动停在创建监听器之前，再按顺序排入第二次启动和停止。
+        let gate = service.app_handle.write().await;
+        let mut first = Box::pin(service.start());
+        let mut second = Box::pin(other.start());
+        let mut stop = Box::pin(service.stop());
+        assert!(futures::poll!(first.as_mut()).is_pending());
+        assert_eq!(service.running_now(), None);
+        assert!(futures::poll!(second.as_mut()).is_pending());
+        assert!(futures::poll!(stop.as_mut()).is_pending());
+        drop(gate);
+        let (a, b, stopped) = tokio::time::timeout(std::time::Duration::from_secs(5), async {
+            tokio::join!(first, second, stop)
+        })
+        .await
+        .expect("listener operations must not deadlock");
+        let port = a.unwrap().port;
+        assert_ne!(port, 0);
+        assert_eq!(b.unwrap().port, port);
+        stopped.unwrap();
+        let config = service.db.get_global_proxy_config().await.unwrap();
+        assert_eq!(config.listen_port, port);
+        assert!(!config.proxy_enabled);
+        assert_eq!(service.running_now(), Some(false));
+        assert_eq!(service.start().await.unwrap().port, port);
+        service.stop().await.unwrap();
+    }
+
+    #[tokio::test]
+    async fn failed_first_bind_does_not_enable_the_server() {
+        let service = ephemeral_service().await;
+        let blocker = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let mut config = service.db.get_global_proxy_config().await.unwrap();
+        config.listen_port = blocker.local_addr().unwrap().port();
+        service.db.update_global_proxy_config(config).await.unwrap();
+        assert!(service.start().await.is_err());
+        assert!(!service.is_running().await);
+        let saved = service.db.get_global_proxy_config().await.unwrap();
+        assert!(!saved.proxy_enabled);
+    }
+
+    #[tokio::test]
+    async fn retrying_a_dynamic_port_keeps_the_bound_listener() {
+        let service = ephemeral_service().await;
+        let request = service.db.get_global_proxy_config().await.unwrap();
+        service.start().await.unwrap();
+        // 模拟带着启动前的开关和端口 0 提交，绑定成功后客户端同步失败。
+        let mut pending = None;
+        assert!(service
+            .apply_global_config(&request, &mut pending)
+            .await
+            .unwrap());
+        let listener = service.provider_router().await.unwrap();
+        let saved = service.db.get_global_proxy_config().await.unwrap();
+        assert!(saved.proxy_enabled);
+        assert_ne!(saved.listen_port, 0);
+        assert!(service
+            .apply_global_config(&request, &mut pending)
+            .await
+            .unwrap());
+        assert!(Arc::ptr_eq(
+            &listener,
+            &service.provider_router().await.unwrap()
+        ));
+        assert_eq!(service.get_status().await.unwrap().port, saved.listen_port);
+        service.stop().await.unwrap();
+    }
+
     async fn seed_distinct_app_proxy_configs(db: &Database) -> Vec<Value> {
         let mut configs = Vec::new();
         for (app, retries) in [
@@ -775,15 +891,15 @@ mod tests {
         let db = Arc::new(Database::memory().unwrap());
         let configs = seed_distinct_app_proxy_configs(&db).await;
         let service = ProxyService::new(db.clone());
-        let mut config = db.get_listen_config().await.unwrap();
-        config.listen_port = 0;
         let mut expected_global = db.get_global_proxy_config().await.unwrap();
-        expected_global.listen_port = 23456;
-
-        service
-            .persist_ephemeral_listen_port_if_needed(&config, 23456)
+        expected_global.listen_port = 0;
+        db.update_global_proxy_config(expected_global.clone())
             .await
             .unwrap();
+        let port = service.start().await.unwrap().port;
+        assert_ne!(port, 0);
+        expected_global.listen_port = port;
+        expected_global.proxy_enabled = true;
 
         assert_app_proxy_configs_unchanged(&db, &configs).await;
         assert_eq!(
@@ -791,16 +907,14 @@ mod tests {
             serde_json::to_value(expected_global).unwrap()
         );
 
-        config.listen_port = 23456;
-        service
-            .persist_ephemeral_listen_port_if_needed(&config, 34567)
-            .await
-            .unwrap();
+        service.stop().await.unwrap();
+        assert_eq!(service.start().await.unwrap().port, port);
         assert_eq!(
             db.get_global_proxy_config().await.unwrap().listen_port,
-            23456
+            port
         );
         assert_app_proxy_configs_unchanged(&db, &configs).await;
+        service.stop().await.unwrap();
     }
 
     #[tokio::test]
