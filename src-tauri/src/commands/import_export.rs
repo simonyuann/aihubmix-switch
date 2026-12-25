@@ -14,13 +14,17 @@ use crate::services::skill::skill_state_write_guard;
 use crate::services::sync_protocol::sync_mutex;
 use crate::store::AppState;
 
-async fn run_with_database_restore_lock<T, Start, Fut>(start_operation: Start) -> T
-where
-    Start: FnOnce() -> Fut,
-    Fut: std::future::Future<Output = T>,
-{
-    let _sync_guard = sync_mutex().lock().await;
-    start_operation().await
+// Dispatch only after admission. A dropped IPC waiter cannot release the
+// database gate while file replacement or live projection is still running.
+async fn run_with_database_restore_lock<T: Send + 'static>(
+    restore: impl FnOnce() -> T + Send + 'static,
+) -> tauri::Result<T> {
+    let guard = sync_mutex().lock().await;
+    tauri::async_runtime::spawn_blocking(move || {
+        let _sync_guard = guard;
+        restore()
+    })
+    .await
 }
 
 // ─── File import/export ──────────────────────────────────────
@@ -55,21 +59,18 @@ pub async fn import_config_from_file(
     let app_state_for_sync = state.inner().clone();
     let db = app_state_for_sync.db.clone();
     run_with_database_restore_lock(move || {
-        tauri::async_runtime::spawn_blocking(move || {
-            let path_buf = PathBuf::from(&filePath);
-            let backup_id = {
-                // SQL restore replaces the `skills` table. Exclude local Skill
-                // mutations while the database image is being swapped.
-                let _skill_state_guard = skill_state_write_guard();
-                db.import_sql(&path_buf)?
-            };
-            let warning =
-                post_sync_warning_from_result(Ok(run_post_import_sync(&app_state_for_sync)));
-            if let Some(msg) = warning.as_ref() {
-                log::warn!("[Import] post-import sync warning: {msg}");
-            }
-            Ok::<_, AppError>(success_payload_with_warning(backup_id, warning))
-        })
+        let path_buf = PathBuf::from(&filePath);
+        let backup_id = {
+            // SQL restore replaces the `skills` table. Exclude local Skill
+            // mutations while the database image is being swapped.
+            let _skill_state_guard = skill_state_write_guard();
+            db.import_sql(&path_buf)?
+        };
+        let warning = post_sync_warning_from_result(Ok(run_post_import_sync(&app_state_for_sync)));
+        if let Some(msg) = warning.as_ref() {
+            log::warn!("[Import] post-import sync warning: {msg}");
+        }
+        Ok::<_, AppError>(success_payload_with_warning(backup_id, warning))
     })
     .await
     .map_err(|e| format!("导入配置失败: {e}"))?
@@ -173,18 +174,15 @@ pub async fn restore_db_backup(
     let app_state_for_sync = state.inner().clone();
     let db = app_state_for_sync.db.clone();
     run_with_database_restore_lock(move || {
-        tauri::async_runtime::spawn_blocking(move || {
-            let restored = {
-                let _skill_state_guard = skill_state_write_guard();
-                db.restore_from_backup(&filename)?
-            };
-            let warning =
-                post_sync_warning_from_result(Ok(run_post_import_sync(&app_state_for_sync)));
-            if let Some(message) = &warning {
-                log::warn!("[Restore] post-import sync warning: {message}");
-            }
-            Ok::<_, AppError>(json!({ "backupId": restored, "warning": warning }))
-        })
+        let restored = {
+            let _skill_state_guard = skill_state_write_guard();
+            db.restore_from_backup(&filename)?
+        };
+        let warning = post_sync_warning_from_result(Ok(run_post_import_sync(&app_state_for_sync)));
+        if let Some(message) = &warning {
+            log::warn!("[Restore] post-import sync warning: {message}");
+        }
+        Ok::<_, AppError>(json!({ "backupId": restored, "warning": warning }))
     })
     .await
     .map_err(|e| format!("Restore failed: {e}"))?
@@ -212,12 +210,10 @@ fn restore_result(
 #[tauri::command]
 pub async fn retry_db_restore_sync(state: State<'_, AppState>) -> Result<(), String> {
     let app_state = state.inner().clone();
-    run_with_database_restore_lock(move || {
-        tauri::async_runtime::spawn_blocking(move || run_post_import_sync(&app_state))
-    })
-    .await
-    .map_err(|e| e.to_string())?
-    .map_err(|e| e.to_string())
+    run_with_database_restore_lock(move || run_post_import_sync(&app_state))
+        .await
+        .map_err(|e| e.to_string())?
+        .map_err(|e| e.to_string())
 }
 
 /// Rename a database backup file
@@ -301,9 +297,7 @@ mod tests {
         let entered = Arc::new(AtomicBool::new(false));
         let entered_in_task = Arc::clone(&entered);
         let restore = run_with_database_restore_lock(move || {
-            tokio::task::spawn_blocking(move || {
-                entered_in_task.store(true, Ordering::SeqCst);
-            })
+            entered_in_task.store(true, Ordering::SeqCst);
         });
         tokio::pin!(restore);
 
@@ -321,5 +315,32 @@ mod tests {
             .expect("restore should start after lock release")
             .expect("blocking restore task should complete");
         assert!(entered.load(Ordering::SeqCst));
+    }
+
+    #[tokio::test(flavor = "current_thread")]
+    async fn cancelled_manual_restore_keeps_the_sync_gate_until_worker_exit() {
+        let (entered, ready) = tokio::sync::oneshot::channel();
+        let (finish, blocked) = std::sync::mpsc::channel();
+        let deadline = Duration::from_secs(5);
+        let mut restore = Box::pin(run_with_database_restore_lock(move || {
+            entered.send(()).unwrap();
+            blocked.recv_timeout(deadline).unwrap();
+        }));
+
+        tokio::select! {
+            result = &mut restore => panic!("restore ended before release: {result:?}"),
+            result = tokio::time::timeout(deadline, ready) => result.unwrap().unwrap(),
+        }
+        drop(restore);
+        assert!(
+            sync_mutex().try_lock().is_err(),
+            "replacement still in progress"
+        );
+        finish.send(()).unwrap();
+        drop(
+            tokio::time::timeout(deadline, sync_mutex().lock())
+                .await
+                .unwrap(),
+        );
     }
 }
