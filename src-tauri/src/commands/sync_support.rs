@@ -12,7 +12,7 @@ use crate::store::AppState;
 /// A remote sync backend (WebDAV or S3). Both backends' Tauri commands run
 /// the shared logic below; a backend only supplies its settings, service
 /// calls, and messages.
-pub(crate) trait SyncBackend {
+pub(crate) trait SyncBackend: 'static {
     type Settings: Send + Sync + 'static;
     /// Used in the "connection ok" message and the log prefix.
     const NAME: &'static str;
@@ -79,38 +79,47 @@ fn resolve_secret_for_request<B: SyncBackend>(
     incoming
 }
 
-// Wait without suppressing local edits. Network I/O remains cancellable until
-// dispatch. From that point the workers own the permit through live projection,
-// even if the IPC future disappears while the database is being replaced.
-async fn run_download_with_lock<B: SyncBackend, T: Send + 'static>(
-    download: impl Future<Output = Result<T, AppError>>,
-    apply: impl FnOnce(T) -> Result<Value, AppError> + Send + 'static,
-    project: impl FnOnce() -> Result<(), AppError> + Send + 'static,
-) -> Result<Value, AppError> {
+// Read credentials only after admission. A clear or settings change that
+// completed while a transfer was queued must take effect before its first GET.
+async fn begin_transfer<B: SyncBackend>(
+) -> Result<(tokio::sync::MutexGuard<'static, ()>, B::Settings), String> {
     let guard = sync_mutex().lock().await;
-    let suppression = B::suppress_auto_sync();
-    let snapshot = download.await?;
-    let (result, projection) = tauri::async_runtime::spawn_blocking(move || {
-        let result = apply(snapshot);
-        drop(suppression);
-        let result = result?;
-        // Dispatch here so cancellation cannot strand the newly applied DB.
-        // Keep a separate join result to report projection panics as warnings.
-        let projection = tauri::async_runtime::spawn_blocking(move || {
-            let _sync_guard = guard;
-            project()
-        });
-        Ok::<_, AppError>((result, projection))
+    Ok((guard, require_enabled_settings::<B>()?))
+}
+
+// Network I/O is cancellable. From the first write on, a detached waiter must
+// not lose a restore error, skip projection or allow a second restore to start.
+async fn commit_download<B: SyncBackend>(
+    guard: tokio::sync::MutexGuard<'static, ()>,
+    mut settings: B::Settings,
+    apply: impl FnOnce() -> Result<Value, AppError> + Send + 'static,
+    project: impl FnOnce() -> Result<(), AppError> + Send + 'static,
+) -> Result<Value, String> {
+    tauri::async_runtime::spawn(async move {
+        let _sync_guard = guard;
+        let applied = tauri::async_runtime::spawn_blocking(move || {
+            // Do not swallow unrelated local changes during network I/O.
+            let _suppression = B::suppress_auto_sync();
+            apply()
+        })
+        .await
+        .unwrap_or_else(|error| Err(AppError::Message(error.to_string())));
+        let result = map_sync_result(applied, |error| {
+            persist_sync_error::<B>(&mut settings, error, "manual");
+        })?;
+
+        // After a successful import, projection failure is only a warning.
+        let projected = tauri::async_runtime::spawn_blocking(project)
+            .await
+            .map_err(|error| error.to_string());
+        let warning = post_sync_warning_from_result(projected);
+        if let Some(msg) = warning.as_ref() {
+            log::warn!("[{}] post-download sync warning: {msg}", B::NAME);
+        }
+        Ok(attach_warning(result, warning))
     })
     .await
-    .map_err(|error| AppError::Message(error.to_string()))??;
-
-    let warning =
-        post_sync_warning_from_result(projection.await.map_err(|error| error.to_string()));
-    if let Some(msg) = warning.as_ref() {
-        log::warn!("[{}] post-download sync warning: {msg}", B::NAME);
-    }
-    Ok(attach_warning(result, warning))
+    .map_err(|error| error.to_string())?
 }
 
 fn map_sync_result<T, F>(result: Result<T, AppError>, on_error: F) -> Result<T, String>
@@ -143,35 +152,35 @@ pub(crate) async fn sync_upload<B: SyncBackend>(
     state: &AppState,
     allow_plaintext_overwrite: bool,
 ) -> Result<Value, String> {
-    let db = state.db.clone();
-    let mut settings = require_enabled_settings::<B>()?;
-
-    let result = run_with_sync_lock(B::upload(&db, &mut settings, allow_plaintext_overwrite)).await;
+    let (guard, mut settings) = begin_transfer::<B>().await?;
+    let result = B::upload(&state.db, &mut settings, allow_plaintext_overwrite).await;
+    drop(guard);
     map_sync_result(result, |error| {
         persist_sync_error::<B>(&mut settings, error, "manual")
     })
 }
 
 pub(crate) async fn sync_download<B: SyncBackend>(state: &AppState) -> Result<Value, String> {
-    let db = state.db.clone();
-    let app_state_for_sync = state.clone();
-    let mut settings = require_enabled_settings::<B>()?;
-
-    let result = run_download_with_lock::<B, _>(
-        B::download(&settings),
-        move |snapshot| snapshot.apply(&db, B::store_status),
-        move || run_post_import_sync(&app_state_for_sync),
-    )
-    .await;
-    map_sync_result(result, |error| {
+    let (guard, mut settings) = begin_transfer::<B>().await?;
+    let snapshot = map_sync_result(B::download(&settings).await, |error| {
         persist_sync_error::<B>(&mut settings, error, "manual")
-    })
+    })?;
+    let db = state.db.clone();
+    let state = state.clone();
+    commit_download::<B>(
+        guard,
+        settings,
+        move || snapshot.apply(&db, B::store_status),
+        move || run_post_import_sync(&state),
+    )
+    .await
 }
 
 pub(crate) async fn sync_save_settings<B: SyncBackend>(
     settings: B::Settings,
     password_touched: Option<bool>,
 ) -> Result<Value, String> {
+    let _guard = sync_mutex().lock().await;
     let password_touched = password_touched.unwrap_or(false);
     let mut existing = B::load();
     // Preserve server-owned fields that the frontend does not manage
@@ -279,14 +288,15 @@ pub(crate) fn success_payload_with_warning(backup_id: String, warning: Option<St
 #[cfg(test)]
 mod tests {
     use super::{
-        attach_warning, map_sync_result, persist_sync_error, post_sync_warning_from_result,
-        require_enabled_settings, resolve_secret_for_request, run_download_with_lock,
+        attach_warning, begin_transfer, commit_download, map_sync_result, persist_sync_error,
+        post_sync_warning_from_result, require_enabled_settings, resolve_secret_for_request,
         sync_clear_settings, SyncBackend,
     };
     use crate::commands::{s3_sync::S3Backend, webdav_sync::WebDavBackend};
     use crate::error::AppError;
     use crate::services::sync_protocol::{run_with_sync_lock, sync_mutex};
-    use crate::settings::{AppSettings, S3SyncSettings, WebDavSyncSettings};
+    use crate::settings::{S3SyncSettings, WebDavSyncSettings};
+    use crate::test_support::TestHome;
     use serde::{de::DeserializeOwned, Serialize};
     use serde_json::json;
     use serial_test::serial;
@@ -317,17 +327,6 @@ mod tests {
         }
     }
 
-    fn use_test_home<B: SyncBackend>(name: &str) {
-        let test_home = std::env::temp_dir().join(format!(
-            "cc-switch-{}-sync-{name}-test",
-            B::NAME.to_lowercase()
-        ));
-        let _ = std::fs::remove_dir_all(&test_home);
-        std::fs::create_dir_all(&test_home).expect("create test home");
-        std::env::set_var("CC_SWITCH_TEST_HOME", &test_home);
-        crate::settings::update_settings(AppSettings::default()).expect("reset settings");
-    }
-
     /// Settings as JSON without the status, to compare everything else.
     fn without_status<S: Serialize>(settings: &S) -> serde_json::Value {
         let mut value = serde_json::to_value(settings).expect("serialize settings");
@@ -338,26 +337,40 @@ mod tests {
         value
     }
 
-    async fn download_suppression_starts_after_lock_acquisition<B: SyncBackend>(
+    async fn download_suppression_only_covers_application<B: SyncBackend>(
         is_suppressed: fn() -> bool,
+        sample: fn(bool) -> B::Settings,
     ) {
-        assert!(!is_suppressed());
+        let _home = TestHome::new();
+        B::store(Some(sample(true))).unwrap();
         let guard = sync_mutex().lock().await;
-        let download_entered = AtomicBool::new(false);
+        let operation = begin_transfer::<B>();
+        tokio::pin!(operation);
+        assert!(futures::poll!(operation.as_mut()).is_pending());
+        assert!(!is_suppressed());
+
+        // An earlier clear wins. The queued transfer cannot reuse old settings.
+        B::store(None).unwrap();
+        drop(guard);
+        assert!(operation.await.is_err());
+        assert!(!is_suppressed());
+
+        B::store(Some(sample(true))).unwrap();
+        let (gate, settings) = begin_transfer::<B>().await.unwrap();
+        assert!(
+            !is_suppressed(),
+            "downloads must still observe unrelated edits"
+        );
+        let caller = std::thread::current().id();
         let projection_entered = Arc::new(AtomicBool::new(false));
         let entered = projection_entered.clone();
-        let caller = std::thread::current().id();
-        let download = run_download_with_lock::<B, _>(
-            async {
-                download_entered.store(true, Ordering::SeqCst);
-                assert!(is_suppressed());
-                Ok(42)
-            },
-            move |snapshot| {
+        let payload = commit_download::<B>(
+            gate,
+            settings,
+            move || {
                 assert_ne!(std::thread::current().id(), caller);
                 assert!(is_suppressed());
                 assert!(sync_mutex().try_lock().is_err());
-                assert_eq!(snapshot, 42);
                 Ok(json!({"status": "downloaded", "sourceLayout": "legacy"}))
             },
             move || {
@@ -366,35 +379,48 @@ mod tests {
                 entered.store(true, Ordering::SeqCst);
                 Ok(())
             },
-        );
-        tokio::pin!(download);
-
-        assert!(
-            tokio::time::timeout(Duration::from_millis(40), download.as_mut())
-                .await
-                .is_err(),
-            "download must wait while another sync operation holds the global lock"
-        );
-        assert!(!download_entered.load(Ordering::SeqCst));
-        assert!(!projection_entered.load(Ordering::SeqCst));
-        assert!(
-            !is_suppressed(),
-            "local changes must remain observable while the download waits for the global lock"
-        );
-
-        drop(guard);
-        let payload = tokio::time::timeout(Duration::from_secs(5), download.as_mut())
-            .await
-            .expect("download should start after lock release")
-            .expect("download operation should complete");
+        )
+        .await
+        .unwrap();
         assert_eq!(
             payload,
             json!({"status": "downloaded", "sourceLayout": "legacy"})
         );
-
-        assert!(download_entered.load(Ordering::SeqCst));
         assert!(projection_entered.load(Ordering::SeqCst));
         assert!(!is_suppressed());
+    }
+
+    #[tokio::test(flavor = "current_thread")]
+    #[serial]
+    async fn cancelled_waiter_retains_restore_errors() {
+        let _home = TestHome::new();
+        S3Backend::store(Some(s3_sample(true))).unwrap();
+        let deadline = Duration::from_secs(5);
+        let (gate, settings) = begin_transfer::<S3Backend>().await.unwrap();
+        let (entered, started) = tokio::sync::oneshot::channel();
+        let (release, wait) = std::sync::mpsc::channel();
+        let mut download = Box::pin(commit_download::<S3Backend>(
+            gate,
+            settings,
+            move || {
+                entered.send(()).unwrap();
+                wait.recv_timeout(deadline).unwrap();
+                Err(AppError::Config("rollback at saved-location".into()))
+            },
+            || panic!("failed import cannot be projected"),
+        ));
+        tokio::select! {
+            result = &mut download => panic!("restore ended before release: {result:?}"),
+            result = tokio::time::timeout(deadline, started) => result.unwrap().unwrap(),
+        }
+        drop(download);
+        release.send(()).unwrap();
+        let _done = tokio::time::timeout(deadline, sync_mutex().lock())
+            .await
+            .unwrap();
+        let saved = S3Backend::load().unwrap().status;
+        assert_eq!(saved.last_error_source.as_deref(), Some("manual"));
+        assert!(saved.last_error.unwrap().contains("saved-location"));
     }
 
     #[tokio::test(flavor = "current_thread")]
@@ -405,9 +431,10 @@ mod tests {
         let (finish, blocked) = std::sync::mpsc::channel();
         let (projecting, projected) = tokio::sync::oneshot::channel();
         let (release, wait) = std::sync::mpsc::channel();
-        let mut download = Box::pin(run_download_with_lock::<S3Backend, _>(
-            async { Ok(()) },
-            move |()| {
+        let mut download = Box::pin(commit_download::<S3Backend>(
+            sync_mutex().lock().await,
+            s3_sample(true),
+            move || {
                 applying.send(()).unwrap();
                 blocked.recv_timeout(deadline).unwrap();
                 Ok(json!({"status": "downloaded"}))
@@ -441,17 +468,21 @@ mod tests {
     #[tokio::test]
     #[serial]
     async fn failed_apply_skips_projection_and_post_commit_errors_only_warn() {
-        let failed = run_download_with_lock::<WebDavBackend, _>(
-            async { Ok(()) },
-            |()| Err(AppError::Config("import failed".into())),
+        let _home = TestHome::new();
+        WebDavBackend::store(Some(webdav_sample(true))).unwrap();
+        let failed = commit_download::<WebDavBackend>(
+            sync_mutex().lock().await,
+            webdav_sample(true),
+            || Err(AppError::Config("import failed".into())),
             || panic!("must never project a failed import"),
         )
         .await;
-        assert!(matches!(failed, Err(AppError::Config(message)) if message == "import failed"));
+        assert!(failed.unwrap_err().contains("import failed"));
 
-        let result = run_download_with_lock::<WebDavBackend, _>(
-            async { Ok(()) },
-            |()| Ok(json!({"status": "downloaded", "sourcePath": "old"})),
+        let result = commit_download::<WebDavBackend>(
+            sync_mutex().lock().await,
+            webdav_sample(true),
+            || Ok(json!({"status": "downloaded", "sourcePath": "old"})),
             || Err(AppError::Config("projection failed".into())),
         )
         .await
@@ -494,7 +525,7 @@ mod tests {
     ) where
         B::Settings: Serialize,
     {
-        use_test_home::<B>("error-status");
+        let _home = TestHome::new();
         B::store(Some(sample(true))).expect("seed settings");
 
         let mut current = sample(true);
@@ -522,7 +553,7 @@ mod tests {
     where
         B::Settings: Serialize,
     {
-        use_test_home::<B>("enabled");
+        let _home = TestHome::new();
         B::store(Some(sample(false))).expect("seed disabled settings");
         let err = require_enabled_settings::<B>()
             .err()
@@ -539,7 +570,7 @@ mod tests {
     }
 
     async fn clear_waits_for_lock_then_forgets<B: SyncBackend>(sample: fn(bool) -> B::Settings) {
-        use_test_home::<B>("clear");
+        let _home = TestHome::new();
         B::store(Some(sample(true))).expect("seed settings");
 
         let guard = sync_mutex().lock().await;
@@ -574,9 +605,10 @@ mod tests {
 
                 #[tokio::test]
                 #[serial]
-                async fn download_suppression_starts_after_lock_acquisition() {
-                    super::download_suppression_starts_after_lock_acquisition::<$backend>(
+                async fn download_suppression_only_covers_application() {
+                    super::download_suppression_only_covers_application::<$backend>(
                         $is_suppressed,
+                        $sample,
                     )
                     .await;
                 }
