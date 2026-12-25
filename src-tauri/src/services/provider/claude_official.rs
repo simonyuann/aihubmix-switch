@@ -333,7 +333,10 @@ mod tests {
         // Observe the lock at the pointer read, then inject a database failure.
         // A completed journal and a failed lookup need no credential access.
         let service = state.proxy_service.clone();
-        let (probe, observed) = mpsc::channel();
+        // Keep the service behind the FFI boundary. SQLite only signals the
+        // observer and holds the read in place until it gets an acknowledgement.
+        let (probe, observed) = mpsc::channel::<mpsc::Sender<()>>();
+        let deadline = std::time::Duration::from_secs(5);
         let conn = &state.db.conn;
         conn.lock()
             .unwrap()
@@ -345,20 +348,30 @@ mod tests {
                         ..
                     }
                 ) {
-                    let locked = service
-                        .lock_switch_for_app("claude")
-                        .now_or_never()
-                        .is_none();
-                    let _ = probe.send(locked);
+                    let (resume, wait) = mpsc::channel();
+                    if probe.send(resume).is_ok() {
+                        let _ = wait.recv_timeout(deadline);
+                    }
                     return Authorization::Deny;
                 }
                 Authorization::Allow
             }));
+        let observer = std::thread::spawn(move || {
+            let resume = observed
+                .recv_timeout(deadline)
+                .expect("read of the provider pointer");
+            let locked = service
+                .lock_switch_for_app("claude")
+                .now_or_never()
+                .is_none();
+            resume.send(()).expect("pointer read still in progress");
+            locked
+        });
         recover_login_switch(&state);
         conn.lock()
             .unwrap()
             .authorizer(None::<fn(AuthContext<'_>) -> Authorization>);
-        assert!(observed.try_recv().unwrap());
+        assert!(observer.join().unwrap());
         assert_eq!(snapshot::load_state(&data).unwrap().journal, Some(journal));
         assert!(state
             .proxy_service
