@@ -343,6 +343,35 @@ fn remaining_database_commands_yield_during_session_sync_contention() {
     .is_err());
 }
 
+#[test]
+#[serial_test::serial]
+fn manual_provider_sync_queues_behind_database_replacement() {
+    let _home = TestHome::new();
+    let state = AppState::new(Arc::new(Database::memory().unwrap()));
+    let app = tauri::test::mock_builder()
+        .manage(state)
+        .build(tauri::test::mock_context(tauri::test::noop_assets()))
+        .unwrap();
+    tauri::async_runtime::block_on(async {
+        let gate = crate::services::sync_protocol::sync_mutex();
+        let guard = gate.lock().await;
+        let mut projection = Box::pin(super::sync_current_providers_live(app.state()));
+        assert!(
+            tokio::time::timeout(Duration::from_millis(75), projection.as_mut())
+                .await
+                .is_err()
+        );
+        // An abandoned waiter must not start projecting files on release.
+        drop(projection);
+        drop(guard);
+        drop(
+            tokio::time::timeout(Duration::from_secs(5), gate.lock())
+                .await
+                .unwrap(),
+        );
+    });
+}
+
 /// Pi and Oh My Pi read their state behind the app's switch lock, which a
 /// provider switch holds while it waits for the database.
 #[test]
