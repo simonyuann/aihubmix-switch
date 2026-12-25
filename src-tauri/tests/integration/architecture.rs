@@ -242,6 +242,10 @@ fn native_ownership() {
         ("codex_desktop_platform", &["commands"]),
         ("services::codex_imagegen", &["tauri"]),
         ("services::global_proxy", &["tauri"]),
+        (
+            "services::codex_market::mirror",
+            &["services::codex_market::official"],
+        ),
         ("aihubmix", &["commands"]),
         (
             "proxy::response_representation",

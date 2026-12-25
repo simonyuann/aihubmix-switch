@@ -21,6 +21,7 @@ mod official;
 const COMPUTER_USE_PLUGIN_LINK: &str = "codex://plugins/computer-use@openai-bundled";
 const MARKET: &str = "aihubmix-community";
 const REPOSITORY: &str = "BigPizzaV3/CodexPlusPlusPluginCache";
+const OFFICIAL_REPOSITORY: &str = "openai/plugins";
 const GIT_URL: &str = "https://github.com/BigPizzaV3/CodexPlusPlusPluginCache.git";
 const MAX_JSON_BYTES: usize = 8 * 1024 * 1024;
 const MAX_PLUGIN_BYTES: u64 = 512 * 1024 * 1024;

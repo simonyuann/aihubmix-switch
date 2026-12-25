@@ -92,7 +92,7 @@ pub(super) async fn selected(
     index: &Index,
     plugin: &super::IndexPlugin,
 ) -> Result<Snapshot, String> {
-    let directory = if index.repository == super::official::REPO {
+    let directory = if index.repository == super::OFFICIAL_REPOSITORY {
         "openai"
     } else {
         "packages"
@@ -238,7 +238,7 @@ pub(super) fn unpack(snapshot: &Snapshot, bundle: &Path, dest: &Path) -> Result<
         let mut parts = path.splitn(4, '/');
         let prefix = parts.next().unwrap_or("");
         let section = parts.next().unwrap_or("");
-        let upstream = snapshot.index.repository == super::official::REPO;
+        let upstream = snapshot.index.repository == super::OFFICIAL_REPOSITORY;
         let repo = if upstream {
             "plugins"
         } else {

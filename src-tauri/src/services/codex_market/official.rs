@@ -4,7 +4,6 @@ use serde::Deserialize;
 use serde_json::{json, Value};
 use std::{collections::HashSet, sync::LazyLock};
 
-pub(super) const REPO: &str = "openai/plugins";
 static CATALOG: LazyLock<Catalog> = LazyLock::new(|| {
     let mut catalog: Catalog = serde_json::from_str(include_str!(
         "../../../resources/openai-plugin-catalog.json"
@@ -195,7 +194,7 @@ pub(super) async fn selected(name: &str) -> Result<mirror::Snapshot, String> {
         .indexed();
     let index = Index {
         schema_version: 1,
-        repository: REPO.into(),
+        repository: super::OFFICIAL_REPOSITORY.into(),
         revision: CATALOG.revision.clone(),
         plugins: vec![plugin],
     };
