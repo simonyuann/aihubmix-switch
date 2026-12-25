@@ -21,8 +21,9 @@ pub mod usage;
 
 use crate::sync_utils::MutexExt;
 use std::collections::{BTreeMap, HashMap};
-use std::io::Read;
+use std::io::{Read, Write};
 use std::path::{Path, PathBuf};
+use std::sync::Arc;
 use std::time::Duration;
 
 use serde::{Deserialize, Serialize};
@@ -53,6 +54,9 @@ struct AccountData {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     rate_limit_tier: Option<String>,
     added_at: i64,
+    // 旧客户端仍能展示已知字段，但不能覆盖带有未知字段的账号表。
+    #[serde(flatten, skip_serializing)]
+    unknown: BTreeMap<String, serde::de::IgnoredAny>,
 }
 
 #[derive(Debug, Default, Serialize, Deserialize)]
@@ -60,8 +64,40 @@ struct StoreFile {
     #[serde(default)]
     version: u32,
     /// 账号 key → 本机数据
-    #[serde(default)]
+    #[serde(default, deserialize_with = "unique_accounts")]
     accounts: BTreeMap<String, AccountData>,
+    #[serde(flatten, skip_serializing)]
+    unknown: BTreeMap<String, serde::de::IgnoredAny>,
+}
+
+// BTreeMap 默认只保留同名键的最后一行，下一次注册会把前一行永久丢掉。
+fn unique_accounts<'de, D: serde::Deserializer<'de>>(
+    deserializer: D,
+) -> Result<BTreeMap<String, AccountData>, D::Error> {
+    struct Accounts;
+
+    impl<'de> serde::de::Visitor<'de> for Accounts {
+        type Value = BTreeMap<String, AccountData>;
+
+        fn expecting(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+            f.write_str("an object with unique account IDs")
+        }
+
+        fn visit_map<A: serde::de::MapAccess<'de>>(
+            self,
+            mut map: A,
+        ) -> Result<Self::Value, A::Error> {
+            let mut entries = BTreeMap::new();
+            while let Some((id, row)) = map.next_entry()? {
+                if entries.insert(id, row).is_some() {
+                    return Err(serde::de::Error::custom("duplicate account ID"));
+                }
+            }
+            Ok(entries)
+        }
+    }
+
+    deserializer.deserialize_map(Accounts)
 }
 
 /// 给界面看的账号。
@@ -97,7 +133,7 @@ fn account_label(id: &str, email: Option<&str>, org_name: Option<&str>) -> Strin
 
 /// 按磁盘上的账号表给出每个账号的显示名（同 [`ClaudeAccount::label`]）：托盘拿不到管理器时用。
 pub fn labels_on_disk(data_dir: &Path) -> HashMap<String, String> {
-    read_account_index(data_dir)
+    read_account_index(data_dir, IndexAccess::Read)
         .unwrap_or_default()
         .accounts
         .iter()
@@ -132,7 +168,7 @@ struct PendingLogin {
 pub struct ClaudeAccountManager {
     data_dir: PathBuf,
     /// 账号表；同时充当所有改动的互斥锁
-    store: Mutex<StoreFile>,
+    store: Arc<Mutex<StoreFile>>,
     pending: Mutex<HashMap<String, PendingLogin>>,
     /// 登录进程已经结束的流程。前端每 1.5 秒轮询一次、不等上一次返回：收录期间来的轮询
     /// 回「还没好」，收录完的回同一个账号，都不能报「登录已结束」。下次加号时清空。
@@ -151,15 +187,18 @@ fn persist_store(data_dir: &Path, store: &StoreFile) -> Result<(), AppError> {
     let snapshot = StoreFile {
         version: STORE_VERSION,
         accounts: store.accounts.clone(),
+        unknown: BTreeMap::new(),
     };
     let content = serde_json::to_vec_pretty(&snapshot)
         .map_err(|source| AppError::JsonSerialize { source })?;
     crate::config::atomic_write_private(&data_dir.join(STORE_FILENAME), &content)
 }
 
-/// 仅在用户明确增删账号时沿用原有的损坏文件备份流程。
-fn load_store(data_dir: &Path) -> StoreFile {
-    crate::config::load_json_or_set_aside(&data_dir.join(STORE_FILENAME), "ClaudeAccount")
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum IndexAccess {
+    Read,
+    Update,
+    Register,
 }
 
 fn unreadable_index() -> AppError {
@@ -170,8 +209,22 @@ fn unreadable_index() -> AppError {
     )
 }
 
-// 启动、展示和登录恢复只读账号表。不能把读取失败的文件移走，否则恢复会误用旧暂存登录。
-fn read_account_index(data_dir: &Path) -> Result<StoreFile, AppError> {
+// 仅在注册时为损坏的 JSON 留副本。备份失败或新表写入失败时，原文件仍在原处。
+fn preserve_corrupt_index(data_dir: &Path, bytes: &[u8]) -> Result<(), AppError> {
+    let backup = data_dir.join(format!(
+        "{STORE_FILENAME}.unreadable-{}",
+        chrono::Utc::now().timestamp_millis()
+    ));
+    let mut temp = tempfile::NamedTempFile::new_in(data_dir).map_err(|_| unreadable_index())?;
+    temp.write_all(bytes).map_err(|_| unreadable_index())?;
+    temp.as_file().sync_all().map_err(|_| unreadable_index())?;
+    temp.persist_noclobber(backup)
+        .map_err(|_| unreadable_index())?;
+    log::warn!("[ClaudeAccount] 账号表 JSON 已损坏，已保留原始副本");
+    Ok(())
+}
+
+fn read_account_index(data_dir: &Path, access: IndexAccess) -> Result<StoreFile, AppError> {
     let path = data_dir.join(STORE_FILENAME);
     match std::fs::symlink_metadata(&path) {
         Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
@@ -181,11 +234,24 @@ fn read_account_index(data_dir: &Path) -> Result<StoreFile, AppError> {
         _ => return Err(unreadable_index()),
     }
     let bytes = std::fs::read(path).map_err(|_| unreadable_index())?;
-    if !bytes.trim_ascii_start().starts_with(b"{") {
-        return Err(unreadable_index());
-    }
-    let index: StoreFile = serde_json::from_slice(&bytes).map_err(|_| unreadable_index())?;
-    if index.version > STORE_VERSION {
+    let index = match serde_json::from_slice::<StoreFile>(&bytes) {
+        Ok(index) if bytes.trim_ascii_start().starts_with(b"{") => index,
+        // 数值溢出或嵌套过深也可能报语法错误。只在连 JSON 结构都无法读完时才备份重建。
+        Err(error)
+            if access == IndexAccess::Register
+                && (error.is_syntax() || error.is_eof())
+                && serde_json::from_slice::<serde::de::IgnoredAny>(&bytes).is_err() =>
+        {
+            preserve_corrupt_index(data_dir, &bytes)?;
+            return Ok(StoreFile::default());
+        }
+        _ => return Err(unreadable_index()),
+    };
+    if index.version > STORE_VERSION
+        || (access != IndexAccess::Read
+            && (!index.unknown.is_empty()
+                || index.accounts.values().any(|row| !row.unknown.is_empty())))
+    {
         return Err(unreadable_index());
     }
     Ok(index)
@@ -203,7 +269,7 @@ pub fn sync_shared(config_dir: &Path) {
 
 /// 同步本机全部账号目录的共享层（启动时、MCP 同步后）。
 pub fn sync_all_shared(data_dir: &Path) {
-    let Ok(store) = read_account_index(data_dir) else {
+    let Ok(store) = read_account_index(data_dir, IndexAccess::Read) else {
         return;
     };
     for data in store.accounts.values() {
@@ -217,7 +283,7 @@ pub fn sync_all_shared(data_dir: &Path) {
 /// 不经管理器、直接按磁盘上的账号表解析账号目录（写 live 的路径上拿不到 Tauri 状态）。
 /// 账号表每次改动都会落盘，所以和管理器看到的一致。
 pub fn config_dir_on_disk(data_dir: &Path, account_id: &str) -> Result<Option<PathBuf>, AppError> {
-    let store = read_account_index(data_dir)?;
+    let store = read_account_index(data_dir, IndexAccess::Read)?;
     let Some(data) = store.accounts.get(account_id) else {
         return Ok(None);
     };
@@ -253,7 +319,7 @@ pub fn note_plan(data_dir: &Path, account: &str, plan: &AccountPlan) {
         return;
     }
     let _file = store_file_guard();
-    let Ok(mut store) = read_account_index(data_dir) else {
+    let Ok(mut store) = read_account_index(data_dir, IndexAccess::Update) else {
         return;
     };
     let Some(data) = store.accounts.get_mut(account) else {
@@ -271,10 +337,10 @@ pub fn note_plan(data_dir: &Path, account: &str, plan: &AccountPlan) {
 
 impl ClaudeAccountManager {
     pub fn new(data_dir: PathBuf) -> Self {
-        let store = read_account_index(&data_dir).unwrap_or_default();
+        let store = read_account_index(&data_dir, IndexAccess::Read).unwrap_or_default();
         Self {
             data_dir,
-            store: Mutex::new(store),
+            store: Arc::new(Mutex::new(store)),
             pending: Mutex::new(HashMap::new()),
             ended: std::sync::Mutex::new(HashMap::new()),
         }
@@ -410,9 +476,6 @@ impl ClaudeAccountManager {
             let _ = tokio::task::spawn_blocking(move || sync_shared(&config_dir)).await;
         }
 
-        let mut store = self.store.lock().await;
-        let file = store_file_guard();
-        *store = load_store(&self.data_dir);
         let data = AccountData {
             local_id: local_id.clone(),
             email: found
@@ -426,12 +489,10 @@ impl ClaudeAccountManager {
             plan: status.and_then(|s| s.subscription_type),
             rate_limit_tier: None,
             added_at: chrono::Utc::now().timestamp(),
+            unknown: BTreeMap::new(),
         };
-        let replaced = store.accounts.insert(found.key.clone(), data);
-        self.persist(&store)?;
-        drop(file);
-        let account = to_account(&found.key, &store.accounts[&found.key], &self.data_dir);
-        drop(store);
+        let replaced = self.register_account(&found.key, &data).await?;
+        let account = to_account(&found.key, &data, &self.data_dir);
         {
             let data_dir = self.data_dir.clone();
             let key = found.key.clone();
@@ -461,6 +522,28 @@ impl ClaudeAccountManager {
         }
         log::info!("[ClaudeAccount] 已添加账号");
         Ok(Some(account))
+    }
+
+    async fn register_account(
+        &self,
+        key: &str,
+        data: &AccountData,
+    ) -> Result<Option<AccountData>, AppError> {
+        // 备份可能要等磁盘同步。由工作线程持锁到落盘，取消轮询也不能让其他改动抢先。
+        let mut store = self.store.clone().lock_owned().await;
+        let data_dir = self.data_dir.clone();
+        let key = key.to_owned();
+        let data = data.clone();
+        tokio::task::spawn_blocking(move || {
+            let _file = store_file_guard();
+            let mut current = read_account_index(&data_dir, IndexAccess::Register)?;
+            let replaced = current.accounts.insert(key, data);
+            persist_store(&data_dir, &current)?;
+            *store = current;
+            Ok(replaced)
+        })
+        .await
+        .map_err(|_| unreadable_index())?
     }
 
     pub async fn cancel_login(&self, flow_id: &str) -> bool {
@@ -506,7 +589,7 @@ impl ClaudeAccountManager {
         let accounts: Vec<(String, AccountData)> = {
             let mut store = self.store.lock().await;
             // 别处（记套餐等）可能直接改过磁盘上的账号表
-            *store = read_account_index(&self.data_dir).unwrap_or_default();
+            *store = read_account_index(&self.data_dir, IndexAccess::Read).unwrap_or_default();
             store
                 .accounts
                 .iter()
@@ -541,11 +624,11 @@ impl ClaudeAccountManager {
     pub async fn remove(&self, account_id: &str) -> Result<(), AppError> {
         let mut store = self.store.lock().await;
         let file = store_file_guard();
-        *store = load_store(&self.data_dir);
+        *store = read_account_index(&self.data_dir, IndexAccess::Update)?;
         let Some(data) = store.accounts.remove(account_id) else {
             return Err(account_not_found());
         };
-        self.persist(&store)?;
+        persist_store(&self.data_dir, &store)?;
         let _ = snapshot::update_state(&self.data_dir, |state| {
             state.login_expiry.remove(account_id);
         });
@@ -558,10 +641,10 @@ impl ClaudeAccountManager {
     pub async fn remove_all(&self) -> Result<Vec<String>, AppError> {
         let mut store = self.store.lock().await;
         let file = store_file_guard();
-        *store = load_store(&self.data_dir);
+        *store = read_account_index(&self.data_dir, IndexAccess::Update)?;
         let removed: Vec<(String, AccountData)> =
             std::mem::take(&mut store.accounts).into_iter().collect();
-        self.persist(&store)?;
+        persist_store(&self.data_dir, &store)?;
         let _ = snapshot::update_state(&self.data_dir, |state| state.login_expiry.clear());
         drop(file);
         drop(store);
@@ -582,10 +665,6 @@ impl ClaudeAccountManager {
         let home = layout::account_home(&self.data_dir, local_id);
         let config_dir = layout::config_dir(&self.data_dir, local_id);
         let _ = tokio::task::spawn_blocking(move || remove_account_files(&home, &config_dir)).await;
-    }
-
-    fn persist(&self, store: &StoreFile) -> Result<(), AppError> {
-        persist_store(&self.data_dir, store)
     }
 }
 

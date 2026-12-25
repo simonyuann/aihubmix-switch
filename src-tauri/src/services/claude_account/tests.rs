@@ -1,24 +1,26 @@
 use super::*;
 
+fn account_data(local_id: String, email: &str) -> AccountData {
+    AccountData {
+        local_id,
+        email: Some(email.to_string()),
+        org_name: None,
+        plan: Some("max".to_string()),
+        rate_limit_tier: None,
+        added_at: 1,
+        unknown: BTreeMap::new(),
+    }
+}
+
 impl ClaudeAccountManager {
     /// 测试用：不跑登录，直接收录一个账号并建好目录。
     async fn insert_for_test(&self, key: &str, email: &str) -> PathBuf {
         let local_id = layout::new_local_id();
         let config_dir = layout::config_dir(&self.data_dir, &local_id);
         create_private_dir(&config_dir).unwrap();
-        let mut store = self.store.lock().await;
-        store.accounts.insert(
-            key.to_string(),
-            AccountData {
-                local_id,
-                email: Some(email.to_string()),
-                org_name: None,
-                plan: Some("max".to_string()),
-                rate_limit_tier: None,
-                added_at: 1,
-            },
-        );
-        self.persist(&store).unwrap();
+        self.register_account(key, &account_data(local_id, email))
+            .await
+            .unwrap();
         config_dir
     }
 }
@@ -142,10 +144,11 @@ async fn corrupt_local_id_never_resolves() {
                 plan: None,
                 rate_limit_tier: None,
                 added_at: 0,
+                unknown: BTreeMap::new(),
             },
         );
         // 账号表以磁盘为准（切换时可能收录账号）
-        manager.persist(&store).unwrap();
+        persist_store(tmp.path(), &store).unwrap();
     }
     assert!(config_dir_on_disk(tmp.path(), "acc:").is_err());
     assert!(manager.list().await[0].requires_reauth);
@@ -216,9 +219,7 @@ async fn plan_from_the_credentials_updates_the_account() {
     assert_eq!(accounts[0].rate_limit_tier, None);
 }
 
-/// Finishing a login reloads the account file and saves it with the new account.
-/// If the file can't be read, that save must not destroy it: it holds the other
-/// accounts.
+/// Registration can continue after preserving the exact bytes of truncated JSON.
 #[tokio::test]
 async fn an_unreadable_account_file_is_kept_instead_of_overwritten() {
     let tmp = tempfile::tempdir().unwrap();
@@ -230,29 +231,119 @@ async fn an_unreadable_account_file_is_kept_instead_of_overwritten() {
     unreadable.extend_from_slice(b"\n}");
     std::fs::write(&store_path, &unreadable).unwrap();
 
-    let local_id = layout::new_local_id();
-    let config_dir = layout::config_dir(tmp.path(), &local_id);
-    create_private_dir(&config_dir).unwrap();
-    std::fs::write(
-        config_dir.join(".claude.json"),
-        r#"{"oauthAccount":{"accountUuid":"acc-c","emailAddress":"c@example.com"}}"#,
-    )
-    .unwrap();
-    let account = manager
-        .finish_login(
-            local_id,
-            login::LoginExit {
-                success: true,
-                message: String::new(),
-            },
-        )
-        .await
-        .unwrap()
-        .expect("new account");
-
-    assert_eq!(account.label(), "c@example.com");
+    assert!(manager.remove_all().await.is_err());
+    assert_eq!(std::fs::read(&store_path).unwrap(), unreadable);
+    let dir = manager.insert_for_test("acc-c:", "c@example.com").await;
+    assert_eq!(config_dir_on_disk(tmp.path(), "acc-c:").unwrap(), Some(dir));
+    assert_eq!(labels_on_disk(tmp.path())["acc-c:"], "c@example.com");
     assert!(
         crate::test_support::dir_holds_file_with(tmp.path(), &unreadable),
         "the unreadable account file was overwritten"
     );
+}
+
+#[tokio::test]
+async fn account_mutations_recheck_the_index_and_leave_unsupported_files_in_place() {
+    let tmp = tempfile::tempdir().unwrap();
+    let manager = ClaudeAccountManager::new(tmp.path().to_path_buf());
+    let dir = manager
+        .insert_for_test("acc:", "original@example.test")
+        .await;
+    let path = tmp.path().join(STORE_FILENAME);
+    let original: serde_json::Value =
+        serde_json::from_slice(&std::fs::read(&path).unwrap()).unwrap();
+    assert_eq!(original["version"], STORE_VERSION);
+    assert!(original.get("unknown").is_none());
+    assert!(original["accounts"]["acc:"].get("unknown").is_none());
+    let mut future = original.clone();
+    future["version"] = serde_json::json!(2);
+    let mut root = original.clone();
+    root["future"] = serde_json::json!("private-marker");
+    let mut nested = original.clone();
+    nested["accounts"]["acc:"]["future"] = serde_json::json!("private-marker");
+    let replacement = account_data(layout::new_local_id(), "new@example.test");
+    for (doc, readable) in [
+        (future, false),
+        (root, true),
+        (nested, true),
+        (serde_json::json!([1, {}]), false),
+        (serde_json::json!({"accounts":{"acc:":false}}), false),
+    ] {
+        let bytes = serde_json::to_vec(&doc).unwrap();
+        std::fs::write(&path, &bytes).unwrap();
+        assert_eq!(config_dir_on_disk(tmp.path(), "acc:").is_ok(), readable);
+        let error = manager
+            .register_account("acc:", &replacement)
+            .await
+            .unwrap_err();
+        assert!(!format!("{error:?}").contains("private-marker"));
+        assert!(manager.remove("acc:").await.is_err());
+        assert!(manager.remove_all().await.is_err());
+        note_plan(
+            tmp.path(),
+            "acc:",
+            &AccountPlan {
+                subscription_type: Some("pro".into()),
+                ..Default::default()
+            },
+        );
+        assert!(dir.is_dir());
+        assert_eq!(std::fs::read(&path).unwrap(), bytes);
+    }
+    // A numeric limit in the typed decoder does not imply corrupt JSON. Repeated
+    // keys must not let an older row overwrite a newer one during registration.
+    for bytes in [
+        br#"{"version":2,"future":1e9999}"#.as_slice(),
+        br#"{"accounts":{"a":{"localId":"x","addedAt":1},"a":{"localId":"y","addedAt":2}}}"#,
+    ] {
+        std::fs::write(&path, bytes).unwrap();
+        assert!(manager
+            .register_account("new:", &replacement)
+            .await
+            .is_err());
+        assert_eq!(std::fs::read(&path).unwrap(), bytes);
+    }
+    // A legacy index without a version still supports registration and replacement.
+    let mut legacy = original;
+    legacy.as_object_mut().unwrap().remove("version");
+    std::fs::write(&path, serde_json::to_vec(&legacy).unwrap()).unwrap();
+    assert!(manager
+        .register_account("new:", &replacement)
+        .await
+        .unwrap()
+        .is_none());
+    assert_eq!(config_dir_on_disk(tmp.path(), "acc:").unwrap(), Some(dir));
+    let updated = account_data(layout::new_local_id(), "update@example.test");
+    assert!(manager
+        .register_account("acc:", &updated)
+        .await
+        .unwrap()
+        .is_some());
+    assert_eq!(labels_on_disk(tmp.path())["acc:"], "update@example.test");
+}
+
+#[tokio::test]
+async fn inaccessible_index_is_never_replaced_or_moved_aside() {
+    let tmp = tempfile::tempdir().unwrap();
+    let manager = ClaudeAccountManager::new(tmp.path().to_path_buf());
+    let index = tmp.path().join(STORE_FILENAME);
+    std::fs::create_dir(&index).unwrap();
+    let replacement = account_data(layout::new_local_id(), "new@example.test");
+    assert!(manager
+        .register_account("new:", &replacement)
+        .await
+        .is_err());
+    assert!(manager.remove_all().await.is_err());
+    assert!(index.is_dir());
+    #[cfg(unix)]
+    {
+        std::fs::remove_dir(&index).unwrap();
+        let missing = tmp.path().join("missing");
+        std::os::unix::fs::symlink(&missing, &index).unwrap();
+        assert!(manager
+            .register_account("new:", &replacement)
+            .await
+            .is_err());
+        assert!(index.is_symlink() && !missing.exists());
+    }
 }
