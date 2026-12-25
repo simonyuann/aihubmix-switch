@@ -173,12 +173,23 @@ pub struct BackupEntry {
 }
 
 impl Database {
+    /// Stage and validate first. Exclude MCP writers before taking the live
+    /// connection so a batch cannot carry pre-restore rows across the swap.
+    /// Keep the same connection through the safety snapshot and replacement.
     fn replace_from_staging(
         &self,
+        backup_files: &BackupFileOperationGuard,
         source: &Connection,
-        destination: &mut Connection,
+        protected_paths: &[&Path],
         context: &str,
-    ) -> Result<(), AppError> {
+        before_replace: impl FnOnce(&Connection, Option<&Path>) -> Result<(), AppError>,
+    ) -> Result<String, AppError> {
+        let _mutation = Self::lock_mcp_mutation();
+        let mut destination = lock_conn!(self.conn);
+        let safety_backup =
+            Self::backup_database_file_from_conn(backup_files, &destination, protected_paths)?;
+        before_replace(&destination, safety_backup.as_deref())?;
+
         let page_size: i64 = destination.query_row("PRAGMA page_size", [], |row| row.get(0))?;
         let source_page_size: i64 = source.query_row("PRAGMA page_size", [], |row| row.get(0))?;
         if source_page_size != page_size {
@@ -188,13 +199,16 @@ impl Database {
             ))?;
         }
         let result = {
-            let backup =
-                Backup::new(source, destination).map_err(|e| AppError::Database(e.to_string()))?;
+            let backup = Backup::new(source, &mut destination)
+                .map_err(|e| AppError::Database(e.to_string()))?;
             Self::complete_backup(&backup, context)
         };
         self.read_cache.invalidate_all();
         result?;
-        Self::configure_connection(destination)
+        Self::configure_connection(&destination)?;
+        Ok(safety_backup
+            .and_then(|p| p.file_stem().map(|s| s.to_string_lossy().to_string()))
+            .unwrap_or_default())
     }
 
     /// 导出为 SQLite 兼容的 SQL 文本（内存字符串，完整导出）
@@ -356,25 +370,18 @@ impl Database {
         on_staging_ready()?;
 
         let backup_file_guard = lock_backup_file_operations();
-        // Keep one main-DB guard across the safety snapshot, local-table read,
-        // and final replacement so neither the rollback point nor preserved
-        // device-local rows can miss writes that arrived during staging.
-        let backup_path = {
-            let mut main_conn = lock_conn!(self.conn);
-            let backup_path =
-                Self::backup_database_file_from_conn(&backup_file_guard, &main_conn, &[])?;
-            if !preserve_tables.is_empty() {
-                Self::restore_tables(&main_conn, &temp_conn, preserve_tables)?;
-            }
-            self.replace_from_staging(&temp_conn, &mut main_conn, "替换主数据库")?;
-            backup_path
-        };
-
-        let backup_id = backup_path
-            .and_then(|p| p.file_stem().map(|s| s.to_string_lossy().to_string()))
-            .unwrap_or_default();
-
-        Ok(backup_id)
+        self.replace_from_staging(
+            &backup_file_guard,
+            &temp_conn,
+            &[],
+            "替换主数据库",
+            |live, _| {
+                if !preserve_tables.is_empty() {
+                    Self::restore_tables(live, &temp_conn, preserve_tables)?;
+                }
+                Ok(())
+            },
+        )
     }
 
     /// 创建内存快照以避免长时间持有数据库锁
@@ -1318,22 +1325,13 @@ impl Database {
         Self::ensure_model_pricing_seeded_on_conn(&staging_conn)?;
         Self::validate_sqlite_integrity(&staging_conn)?;
 
-        // Keep one main-DB guard across the safety snapshot and final apply so
-        // the safety file exactly represents the state being replaced.
-        let safety_backup = {
-            let mut main_conn = lock_conn!(self.conn);
-            let safety_backup = Self::backup_database_file_from_conn(
-                &backup_file_guard,
-                &main_conn,
-                &[backup_path.as_path()],
-            )?;
-            before_replace(safety_backup.as_deref())?;
-            self.replace_from_staging(&staging_conn, &mut main_conn, "恢复主数据库")?;
-            safety_backup
-        };
-        let safety_id = safety_backup
-            .and_then(|p| p.file_stem().map(|s| s.to_string_lossy().to_string()))
-            .unwrap_or_default();
+        let safety_id = self.replace_from_staging(
+            &backup_file_guard,
+            &staging_conn,
+            &[backup_path.as_path()],
+            "恢复主数据库",
+            |_, path| before_replace(path),
+        )?;
 
         log::info!("Database restored from backup: {filename}, safety backup: {safety_id}");
         Ok(safety_id)

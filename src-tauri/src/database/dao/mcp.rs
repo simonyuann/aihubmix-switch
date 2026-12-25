@@ -8,6 +8,11 @@ use crate::database::{lock_conn, Database};
 use crate::error::AppError;
 use indexmap::IndexMap;
 use rusqlite::{params, CachedStatement, Connection, OptionalExtension, Row, Statement};
+use std::sync::{Mutex, MutexGuard};
+
+// Native files are shared across database handles. Serialize the entire MCP
+// read, write and projection cycle with replacement of the live database.
+static MCP_MUTATION: Mutex<()> = Mutex::new(());
 
 const MCP_SERVER_COLUMNS: &str = "id, name, server_config, description, homepage, docs, tags,
     enabled_claude, enabled_codex, enabled_gemini, enabled_grokbuild, enabled_opencode,
@@ -166,6 +171,21 @@ impl McpImport<'_> {
 }
 
 impl Database {
+    /// Acquire after the optional app switch or backup file lock, before native
+    /// writers and the live connection. Never reenter from a DAO callback or
+    /// keep the guard across an await or post-replacement projection.
+    pub(crate) fn lock_mcp_mutation() -> MutexGuard<'static, ()> {
+        crate::sync_utils::lock_file_operation(&MCP_MUTATION)
+    }
+
+    #[cfg(test)]
+    pub(crate) fn mcp_mutation_locked() -> bool {
+        matches!(
+            MCP_MUTATION.try_lock(),
+            Err(std::sync::TryLockError::WouldBlock)
+        )
+    }
+
     /// 获取所有 MCP 服务器。一行读不出来就整体报错（见 [`super::Rows::into_strict`]）；
     /// 只展示、不写的地方用 [`Self::get_mcp_server_rows`]。
     pub fn get_all_mcp_servers(&self) -> Result<IndexMap<String, McpServer>, AppError> {

@@ -1,21 +1,15 @@
 use indexmap::IndexMap;
 use std::collections::HashSet;
-use std::sync::{Arc, Mutex};
+use std::sync::Arc;
 
 use crate::app_config::{AppType, McpApps, McpServer, MultiAppConfig};
-use crate::database::UnreadableEntry;
+use crate::database::{Database, UnreadableEntry};
 use crate::error::AppError;
 use crate::mcp;
 use crate::store::AppState;
 
 /// MCP 相关业务逻辑（v3.7.0 统一结构）
 pub struct McpService;
-
-// Save/delete span several native files. In particular, legacy file cleanup
-// follows the DB delete. Protect that whole interval against single-app imports.
-// Lock order: optional app switch, this mutex, native writers, DB transaction.
-// Never hold this mutex across an await or acquire it inside a nested callback.
-static MCP_MUTATION: Mutex<()> = Mutex::new(());
 
 /// Keep file I/O and synchronous lock waits off the async executor. The worker
 /// owns the app guard even if the calling command is cancelled after dispatch.
@@ -223,7 +217,7 @@ impl McpService {
 
     /// 添加或更新 MCP 服务器
     pub fn upsert_server(state: &AppState, server: McpServer) -> Result<(), AppError> {
-        let mutation = crate::sync_utils::lock_file_operation(&MCP_MUTATION);
+        let mutation = Database::lock_mcp_mutation();
         let rows = state.db.get_mcp_server_rows()?;
         Self::save_locked(&mutation, state, &server, rows.get(&server.id)?)
     }
@@ -237,7 +231,7 @@ impl McpService {
         apps: &McpApps,
         specs: IndexMap<String, Result<&serde_json::Value, AppError>>,
     ) -> Result<IndexMap<String, Result<(), AppError>>, AppError> {
-        let mutation = crate::sync_utils::lock_file_operation(&MCP_MUTATION);
+        let mutation = Database::lock_mcp_mutation();
         let rows = state.db.get_mcp_server_rows()?;
         let mut outcomes = IndexMap::new();
         let enabled = apps.enabled_apps();
@@ -423,7 +417,7 @@ impl McpService {
 
     /// 删除 MCP 服务器
     pub fn delete_server(state: &AppState, id: &str) -> Result<bool, AppError> {
-        let _mutation = crate::sync_utils::lock_file_operation(&MCP_MUTATION);
+        let _mutation = Database::lock_mcp_mutation();
         // 读不出来的行只删库里这一行：不知道它往各应用写过什么，不碰 live，也不写回任何东西。
         if state.db.get_unreadable_mcp_server(id)?.is_some() {
             state.db.delete_mcp_server(id)?;
@@ -565,7 +559,7 @@ impl McpService {
         app: AppType,
         enabled: bool,
     ) -> Result<(), AppError> {
-        let _mutation = crate::sync_utils::lock_file_operation(&MCP_MUTATION);
+        let _mutation = Database::lock_mcp_mutation();
         if commits_with_db(&app) {
             if let Some(server) = state.db.get_mcp_server_rows()?.get(server_id)? {
                 let spec = enabled.then_some(&server.server);
@@ -752,7 +746,7 @@ impl McpService {
     /// 应用的 MCP 状态陈旧。全部跑完后若有失败，聚合成一个错误上报，
     /// 保留调用方的可见性。
     pub fn sync_all_enabled(state: &AppState) -> Result<(), AppError> {
-        let _mutation = crate::sync_utils::lock_file_operation(&MCP_MUTATION);
+        let _mutation = Database::lock_mcp_mutation();
         let servers = Self::get_all_servers(state)?;
 
         let mut failures: Vec<String> = Vec::new();
@@ -777,7 +771,7 @@ impl McpService {
     /// 定向重投影，避免把无关应用的失败面（如 ~/.claude.json 坏 JSON）
     /// 牵连进目标应用的关键路径。
     pub fn sync_enabled_for_app(state: &AppState, app: &AppType) -> Result<(), AppError> {
-        let _mutation = crate::sync_utils::lock_file_operation(&MCP_MUTATION);
+        let _mutation = Database::lock_mcp_mutation();
         let servers = Self::get_all_servers(state)?;
         Self::project_servers_to_app(&servers, app)
     }
@@ -891,7 +885,7 @@ impl McpService {
         app: &AppType,
         selection: Option<&HashSet<String>>,
     ) -> Result<usize, AppError> {
-        let _mutation = crate::sync_utils::lock_file_operation(&MCP_MUTATION);
+        let _mutation = Database::lock_mcp_mutation();
         let read_live: fn(&mut MultiAppConfig) -> Result<usize, AppError> = match app {
             AppType::Claude => mcp::import_from_claude,
             AppType::Codex => mcp::import_from_codex,
@@ -989,7 +983,6 @@ impl McpService {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::database::Database;
     use crate::test_support::{EnvVars, TestHome};
 
     fn server(id: &str) -> McpServer {
@@ -1059,7 +1052,7 @@ mod tests {
     #[test]
     #[serial_test::serial]
     fn import_waits_for_delete_to_remove_the_old_claude_file_entry() {
-        use std::sync::{mpsc, TryLockError};
+        use std::sync::mpsc;
         use std::time::Duration;
 
         let home = TestHome::new();
@@ -1084,10 +1077,7 @@ mod tests {
             committed.recv_timeout(Duration::from_secs(5)).unwrap();
             assert!(state.db.get_all_mcp_servers().unwrap().is_empty());
             assert_eq!(std::fs::read_to_string(&path).unwrap(), original);
-            assert!(matches!(
-                MCP_MUTATION.try_lock(),
-                Err(TryLockError::WouldBlock)
-            ));
+            assert!(Database::mcp_mutation_locked());
             let import = scope.spawn(|| McpService::import_from_app(&state, &AppType::Claude));
             let enable =
                 scope.spawn(|| McpService::toggle_app(&state, "removed", AppType::Omp, true));
@@ -1116,7 +1106,7 @@ mod tests {
         std::fs::write(&path, original).unwrap();
 
         // Pause the native write. Once SQLite starts the lookup, a direct DAO
-        // delete must wait for that read to finish but bypasses the service lock.
+        // delete must wait for that read to finish but bypasses the MCP lock.
         let (reading, started) = mpsc::sync_channel(1);
         state.db.conn.lock().unwrap().progress_handler(
             1,
@@ -1152,7 +1142,6 @@ mod tests {
     fn projections_and_deep_links_lock_before_the_first_server_read() {
         use base64::prelude::*;
         use rusqlite::hooks::{AuthAction, AuthContext, Authorization};
-        use std::sync::TryLockError;
 
         let _home = TestHome::new();
         let _agents = mcp::isolated_agent_dirs();
@@ -1171,7 +1160,7 @@ mod tests {
                         table_name: "mcp_servers",
                         ..
                     }
-                ) && !matches!(MCP_MUTATION.try_lock(), Err(TryLockError::WouldBlock))
+                ) && !Database::mcp_mutation_locked()
                 {
                     return Authorization::Deny;
                 }
@@ -1214,9 +1203,7 @@ mod tests {
 
     #[test]
     #[serial_test::serial]
-    fn saves_and_native_imports_share_the_service_lock_through_commit() {
-        use std::sync::TryLockError;
-
+    fn saves_and_native_imports_share_the_mcp_lock_through_commit() {
         let home = TestHome::new();
         let _agents = mcp::isolated_agent_dirs();
         let _env = EnvVars::new().set("DSH_HOME", home.path().join(".dsh"));
@@ -1228,10 +1215,13 @@ mod tests {
         }
         std::fs::write(&zcode, r#"{"mcp":{"servers":{"z":{"command":"node"}}}}"#).unwrap();
         std::fs::write(&dsh, "- id: dsh-demo\n  name: '@deepseek-ai/dsh-mcp-client'\n  config: {serverName: d, transport: stdio, command: node}\n").unwrap();
-        // Veto an unlocked transaction without waiting on a service lock from SQLite.
-        state.db.conn.lock().unwrap().commit_hook(Some(|| {
-            !matches!(MCP_MUTATION.try_lock(), Err(TryLockError::WouldBlock))
-        }));
+        // Veto an unlocked transaction without waiting on the MCP lock from SQLite.
+        state
+            .db
+            .conn
+            .lock()
+            .unwrap()
+            .commit_hook(Some(|| !Database::mcp_mutation_locked()));
         McpService::upsert_server(&state, server("saved")).unwrap();
         McpService::toggle_app(&state, "saved", AppType::Omp, true).unwrap();
         for app in [AppType::ZCode, AppType::Dsh] {
@@ -1383,6 +1373,22 @@ mod tests {
         );
         // 切换启用会读整行，读不出来就报错，库里的字节不变。
         assert!(McpService::toggle_app(&state, "broken", AppType::Claude, true).is_err());
+        assert_eq!(stored(&state, "broken"), bytes);
+
+        // A deep link may enable the first ID but must leave a corrupt second row intact.
+        let spec = serde_json::json!({"command": "ignore"});
+        let apps = McpApps {
+            claude: true,
+            ..Default::default()
+        };
+        let outcomes = McpService::merge_imports(
+            &state,
+            &apps,
+            IndexMap::from([("good".into(), Ok(&spec)), ("broken".into(), Ok(&spec))]),
+        )
+        .unwrap();
+        assert!(outcomes["good"].is_ok());
+        assert!(outcomes["broken"].is_err());
         assert_eq!(stored(&state, "broken"), bytes);
 
         assert!(McpService::delete_server(&state, "broken").expect("delete is allowed"));

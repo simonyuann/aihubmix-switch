@@ -6,7 +6,60 @@ use rusqlite::Connection;
 use serial_test::serial;
 
 #[test]
+#[serial]
+fn replacements_exclude_mcp_writers_through_live_connection_setup() -> Result<(), AppError> {
+    use rusqlite::hooks::{AuthAction, AuthContext, Authorization};
+
+    fn check(replace: impl FnOnce(&Database) -> Result<String, AppError>) -> Result<(), AppError> {
+        let db = Database::memory()?;
+        // Observe the live connection on either side of the SQLite backup.
+        // A blocking probe inside SQLite would invert the production lock order.
+        let (probe, observations) = std::sync::mpsc::channel();
+        db.conn
+            .lock()
+            .unwrap()
+            .authorizer(Some(move |ctx: AuthContext<'_>| {
+                if let AuthAction::Pragma { pragma_name, .. } = ctx.action {
+                    let _ = probe.send((pragma_name.to_owned(), Database::mcp_mutation_locked()));
+                }
+                Authorization::Allow
+            }));
+        replace(&db)?;
+        db.conn
+            .lock()
+            .unwrap()
+            .authorizer(None::<fn(AuthContext<'_>) -> Authorization>);
+        let observed: Vec<_> = observations.try_iter().collect();
+        for pragma in ["page_size", "cache_size"] {
+            assert!(
+                observed.contains(&(pragma.to_owned(), true)),
+                "{observed:?}"
+            );
+        }
+        assert!(db.get_unreadable_mcp_server("broken")?.is_some());
+        Ok(())
+    }
+
+    let home = TestHomeGuard::new();
+    let source = Database::memory()?;
+    source.conn.lock().unwrap().execute(
+        "INSERT INTO mcp_servers (id, name, server_config) VALUES ('broken', 'broken', '{')",
+        [],
+    )?;
+    let snapshot = source.backup_database_file()?.expect("source snapshot");
+    let filename = snapshot.file_name().unwrap().to_str().unwrap();
+    check(|db| db.restore_from_backup(filename))?;
+    let sql_path = home.path().join("import.sql");
+    source.export_sql(&sql_path)?;
+    check(|db| db.import_sql(&sql_path))?;
+    let sync_sql = source.export_sql_string_for_sync()?;
+    check(|db| db.import_sql_string_for_sync(&sync_sql))
+}
+
+#[test]
+#[serial]
 fn replacing_database_discards_cached_request_count() -> Result<(), AppError> {
+    let _home = TestHomeGuard::new();
     let db = Database::memory()?;
     let source = Database::memory()?;
     let filters = Default::default();
@@ -19,9 +72,8 @@ fn replacing_database_discards_cached_request_count() -> Result<(), AppError> {
              VALUES ('restored', 'p', 'codex', 'test', 0, 200, 100)",
             [],
         )?;
-        let mut destination = db.conn.lock().unwrap();
-        db.replace_from_staging(&staged, &mut destination, "test")?;
     }
+    db.import_sql_string(&source.export_sql_string()?)?;
     let page = db.get_request_logs(&filters, 0, 1)?;
     assert_eq!(page.data.len(), 1);
     assert_eq!(page.total, 1);
