@@ -4,6 +4,7 @@ use tauri::State;
 use crate::commands::sync_support::{self, SyncBackend};
 use crate::database::Database;
 use crate::error::AppError;
+use crate::services::sync_protocol::DownloadedSnapshot;
 use crate::services::{s3_auto_sync, s3_sync as s3_sync_service};
 use crate::settings::{self, S3SyncSettings, WebDavSyncStatus};
 use crate::store::AppState;
@@ -43,7 +44,7 @@ impl SyncBackend for S3Backend {
         settings.normalize();
         settings.validate()
     }
-    fn suppress_auto_sync() -> impl Send {
+    fn suppress_auto_sync() -> impl Send + 'static {
         s3_auto_sync::AutoSyncSuppressionGuard::new()
     }
     async fn check_connection(settings: &S3SyncSettings) -> Result<(), AppError> {
@@ -56,8 +57,8 @@ impl SyncBackend for S3Backend {
     ) -> Result<Value, AppError> {
         s3_sync_service::upload(db, settings, allow_plaintext_overwrite).await
     }
-    async fn download(db: &Database, settings: &mut S3SyncSettings) -> Result<Value, AppError> {
-        s3_sync_service::download(db, settings).await
+    async fn download(settings: &S3SyncSettings) -> Result<DownloadedSnapshot, AppError> {
+        s3_sync_service::download(settings).await
     }
     async fn fetch_remote_info(settings: &S3SyncSettings) -> Result<Option<Value>, AppError> {
         s3_sync_service::fetch_remote_info(settings).await

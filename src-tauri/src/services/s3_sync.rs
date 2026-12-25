@@ -10,11 +10,10 @@ use crate::services::s3::{self, S3Credentials};
 use crate::settings::{update_s3_sync_status, S3SyncSettings};
 
 use super::sync_protocol::{
-    apply_snapshot, build_local_snapshot, encrypt_artifact_for_upload, inspect_remote_encryption,
-    localized, persist_sync_success_best_effort, sha256_hex,
-    validate_upload_against_remote_encryption, RemoteLayout, SnapshotDownload, SyncManifest,
-    DB_COMPAT_VERSION, MAX_MANIFEST_BYTES, PROTOCOL_VERSION, REMOTE_DB_SQL, REMOTE_MANIFEST,
-    REMOTE_SKILLS_ZIP,
+    build_local_snapshot, encrypt_artifact_for_upload, inspect_remote_encryption, localized,
+    persist_sync_success_best_effort, sha256_hex, validate_upload_against_remote_encryption,
+    DownloadedSnapshot, RemoteLayout, SnapshotDownload, SyncManifest, DB_COMPAT_VERSION,
+    MAX_MANIFEST_BYTES, PROTOCOL_VERSION, REMOTE_DB_SQL, REMOTE_MANIFEST, REMOTE_SKILLS_ZIP,
 };
 
 const DOWNLOAD: SnapshotDownload = SnapshotDownload {
@@ -93,20 +92,13 @@ pub async fn upload(
         }
     };
 
-    let _persisted = persist_sync_success_best_effort(
-        &mut settings.status,
-        snapshot.manifest_hash,
-        etag,
-        update_s3_sync_status,
-    );
+    settings.status =
+        persist_sync_success_best_effort(snapshot.manifest_hash, etag, update_s3_sync_status);
     Ok(serde_json::json!({ "status": "uploaded" }))
 }
 
-/// Download remote snapshot and apply to local database + skills.
-pub async fn download(
-    db: &crate::database::Database,
-    settings: &mut S3SyncSettings,
-) -> Result<Value, AppError> {
+/// Fetch and verify both artifacts without touching live state.
+pub(crate) async fn download(settings: &S3SyncSettings) -> Result<DownloadedSnapshot, AppError> {
     settings.validate()?;
     let creds = creds_for(settings);
 
@@ -139,17 +131,13 @@ pub async fn download(
         )
         .await?;
 
-    // Apply snapshot
-    apply_snapshot(db, &db_sql, &skills_zip)?;
-
-    let manifest_hash = sha256_hex(&manifest_bytes);
-    let _persisted = persist_sync_success_best_effort(
-        &mut settings.status,
-        manifest_hash,
+    Ok(DownloadedSnapshot {
+        db_sql,
+        skills_zip,
+        manifest_hash: sha256_hex(&manifest_bytes),
         etag,
-        update_s3_sync_status,
-    );
-    Ok(serde_json::json!({ "status": "downloaded" }))
+        payload: serde_json::json!({ "status": "downloaded" }),
+    })
 }
 
 /// Fetch remote manifest info without downloading artifacts.

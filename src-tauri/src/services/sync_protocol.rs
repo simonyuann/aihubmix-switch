@@ -637,7 +637,29 @@ fn verify_artifact(bytes: &[u8], artifact_name: &str, meta: &ArtifactMeta) -> Re
 
 // ─── Snapshot application ────────────────────────────────────
 
-pub(crate) fn apply_snapshot(
+/// Both transport adapters finish verification before dispatching to a worker.
+/// Owning the bytes lets a started restore finish even when its caller leaves.
+pub(crate) struct DownloadedSnapshot {
+    pub(super) db_sql: Vec<u8>,
+    pub(super) skills_zip: Vec<u8>,
+    pub(super) manifest_hash: String,
+    pub(super) etag: Option<String>,
+    pub(super) payload: serde_json::Value,
+}
+
+impl DownloadedSnapshot {
+    pub(crate) fn apply(
+        self,
+        db: &crate::database::Database,
+        store: impl FnOnce(WebDavSyncStatus) -> Result<(), AppError>,
+    ) -> Result<serde_json::Value, AppError> {
+        apply_snapshot(db, &self.db_sql, &self.skills_zip)?;
+        persist_sync_success_best_effort(self.manifest_hash, self.etag, store);
+        Ok(self.payload)
+    }
+}
+
+fn apply_snapshot(
     db: &crate::database::Database,
     db_sql: &[u8],
     skills_zip: &[u8],
@@ -728,13 +750,12 @@ pub(crate) fn normalize_device_name(raw: &str) -> Option<String> {
 
 /// Mark a completed transfer even if the local status file cannot be updated.
 /// The snapshot itself is authoritative once upload or application succeeds.
-pub(crate) fn persist_sync_success_best_effort(
-    status: &mut WebDavSyncStatus,
+pub(super) fn persist_sync_success_best_effort(
     manifest_hash: String,
     etag: Option<String>,
     store: impl FnOnce(WebDavSyncStatus) -> Result<(), AppError>,
-) -> bool {
-    *status = WebDavSyncStatus {
+) -> WebDavSyncStatus {
+    let status = WebDavSyncStatus {
         last_sync_at: Some(Utc::now().timestamp()),
         last_error: None,
         last_error_source: None,
@@ -742,13 +763,10 @@ pub(crate) fn persist_sync_success_best_effort(
         last_remote_manifest_hash: Some(manifest_hash),
         last_remote_etag: etag,
     };
-    match store(status.clone()) {
-        Ok(()) => true,
-        Err(err) => {
-            log::warn!("[Sync] Persist sync status failed, keep operation success: {err}");
-            false
-        }
+    if let Err(err) = store(status.clone()) {
+        log::warn!("[Sync] Persist sync status failed, keep operation success: {err}");
     }
+    status
 }
 
 // ─── Tests ───────────────────────────────────────────────────
@@ -840,16 +858,8 @@ mod tests {
 
     #[test]
     fn completed_transfer_replaces_stale_errors_and_records_both_hashes() {
-        let mut status = WebDavSyncStatus {
-            last_error: Some("previous failure".into()),
-            last_error_source: Some("manual".into()),
-            ..Default::default()
-        };
-        let ok = persist_sync_success_best_effort(
-            &mut status,
-            "hash".into(),
-            Some("etag".into()),
-            |saved| {
+        let status =
+            persist_sync_success_best_effort("hash".into(), Some("etag".into()), |saved| {
                 assert!(saved.last_sync_at.is_some());
                 assert_eq!(saved.last_local_manifest_hash.as_deref(), Some("hash"));
                 assert_eq!(saved.last_remote_manifest_hash.as_deref(), Some("hash"));
@@ -857,25 +867,33 @@ mod tests {
                 assert_eq!(saved.last_error, None);
                 assert_eq!(saved.last_error_source, None);
                 Ok(())
-            },
-        );
-        assert!(ok);
+            });
         assert_eq!(status.last_remote_etag.as_deref(), Some("etag"));
         assert_eq!(status.last_error, None);
     }
 
     #[test]
     fn failed_status_write_keeps_the_completed_transfer_in_memory() {
-        let mut status = WebDavSyncStatus {
-            last_remote_etag: Some("stale".into()),
-            ..Default::default()
-        };
-        let ok = persist_sync_success_best_effort(&mut status, "hash".into(), None, |_| {
+        let status = persist_sync_success_best_effort("hash".into(), None, |_| {
             Err(AppError::Config("boom".to_string()))
         });
-        assert!(!ok);
         assert_eq!(status.last_remote_etag, None);
         assert_eq!(status.last_local_manifest_hash.as_deref(), Some("hash"));
+    }
+
+    #[test]
+    fn rejected_download_never_records_success() {
+        let snapshot = DownloadedSnapshot {
+            db_sql: vec![0xff],
+            skills_zip: vec![],
+            manifest_hash: "hash".into(),
+            etag: None,
+            payload: serde_json::json!({"status": "downloaded"}),
+        };
+        let db = crate::database::Database::memory().unwrap();
+        assert!(snapshot
+            .apply(&db, |_| panic!("invalid SQL marked as applied"))
+            .is_err());
     }
 
     fn manifest_with(format: &str, version: u32, db_compat_version: Option<u32>) -> SyncManifest {

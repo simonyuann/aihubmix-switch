@@ -4,7 +4,7 @@ use serde_json::{json, Value};
 
 use crate::database::Database;
 use crate::error::AppError;
-use crate::services::sync_protocol::run_with_sync_lock;
+use crate::services::sync_protocol::{run_with_sync_lock, sync_mutex, DownloadedSnapshot};
 use crate::services::{model_pricing, PromptService, ProviderService};
 use crate::settings::{self, WebDavSyncStatus};
 use crate::store::AppState;
@@ -30,7 +30,7 @@ pub(crate) trait SyncBackend {
     fn secret_mut(settings: &mut Self::Settings) -> &mut String;
     fn normalize_and_validate(settings: &mut Self::Settings) -> Result<(), AppError>;
     /// Keeps this backend's auto sync from reacting to DB writes while alive.
-    fn suppress_auto_sync() -> impl Send;
+    fn suppress_auto_sync() -> impl Send + 'static;
     fn check_connection(
         settings: &Self::Settings,
     ) -> impl Future<Output = Result<(), AppError>> + Send + '_;
@@ -39,10 +39,9 @@ pub(crate) trait SyncBackend {
         settings: &'a mut Self::Settings,
         allow_plaintext_overwrite: bool,
     ) -> impl Future<Output = Result<Value, AppError>> + Send + 'a;
-    fn download<'a>(
-        db: &'a Database,
-        settings: &'a mut Self::Settings,
-    ) -> impl Future<Output = Result<Value, AppError>> + Send + 'a;
+    fn download(
+        settings: &Self::Settings,
+    ) -> impl Future<Output = Result<DownloadedSnapshot, AppError>> + Send + '_;
     fn fetch_remote_info(
         settings: &Self::Settings,
     ) -> impl Future<Output = Result<Option<Value>, AppError>> + Send + '_;
@@ -80,24 +79,38 @@ fn resolve_secret_for_request<B: SyncBackend>(
     incoming
 }
 
-async fn run_download_with_lock<B, T, U, DownloadFut, Project, ProjectFut>(
-    download: DownloadFut,
-    project: Project,
-) -> Result<U, AppError>
-where
-    B: SyncBackend,
-    DownloadFut: Future<Output = Result<T, AppError>>,
-    Project: FnOnce(T) -> ProjectFut,
-    ProjectFut: Future<Output = Result<U, AppError>>,
-{
-    run_with_sync_lock(async {
-        let result = {
-            let _auto_sync_suppression = B::suppress_auto_sync();
-            download.await?
-        };
-        project(result).await
+// Wait without suppressing local edits. Network I/O remains cancellable until
+// dispatch. From that point the workers own the permit through live projection,
+// even if the IPC future disappears while the database is being replaced.
+async fn run_download_with_lock<B: SyncBackend, T: Send + 'static>(
+    download: impl Future<Output = Result<T, AppError>>,
+    apply: impl FnOnce(T) -> Result<Value, AppError> + Send + 'static,
+    project: impl FnOnce() -> Result<(), AppError> + Send + 'static,
+) -> Result<Value, AppError> {
+    let guard = sync_mutex().lock().await;
+    let suppression = B::suppress_auto_sync();
+    let snapshot = download.await?;
+    let (result, projection) = tauri::async_runtime::spawn_blocking(move || {
+        let result = apply(snapshot);
+        drop(suppression);
+        let result = result?;
+        // Dispatch here so cancellation cannot strand the newly applied DB.
+        // Keep a separate join result to report projection panics as warnings.
+        let projection = tauri::async_runtime::spawn_blocking(move || {
+            let _sync_guard = guard;
+            project()
+        });
+        Ok::<_, AppError>((result, projection))
     })
     .await
+    .map_err(|error| AppError::Message(error.to_string()))??;
+
+    let warning =
+        post_sync_warning_from_result(projection.await.map_err(|error| error.to_string()));
+    if let Some(msg) = warning.as_ref() {
+        log::warn!("[{}] post-download sync warning: {msg}", B::NAME);
+    }
+    Ok(attach_warning(result, warning))
 }
 
 fn map_sync_result<T, F>(result: Result<T, AppError>, on_error: F) -> Result<T, String>
@@ -144,33 +157,15 @@ pub(crate) async fn sync_download<B: SyncBackend>(state: &AppState) -> Result<Va
     let app_state_for_sync = state.clone();
     let mut settings = require_enabled_settings::<B>()?;
 
-    // Keep the derived live configuration refresh in the same global sync
-    // operation. Otherwise another WebDAV/S3 restore can start after the DB
-    // apply but before this snapshot has finished projecting its live files.
-    let sync_result = run_download_with_lock::<B, _, _, _, _, _>(
-        B::download(&db, &mut settings),
-        |result| async move {
-            let post_sync_result = tauri::async_runtime::spawn_blocking(move || {
-                run_post_import_sync(&app_state_for_sync)
-            })
-            .await
-            .map_err(|e| e.to_string());
-            Ok((result, post_sync_result))
-        },
+    let result = run_download_with_lock::<B, _>(
+        B::download(&settings),
+        move |snapshot| snapshot.apply(&db, B::store_status),
+        move || run_post_import_sync(&app_state_for_sync),
     )
     .await;
-    let (mut result, post_sync_result) = map_sync_result(sync_result, |error| {
+    map_sync_result(result, |error| {
         persist_sync_error::<B>(&mut settings, error, "manual")
-    })?;
-
-    // Post-download sync is best-effort: snapshot restore has already succeeded.
-    let warning = post_sync_warning_from_result(post_sync_result);
-    if let Some(msg) = warning.as_ref() {
-        log::warn!("[{}] post-download sync warning: {msg}", B::NAME);
-    }
-    result = attach_warning(result, warning);
-
-    Ok(result)
+    })
 }
 
 pub(crate) async fn sync_save_settings<B: SyncBackend>(
@@ -296,6 +291,7 @@ mod tests {
     use serde_json::json;
     use serial_test::serial;
     use std::sync::atomic::{AtomicBool, Ordering};
+    use std::sync::Arc;
     use std::time::Duration;
 
     fn webdav_sample(enabled: bool) -> WebDavSyncSettings {
@@ -348,17 +344,27 @@ mod tests {
         assert!(!is_suppressed());
         let guard = sync_mutex().lock().await;
         let download_entered = AtomicBool::new(false);
-        let projection_entered = AtomicBool::new(false);
-        let download = run_download_with_lock::<B, _, _, _, _, _>(
+        let projection_entered = Arc::new(AtomicBool::new(false));
+        let entered = projection_entered.clone();
+        let caller = std::thread::current().id();
+        let download = run_download_with_lock::<B, _>(
             async {
                 download_entered.store(true, Ordering::SeqCst);
                 assert!(is_suppressed());
-                Ok::<(), AppError>(())
+                Ok(42)
             },
-            |_| async {
-                projection_entered.store(true, Ordering::SeqCst);
+            move |snapshot| {
+                assert_ne!(std::thread::current().id(), caller);
+                assert!(is_suppressed());
+                assert!(sync_mutex().try_lock().is_err());
+                assert_eq!(snapshot, 42);
+                Ok(json!({"status": "downloaded", "sourceLayout": "legacy"}))
+            },
+            move || {
                 assert!(!is_suppressed());
-                Ok::<(), AppError>(())
+                assert!(sync_mutex().try_lock().is_err());
+                entered.store(true, Ordering::SeqCst);
+                Ok(())
             },
         );
         tokio::pin!(download);
@@ -377,14 +383,85 @@ mod tests {
         );
 
         drop(guard);
-        tokio::time::timeout(Duration::from_secs(1), download.as_mut())
+        let payload = tokio::time::timeout(Duration::from_secs(5), download.as_mut())
             .await
             .expect("download should start after lock release")
             .expect("download operation should complete");
+        assert_eq!(
+            payload,
+            json!({"status": "downloaded", "sourceLayout": "legacy"})
+        );
 
         assert!(download_entered.load(Ordering::SeqCst));
         assert!(projection_entered.load(Ordering::SeqCst));
         assert!(!is_suppressed());
+    }
+
+    #[tokio::test(flavor = "current_thread")]
+    #[serial]
+    async fn cancellation_during_apply_still_projects_before_unlocking() {
+        let deadline = Duration::from_secs(5);
+        let (applying, started) = tokio::sync::oneshot::channel();
+        let (finish, blocked) = std::sync::mpsc::channel();
+        let (projecting, projected) = tokio::sync::oneshot::channel();
+        let (release, wait) = std::sync::mpsc::channel();
+        let mut download = Box::pin(run_download_with_lock::<S3Backend, _>(
+            async { Ok(()) },
+            move |()| {
+                applying.send(()).unwrap();
+                blocked.recv_timeout(deadline).unwrap();
+                Ok(json!({"status": "downloaded"}))
+            },
+            move || {
+                projecting.send(()).unwrap();
+                wait.recv_timeout(deadline).unwrap();
+                Ok(())
+            },
+        ));
+        tokio::select! {
+            result = &mut download => panic!("restore ended before release: {result:?}"),
+            result = tokio::time::timeout(deadline, started) => result.unwrap().unwrap(),
+        }
+        drop(download);
+        assert!(sync_mutex().try_lock().is_err(), "DB write still running");
+        finish.send(()).unwrap();
+        tokio::time::timeout(deadline, projected)
+            .await
+            .unwrap()
+            .unwrap();
+        assert!(sync_mutex().try_lock().is_err(), "projection still running");
+        release.send(()).unwrap();
+        drop(
+            tokio::time::timeout(deadline, sync_mutex().lock())
+                .await
+                .unwrap(),
+        );
+    }
+
+    #[tokio::test]
+    #[serial]
+    async fn failed_apply_skips_projection_and_post_commit_errors_only_warn() {
+        let failed = run_download_with_lock::<WebDavBackend, _>(
+            async { Ok(()) },
+            |()| Err(AppError::Config("import failed".into())),
+            || panic!("must never project a failed import"),
+        )
+        .await;
+        assert!(matches!(failed, Err(AppError::Config(message)) if message == "import failed"));
+
+        let result = run_download_with_lock::<WebDavBackend, _>(
+            async { Ok(()) },
+            |()| Ok(json!({"status": "downloaded", "sourcePath": "old"})),
+            || Err(AppError::Config("projection failed".into())),
+        )
+        .await
+        .unwrap();
+        assert_eq!(result["status"], "downloaded");
+        assert_eq!(result["sourcePath"], "old");
+        assert!(result["warning"]
+            .as_str()
+            .unwrap()
+            .contains("projection failed"));
     }
 
     /// `secret_field` is the JSON name of the field the frontend sends empty

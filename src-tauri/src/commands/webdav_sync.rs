@@ -4,6 +4,7 @@ use tauri::State;
 use crate::commands::sync_support::{self, SyncBackend};
 use crate::database::Database;
 use crate::error::AppError;
+use crate::services::sync_protocol::DownloadedSnapshot;
 use crate::services::{webdav_auto_sync, webdav_sync as webdav_sync_service};
 use crate::settings::{self, WebDavSyncSettings, WebDavSyncStatus};
 use crate::store::AppState;
@@ -46,7 +47,7 @@ impl SyncBackend for WebDavBackend {
         settings.normalize();
         settings.validate()
     }
-    fn suppress_auto_sync() -> impl Send {
+    fn suppress_auto_sync() -> impl Send + 'static {
         webdav_auto_sync::AutoSyncSuppressionGuard::new()
     }
     async fn check_connection(settings: &WebDavSyncSettings) -> Result<(), AppError> {
@@ -59,8 +60,8 @@ impl SyncBackend for WebDavBackend {
     ) -> Result<Value, AppError> {
         webdav_sync_service::upload(db, settings, allow_plaintext_overwrite).await
     }
-    async fn download(db: &Database, settings: &mut WebDavSyncSettings) -> Result<Value, AppError> {
-        webdav_sync_service::download(db, settings).await
+    async fn download(settings: &WebDavSyncSettings) -> Result<DownloadedSnapshot, AppError> {
+        webdav_sync_service::download(settings).await
     }
     async fn fetch_remote_info(settings: &WebDavSyncSettings) -> Result<Option<Value>, AppError> {
         webdav_sync_service::fetch_remote_info(settings).await
