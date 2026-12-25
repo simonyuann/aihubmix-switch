@@ -3,39 +3,54 @@
 
 use std::process::Command;
 
-pub fn launch_terminal(
-    target: &str,
-    command: &str,
-    cwd: Option<&str>,
-    custom_config: Option<&str>,
-) -> Result<(), String> {
-    if command.trim().is_empty() {
-        return Err("Resume command is empty".to_string());
-    }
+pub(crate) mod launch;
 
-    #[cfg(target_os = "windows")]
-    {
-        let _ = custom_config;
-        launch_windows_resume(target, command, cwd)
-    }
+#[cfg(target_os = "macos")]
+use launch::is_executable_file;
+use launch::TerminalLauncher;
 
-    #[cfg(not(target_os = "windows"))]
-    match target {
-        "terminal" => launch_macos_terminal(command, cwd),
-        "iTerm" | "iterm" => launch_iterm(command, cwd),
-        "ghostty" => launch_ghostty(command, cwd),
-        "kitty" => launch_kitty(command, cwd),
-        #[cfg(target_os = "macos")]
-        "otty" => launch_otty(command, cwd),
-        #[cfg(target_os = "macos")]
-        "oxideterm" => launch_oxideterm(command, cwd),
-        "wezterm" => launch_wezterm(command, cwd),
-        "kaku" => launch_kaku(command, cwd),
-        "alacritty" => launch_alacritty(command, cwd),
-        #[cfg(unix)]
-        "warp" => launch_warp(command, cwd),
-        "custom" => launch_custom(command, cwd, custom_config),
-        _ => Err(format!("Unsupported terminal target: {target}")),
+impl TerminalLauncher {
+    pub(crate) fn launch_terminal(
+        &self,
+        target: &str,
+        command: &str,
+        cwd: Option<&str>,
+        custom_config: Option<&str>,
+    ) -> Result<(), String> {
+        if command.trim().is_empty() {
+            return Err("Resume command is empty".to_string());
+        }
+
+        #[cfg(target_os = "windows")]
+        {
+            let _ = custom_config;
+            let encoded = encoded_windows_resume_script(command, cwd);
+            let args = windows_resume_args(target, &encoded)?;
+            self.run_windows_start_command(&args, target, &[])
+        }
+
+        #[cfg(not(target_os = "windows"))]
+        match target {
+            "terminal" => launch_macos_terminal(command, cwd),
+            "iTerm" | "iterm" => launch_iterm(command, cwd),
+            "ghostty" => launch_ghostty(command, cwd),
+            "kitty" => launch_kitty(command, cwd),
+            #[cfg(target_os = "macos")]
+            "otty" => launch_otty(command, cwd),
+            #[cfg(target_os = "macos")]
+            "oxideterm" => {
+                let shell = self.get_user_shell();
+                let flag = self.provider_command_flag_for_shell(&shell);
+                self.open_oxideterm_tab(&[&shell, flag, command], cwd)
+            }
+            "wezterm" => launch_wezterm(command, cwd),
+            "kaku" => launch_kaku(command, cwd),
+            "alacritty" => launch_alacritty(command, cwd),
+            #[cfg(unix)]
+            "warp" => launch_warp(command, cwd),
+            "custom" => launch_custom(command, cwd, custom_config),
+            _ => Err(format!("Unsupported terminal target: {target}")),
+        }
     }
 }
 
@@ -59,15 +74,18 @@ pub(crate) fn powershell_quote(value: &str) -> String {
     format!("'{}'", value.replace('\'', "''"))
 }
 
-#[cfg(target_os = "windows")]
-fn launch_windows_resume(target: &str, command: &str, cwd: Option<&str>) -> Result<(), String> {
+#[cfg(any(target_os = "windows", test))]
+fn encoded_windows_resume_script(command: &str, cwd: Option<&str>) -> String {
     use base64::Engine;
     let bytes: Vec<u8> = windows_resume_script(command, cwd)
         .encode_utf16()
         .flat_map(u16::to_le_bytes)
         .collect();
-    let encoded = base64::engine::general_purpose::STANDARD.encode(bytes);
-    let powershell = ["powershell", "-NoExit", "-EncodedCommand", &encoded];
+    base64::engine::general_purpose::STANDARD.encode(bytes)
+}
+
+#[cfg(any(target_os = "windows", test))]
+fn windows_resume_args<'a>(target: &str, encoded: &'a str) -> Result<Vec<&'a str>, String> {
     let mut args = Vec::new();
     match target {
         "wt" => args.push("wt"),
@@ -75,8 +93,8 @@ fn launch_windows_resume(target: &str, command: &str, cwd: Option<&str>) -> Resu
         "cmd" | "terminal" => args.extend(["cmd", "/K"]),
         _ => return Err(format!("Unsupported terminal target: {target}")),
     }
-    args.extend(powershell);
-    crate::commands::run_windows_start_command(&args, target)
+    args.extend(["powershell", "-NoExit", "-EncodedCommand", encoded]);
+    Ok(args)
 }
 
 fn launch_macos_terminal(command: &str, cwd: Option<&str>) -> Result<(), String> {
@@ -161,7 +179,7 @@ fn launch_otty(command: &str, cwd: Option<&str>) -> Result<(), String> {
 }
 
 #[cfg(target_os = "macos")]
-fn find_otty_cli() -> Option<std::path::PathBuf> {
+pub(crate) fn find_otty_cli() -> Option<std::path::PathBuf> {
     otty_cli_candidates()
         .into_iter()
         .find(|path| path.is_file() && is_executable_file(path))
@@ -193,35 +211,25 @@ fn otty_cli_candidates() -> Vec<std::path::PathBuf> {
 }
 
 #[cfg(target_os = "macos")]
-fn is_executable_file(path: &std::path::Path) -> bool {
-    use std::os::unix::fs::PermissionsExt;
-
-    path.metadata()
-        .map(|metadata| metadata.permissions().mode() & 0o111 != 0)
-        .unwrap_or(false)
-}
-
-#[cfg(target_os = "macos")]
-fn launch_oxideterm(command: &str, cwd: Option<&str>) -> Result<(), String> {
-    let shell = crate::commands::get_user_shell();
-    let flag = crate::commands::provider_command_flag_for_shell(&shell);
-    open_oxideterm_tab(&[&shell, flag, command], cwd)
-}
-
-/// 在 OxideTerm 里新建标签执行 `argv`（程序和参数原样传递，不经 shell）。
-///
-/// 用它自带的命令行工具：`oxideterm terminal --cwd <目录> -- <程序> [参数…]`，2.3.2 起才有
-/// `terminal` 子命令，更早的版本会以非零状态退出。应用没在运行时由它启动。
-#[cfg(target_os = "macos")]
-pub(crate) fn open_oxideterm_tab(argv: &[&str], cwd: Option<&str>) -> Result<(), String> {
-    let home = crate::config::get_home_dir();
-    let cli = oxideterm_cli_candidates(&home)
-        .into_iter()
-        .find(|path| path.is_file() && is_executable_file(path))
-        .ok_or_else(|| {
-            "OxideTerm CLI not found. Install OxideTerm 2.3.2 or later to /Applications or ~/Applications.".to_string()
-        })?;
-    run_oxideterm_cli(&cli, &build_oxideterm_args(argv, cwd, &home))
+impl TerminalLauncher {
+    /// 在 OxideTerm 里新建标签执行 `argv`（程序和参数原样传递，不经 shell）。
+    ///
+    /// 用它自带的命令行工具：`oxideterm terminal --cwd <目录> -- <程序> [参数…]`，2.3.2 起才有
+    /// `terminal` 子命令，更早的版本会以非零状态退出。应用没在运行时由它启动。
+    pub(crate) fn open_oxideterm_tab(
+        &self,
+        argv: &[&str],
+        cwd: Option<&str>,
+    ) -> Result<(), String> {
+        let home = (self.terminal_home)();
+        let cli = oxideterm_cli_candidates(&home)
+            .into_iter()
+            .find(|path| path.is_file() && is_executable_file(path))
+            .ok_or_else(|| {
+                "OxideTerm CLI not found. Install OxideTerm 2.3.2 or later to /Applications or ~/Applications.".to_string()
+            })?;
+        run_oxideterm_cli(&cli, &build_oxideterm_args(argv, cwd, &home))
+    }
 }
 
 #[cfg(target_os = "macos")]
@@ -616,10 +624,45 @@ mod tests {
         );
     }
 
+    #[test]
+    fn windows_resume_keeps_the_encoded_script_in_one_argument() {
+        use base64::Engine;
+
+        let command = "pi --session 'C:\\会话\\a&b $(echo test).jsonl'";
+        let cwd = Some("C:\\项目\\it's [draft] $HOME");
+        let encoded = encoded_windows_resume_script(command, cwd);
+        for (target, prefix) in [
+            ("powershell", &[][..]),
+            ("wt", &["wt"][..]),
+            ("cmd", &["cmd", "/K"][..]),
+            ("terminal", &["cmd", "/K"][..]),
+        ] {
+            let args = windows_resume_args(target, &encoded).unwrap();
+            let (launcher, powershell) = args.split_at(prefix.len());
+            assert_eq!(launcher, prefix);
+            assert_eq!(powershell.len(), 4);
+            assert_eq!(
+                &powershell[..3],
+                &["powershell", "-NoExit", "-EncodedCommand"]
+            );
+            let bytes = base64::engine::general_purpose::STANDARD
+                .decode(powershell[3])
+                .unwrap();
+            let expected: Vec<_> = windows_resume_script(command, cwd)
+                .encode_utf16()
+                .flat_map(u16::to_le_bytes)
+                .collect();
+            assert_eq!(bytes, expected);
+        }
+        assert_eq!(
+            windows_resume_args("custom", &encoded).unwrap_err(),
+            "Unsupported terminal target: custom"
+        );
+    }
+
     #[cfg(windows)]
     #[test]
     fn windows_resume_executes_unicode_paths_without_shell_expansion() {
-        use base64::Engine;
         let root = tempfile::tempdir().unwrap();
         let cwd = root.path().join("项目 it's [draft] $HOME");
         std::fs::create_dir(&cwd).unwrap();
@@ -628,11 +671,9 @@ mod tests {
             "[Console]::OutputEncoding = [System.Text.UTF8Encoding]::new($false); function pi {{ [Console]::WriteLine($args[1]) }}; pi --session {}; [Console]::WriteLine((Get-Location).Path)",
             powershell_quote(source)
         );
-        let script = windows_resume_script(&command, cwd.to_str());
-        let bytes: Vec<u8> = script.encode_utf16().flat_map(u16::to_le_bytes).collect();
         let output = Command::new("powershell")
             .args(["-NoProfile", "-NonInteractive", "-EncodedCommand"])
-            .arg(base64::engine::general_purpose::STANDARD.encode(bytes))
+            .arg(encoded_windows_resume_script(&command, cwd.to_str()))
             .output()
             .unwrap();
         assert!(

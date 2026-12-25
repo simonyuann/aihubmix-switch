@@ -248,7 +248,7 @@ pub async fn launch_session_terminal(
     };
 
     tauri::async_runtime::spawn_blocking(move || {
-        session_manager::terminal::launch_terminal(
+        session_manager::TERMINAL.launch_terminal(
             &target,
             &command,
             cwd.as_deref(),

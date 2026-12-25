@@ -1,6 +1,11 @@
 use crate::app_config::AppType;
 use crate::services::ProviderService;
-use crate::tooling::{is_valid_shell, shell_single_quote};
+#[cfg(target_os = "macos")]
+use crate::session_manager::terminal::find_otty_cli;
+#[cfg(target_os = "windows")]
+use crate::session_manager::terminal::launch::run_terminal_command;
+use crate::session_manager::TERMINAL;
+use crate::tooling::shell_single_quote;
 use std::path::{Path, PathBuf};
 use std::str::FromStr;
 use tauri::State;
@@ -13,56 +18,8 @@ use crate::tooling::decode_command_output;
 #[cfg(target_os = "windows")]
 use crate::tooling::{
     effective_path_string, is_valid_wsl_distro_name, windows_cmd_double_quote_arg,
-    windows_shell_compatible_path, wsl_auto_shell_command, wsl_distro_for_tool, CREATE_NO_WINDOW,
+    windows_shell_compatible_path, wsl_auto_shell_command, wsl_distro_for_tool,
 };
-
-// 以下 shell 解析辅助函数仅被 macOS/Linux 的终端启动逻辑使用；Windows 非 test 编译下为死代码。
-#[cfg_attr(windows, allow(dead_code))]
-fn fallback_user_shell() -> &'static str {
-    if cfg!(target_os = "macos") {
-        "/bin/zsh"
-    } else {
-        "/bin/bash"
-    }
-}
-
-#[cfg_attr(windows, allow(dead_code))]
-fn valid_user_shell_path(shell: &str) -> bool {
-    if shell.is_empty()
-        || !shell.starts_with('/')
-        || !is_valid_shell(shell)
-        || shell.chars().any(char::is_control)
-    {
-        return false;
-    }
-
-    let path = std::path::Path::new(shell);
-    path.is_file() && is_executable_file(path)
-}
-
-#[cfg(unix)]
-fn is_executable_file(path: &std::path::Path) -> bool {
-    use std::os::unix::fs::PermissionsExt;
-
-    path.metadata()
-        .map(|metadata| metadata.permissions().mode() & 0o111 != 0)
-        .unwrap_or(false)
-}
-
-#[cfg(not(unix))]
-#[cfg_attr(windows, allow(dead_code))]
-fn is_executable_file(path: &std::path::Path) -> bool {
-    path.is_file()
-}
-
-/// 获取用户默认 shell 的完整路径；异常或被污染的 SHELL 回退到平台默认值。
-#[cfg_attr(windows, allow(dead_code))]
-pub(crate) fn get_user_shell() -> String {
-    std::env::var("SHELL")
-        .ok()
-        .filter(|shell| valid_user_shell_path(shell))
-        .unwrap_or_else(|| fallback_user_shell().to_string())
-}
 
 /// 构建 exec 行：引号保护 shell 路径，交还用户 shell 让其按默认规则加载 rc 配置。
 #[cfg_attr(windows, allow(dead_code))]
@@ -114,64 +71,6 @@ fn build_provider_command_line(
         flag,
         shell_single_quote(&command)
     )
-}
-
-/// 选择 bash 的启动参数：优先加载用户终端会读的配置。
-///
-/// macOS 终端默认启动登录 shell，先看登录文件；Linux 终端默认启动非登录交互
-/// shell，先看 `.bashrc`。首选文件不存在时回退到另一类。两类都不存在时用平台
-/// 默认（macOS `-lic`，其它 `-ic`）。
-#[cfg_attr(windows, allow(dead_code))]
-fn bash_provider_flag(home: Option<&Path>, is_macos: bool) -> &'static str {
-    let Some(home) = home else {
-        return if is_macos { "-lic" } else { "-ic" };
-    };
-    let login_file = [".bash_profile", ".bash_login", ".profile"]
-        .iter()
-        .any(|name| home.join(name).is_file());
-    let bashrc = home.join(".bashrc").is_file();
-    if is_macos {
-        if login_file {
-            "-lic"
-        } else if bashrc {
-            "-ic"
-        } else {
-            "-lic"
-        }
-    } else if bashrc {
-        "-ic"
-    } else if login_file {
-        "-lic"
-    } else {
-        "-ic"
-    }
-}
-
-/// 选择用户 shell 的启动参数。bash 会读取 `$HOME` 下的配置文件；这里的主目录
-/// 探测只用于 `is_file` 判断，不写入启动脚本。
-#[cfg_attr(windows, allow(dead_code))]
-pub(crate) fn provider_command_flag_for_shell(shell: &str) -> &'static str {
-    provider_command_flag_for_shell_with_home(
-        shell,
-        dirs::home_dir().as_deref(),
-        cfg!(target_os = "macos"),
-    )
-}
-
-/// 和 [`provider_command_flag_for_shell`] 相同，但主目录与平台由调用方给出。
-/// 测试用它避免依赖运行测试的机器。
-#[cfg_attr(windows, allow(dead_code))]
-fn provider_command_flag_for_shell_with_home(
-    shell: &str,
-    home: Option<&Path>,
-    is_macos: bool,
-) -> &'static str {
-    match shell.rsplit('/').next().unwrap_or(shell) {
-        "dash" | "sh" => "-c",
-        "zsh" => "-lic",
-        "bash" => bash_provider_flag(home, is_macos),
-        _ => "-ic",
-    }
 }
 
 #[cfg_attr(windows, allow(dead_code))]
@@ -1246,7 +1145,7 @@ fn build_unix_launcher_script(
     build_unix_launcher_script_with_flag(
         launch,
         shell,
-        provider_command_flag_for_shell(shell),
+        TERMINAL.provider_command_flag_for_shell(shell),
         cwd,
         script_file,
         env_file,
@@ -1322,7 +1221,7 @@ fn write_unix_launcher(
 ) -> Result<(PathBuf, PathBuf), String> {
     use std::os::unix::fs::PermissionsExt;
 
-    let shell = get_user_shell();
+    let shell = TERMINAL.get_user_shell();
     let script_file = unique_temp_path("cc_switch_launcher", "sh");
     let env_file = unique_temp_path("cc_switch_launch_env", "sh");
     let env_content = unix_launch_env_file(launch);
@@ -1507,7 +1406,7 @@ fn launch_macos_terminal_app(script_file: &std::path::Path) -> Result<(), String
 fn launch_macos_otty(script_file: &std::path::Path) -> Result<(), String> {
     use std::process::Command;
 
-    let otty_cli = find_macos_otty_cli().ok_or_else(|| {
+    let otty_cli = find_otty_cli().ok_or_else(|| {
         "未找到 Otty CLI。请将 Otty 安装到 /Applications 或 ~/Applications。".to_string()
     })?;
 
@@ -1545,42 +1444,7 @@ fn launch_macos_otty(script_file: &std::path::Path) -> Result<(), String> {
 /// macOS: OxideTerm。工作目录由启动脚本自己切换。
 #[cfg(target_os = "macos")]
 fn launch_macos_oxideterm(script_file: &std::path::Path) -> Result<(), String> {
-    crate::session_manager::terminal::open_oxideterm_tab(
-        &["/bin/sh", &script_file.to_string_lossy()],
-        None,
-    )
-}
-
-#[cfg(target_os = "macos")]
-fn find_macos_otty_cli() -> Option<std::path::PathBuf> {
-    macos_otty_cli_candidates()
-        .into_iter()
-        .find(|path| path.is_file() && is_executable_file(path))
-}
-
-#[cfg(target_os = "macos")]
-fn macos_otty_cli_candidates() -> Vec<std::path::PathBuf> {
-    let mut candidates = vec![std::path::PathBuf::from(
-        "/Applications/Otty.app/Contents/MacOS/otty-cli",
-    )];
-
-    if let Some(home) = std::env::var_os("HOME") {
-        candidates.push(
-            std::path::PathBuf::from(home).join("Applications/Otty.app/Contents/MacOS/otty-cli"),
-        );
-    }
-
-    candidates.push(std::path::PathBuf::from("/usr/local/bin/otty"));
-    candidates.push(std::path::PathBuf::from("/opt/homebrew/bin/otty"));
-
-    if let Some(path) = std::env::var_os("PATH") {
-        for directory in std::env::split_paths(&path) {
-            candidates.push(directory.join("otty"));
-            candidates.push(directory.join("otty-cli"));
-        }
-    }
-
-    candidates
+    TERMINAL.open_oxideterm_tab(&["/bin/sh", &script_file.to_string_lossy()], None)
 }
 
 /// macOS: iTerm2
@@ -1925,7 +1789,7 @@ fn launch_windows_terminal(launch: &ProviderLaunch, cwd: Option<&Path>) -> Resul
 
     // Try the preferred terminal first
     let result = match terminal {
-        "powershell" => run_windows_start_command_with_env(
+        "powershell" => TERMINAL.run_windows_start_command(
             &[
                 windows_powershell_program(&effective_path_string()),
                 "-NoExit",
@@ -1935,13 +1799,13 @@ fn launch_windows_terminal(launch: &ProviderLaunch, cwd: Option<&Path>) -> Resul
             "PowerShell",
             &launch_env,
         ),
-        "wt" => run_windows_start_command_with_env(
+        "wt" => TERMINAL.run_windows_start_command(
             &["wt", "cmd", "/K", &bat_path],
             "Windows Terminal",
             &launch_env,
         ),
         // "cmd" or default
-        _ => run_windows_start_command_with_env(&["cmd", "/K", &bat_path], "cmd", &launch_env),
+        _ => TERMINAL.run_windows_start_command(&["cmd", "/K", &bat_path], "cmd", &launch_env),
     };
 
     // If preferred terminal fails and it's not the default, try cmd as fallback
@@ -1951,7 +1815,7 @@ fn launch_windows_terminal(launch: &ProviderLaunch, cwd: Option<&Path>) -> Resul
             terminal,
             result.as_ref().err()
         );
-        return run_windows_start_command_with_env(&["cmd", "/K", &bat_path], "cmd", &launch_env);
+        return TERMINAL.run_windows_start_command(&["cmd", "/K", &bat_path], "cmd", &launch_env);
     }
 
     result
@@ -2072,78 +1936,6 @@ fn escape_windows_batch_value(value: &str) -> String {
         .replace('>', "^>")
         .replace('(', "^(")
         .replace(')', "^)")
-}
-/// Windows: Run a start command with common error handling
-#[cfg(target_os = "windows")]
-pub(crate) fn run_windows_start_command(args: &[&str], terminal_name: &str) -> Result<(), String> {
-    run_windows_start_command_with_env(args, terminal_name, &[])
-}
-
-/// 组装 `cmd /C start ...`。终端里跑的 `claude` 等命令按这里的 PATH 查找：CC Switch
-/// 被 MSI 自动重启后只剩机器级 PATH（#6061），或是在装 CLI 之前就已启动，进程 PATH
-/// 都会缺用户级条目（#3877、#8446）。和检测、生命周期命令（#8173）一样用补全后的 PATH，
-/// 只影响启动的终端，不改 CC Switch 自身的环境；Windows Terminal 从命令行开新标签时
-/// 也沿用调用方的环境。
-#[cfg(target_os = "windows")]
-fn windows_start_command(
-    args: &[&str],
-    envs: &[(&str, &str)],
-    effective_path: &str,
-) -> std::process::Command {
-    let mut command = std::process::Command::new("cmd");
-    command
-        .arg("/C")
-        .arg("start")
-        .args(args)
-        .env("PATH", effective_path)
-        .envs(envs.iter().copied())
-        .creation_flags(CREATE_NO_WINDOW);
-    command
-}
-
-/// 同 `run_windows_start_command`，额外给启动的终端设置环境变量（`start` 会继承）。
-#[cfg(target_os = "windows")]
-fn run_windows_start_command_with_env(
-    args: &[&str],
-    terminal_name: &str,
-    envs: &[(&str, &str)],
-) -> Result<(), String> {
-    let command = windows_start_command(args, envs, &effective_path_string());
-    run_terminal_command(command, terminal_name, &[])
-}
-
-/// 启动给好的终端命令，并从终端环境里删掉一些变量（`start` 会继承删减后的环境）。
-///
-/// stdio 指向 NUL、只等 `cmd` 的退出码，不能用 `output()` 捕获：`start` 打开的终端会
-/// 继承这里的 stdout/stderr 管道句柄，管道要等那个窗口和里面的进程全部退出才到 EOF，
-/// 调用就一直挂到用户关掉终端，界面也一直转圈（#6712）。启动失败仍能从退出码看出来。
-#[cfg(target_os = "windows")]
-fn run_terminal_command(
-    mut command: std::process::Command,
-    terminal_name: &str,
-    env_removals: &[&str],
-) -> Result<(), String> {
-    use std::process::Stdio;
-
-    for key in env_removals {
-        command.env_remove(key);
-    }
-    let status = command
-        .stdin(Stdio::null())
-        .stdout(Stdio::null())
-        .stderr(Stdio::null())
-        .status()
-        .map_err(|e| format!("启动 {} 失败: {e}", terminal_name))?;
-
-    if !status.success() {
-        return Err(format!(
-            "{} 启动失败 (exit code: {:?})",
-            terminal_name,
-            status.code()
-        ));
-    }
-
-    Ok(())
 }
 
 /// 路径在 cmd / PowerShell 分支里经环境变量传给终端（`start` 会继承），变量名只在子进程环境里生效。
@@ -2343,7 +2135,7 @@ fn cmd_terminal_command(
     args: &[&str],
     exit_pipe_name: Option<&str>,
 ) -> std::process::Command {
-    let mut command = windows_start_command(&["cmd", "/K"], &[], &effective_path_string());
+    let mut command = TERMINAL.windows_start_command(&["cmd", "/K"], &[], &effective_path_string());
     command
         .raw_arg(format_cmd_k_raw_arg(args, exit_pipe_name))
         .env(CMD_TERMINAL_PROGRAM_VAR, program_str);
@@ -2383,7 +2175,7 @@ fn powershell_terminal_command(
     exit_pipe_name: Option<&str>,
 ) -> std::process::Command {
     let ps_cmd = format_powershell_terminal_command(args, exit_pipe_name);
-    windows_start_command(
+    TERMINAL.windows_start_command(
         &[
             windows_powershell_program(&effective_path_string()),
             "-NoExit",
@@ -2412,7 +2204,7 @@ fn wt_terminal_command(
     };
     if let Some(pipe_name) = exit_pipe_name {
         let mut command =
-            windows_start_command(&["wt", "cmd", "/K"], &[], &effective_path_string());
+            TERMINAL.windows_start_command(&["wt", "cmd", "/K"], &[], &effective_path_string());
         command
             .raw_arg(escape_outer_cmd_raw_arg("("))
             .raw_arg(escape_outer_cmd_raw_arg(&inner_arg))
@@ -2428,7 +2220,7 @@ fn wt_terminal_command(
         return command;
     }
     let mut command =
-        windows_start_command(&["wt", "cmd", "/K", "call"], &[], &effective_path_string());
+        TERMINAL.windows_start_command(&["wt", "cmd", "/K", "call"], &[], &effective_path_string());
     command
         .raw_arg(escape_outer_cmd_raw_arg(&inner_arg))
         .args(args.iter().copied());
@@ -2726,7 +2518,7 @@ fn launch_terminal_with_script(
         let ps_cmd = format!("& '{}'", bat_path.replace('\'', "''"));
 
         let result = match terminal {
-            "powershell" => run_windows_start_command(
+            "powershell" => TERMINAL.run_windows_start_command(
                 &[
                     windows_powershell_program(&effective_path_string()),
                     "-NoExit",
@@ -2734,9 +2526,14 @@ fn launch_terminal_with_script(
                     &ps_cmd,
                 ],
                 "PowerShell",
+                &[],
             ),
-            "wt" => run_windows_start_command(&["wt", "cmd", "/K", &bat_path], "Windows Terminal"),
-            _ => run_windows_start_command(&["cmd", "/K", &bat_path], "cmd"),
+            "wt" => TERMINAL.run_windows_start_command(
+                &["wt", "cmd", "/K", &bat_path],
+                "Windows Terminal",
+                &[],
+            ),
+            _ => TERMINAL.run_windows_start_command(&["cmd", "/K", &bat_path], "cmd", &[]),
         };
 
         let final_result = if result.is_err() && terminal != "cmd" {
@@ -2745,7 +2542,7 @@ fn launch_terminal_with_script(
                 terminal,
                 result.as_ref().err()
             );
-            run_windows_start_command(&["cmd", "/K", &bat_path], "cmd")
+            TERMINAL.run_windows_start_command(&["cmd", "/K", &bat_path], "cmd", &[])
         } else {
             result
         };
@@ -2815,7 +2612,8 @@ mod tests {
         let effective = merge_path_segments_win(&[inherited, tool_dir.to_str().unwrap()]);
         let parent_path = std::env::var_os("PATH");
 
-        let missing = windows_start_command(&args, &[], inherited)
+        let missing = TERMINAL
+            .windows_start_command(&args, &[], inherited)
             .current_dir(root.path())
             .output()
             .unwrap();
@@ -2824,7 +2622,8 @@ mod tests {
             "the tool must be absent on the narrow PATH: {missing:?}"
         );
 
-        let restored = windows_start_command(&args, &[], &effective)
+        let restored = TERMINAL
+            .windows_start_command(&args, &[], &effective)
             .current_dir(root.path())
             .output()
             .unwrap();
@@ -3284,82 +3083,12 @@ mod tests {
     }
 
     #[test]
-    fn bash_provider_flag_prefers_the_config_file_the_terminal_reads() {
-        let profile_only = tempfile::tempdir().unwrap();
-        std::fs::write(profile_only.path().join(".bash_profile"), "").unwrap();
-        assert_eq!(bash_provider_flag(Some(profile_only.path()), true), "-lic");
-        assert_eq!(bash_provider_flag(Some(profile_only.path()), false), "-lic");
-
-        for name in [".bash_login", ".profile"] {
-            let login_only = tempfile::tempdir().unwrap();
-            std::fs::write(login_only.path().join(name), "").unwrap();
-            assert_eq!(
-                bash_provider_flag(Some(login_only.path()), true),
-                "-lic",
-                "{name}"
-            );
-            assert_eq!(
-                bash_provider_flag(Some(login_only.path()), false),
-                "-lic",
-                "{name}"
-            );
-        }
-
-        let bashrc_only = tempfile::tempdir().unwrap();
-        std::fs::write(bashrc_only.path().join(".bashrc"), "").unwrap();
-        assert_eq!(bash_provider_flag(Some(bashrc_only.path()), true), "-ic");
-        assert_eq!(bash_provider_flag(Some(bashrc_only.path()), false), "-ic");
-
-        let both = tempfile::tempdir().unwrap();
-        std::fs::write(both.path().join(".bash_profile"), "").unwrap();
-        std::fs::write(both.path().join(".bashrc"), "").unwrap();
-        assert_eq!(bash_provider_flag(Some(both.path()), true), "-lic");
-        assert_eq!(bash_provider_flag(Some(both.path()), false), "-ic");
-
-        let neither = tempfile::tempdir().unwrap();
-        assert_eq!(bash_provider_flag(Some(neither.path()), true), "-lic");
-        assert_eq!(bash_provider_flag(Some(neither.path()), false), "-ic");
-
-        assert_eq!(bash_provider_flag(None, true), "-lic");
-        assert_eq!(bash_provider_flag(None, false), "-ic");
-    }
-
-    #[test]
-    fn bash_dispatch_uses_the_selected_flag() {
-        let profile_only = tempfile::tempdir().unwrap();
-        std::fs::write(profile_only.path().join(".bash_profile"), "").unwrap();
-        assert_eq!(
-            provider_command_flag_for_shell_with_home("/bin/bash", Some(profile_only.path()), true),
-            "-lic"
-        );
-        assert_eq!(
-            provider_command_flag_for_shell_with_home(
-                "/bin/bash",
-                Some(profile_only.path()),
-                false
-            ),
-            "-lic"
-        );
-
-        let bashrc_only = tempfile::tempdir().unwrap();
-        std::fs::write(bashrc_only.path().join(".bashrc"), "").unwrap();
-        assert_eq!(
-            provider_command_flag_for_shell_with_home("/bin/bash", Some(bashrc_only.path()), true),
-            "-ic"
-        );
-        assert_eq!(
-            provider_command_flag_for_shell_with_home("/bin/bash", Some(bashrc_only.path()), false),
-            "-ic"
-        );
-    }
-
-    #[test]
     fn non_bash_shell_flags_stay_fixed() {
-        assert_eq!(provider_command_flag_for_shell("/bin/zsh"), "-lic");
-        assert_eq!(provider_command_flag_for_shell("/bin/sh"), "-c");
-        assert_eq!(provider_command_flag_for_shell("/bin/dash"), "-c");
+        assert_eq!(TERMINAL.provider_command_flag_for_shell("/bin/zsh"), "-lic");
+        assert_eq!(TERMINAL.provider_command_flag_for_shell("/bin/sh"), "-c");
+        assert_eq!(TERMINAL.provider_command_flag_for_shell("/bin/dash"), "-c");
         assert_eq!(
-            provider_command_flag_for_shell("/usr/local/bin/fish"),
+            TERMINAL.provider_command_flag_for_shell("/usr/local/bin/fish"),
             "-ic"
         );
     }
@@ -4381,8 +4110,8 @@ codex() {{ /bin/sh -c 'printf "%s|%s" "$NO_PROXY" "$no_proxy"'; }}
         let non_executable_bash = temp.path().join("bash");
         set_exec(&non_executable_bash, false);
 
-        assert!(valid_user_shell_path(&executable_zsh.to_string_lossy()));
-        assert!(valid_user_shell_path(&executable_fish.to_string_lossy()));
+        assert!(TERMINAL.valid_user_shell_path(&executable_zsh.to_string_lossy()));
+        assert!(TERMINAL.valid_user_shell_path(&executable_fish.to_string_lossy()));
         for bad in [
             "".to_string(),
             "zsh".to_string(),
@@ -4398,7 +4127,7 @@ codex() {{ /bin/sh -c 'printf "%s|%s" "$NO_PROXY" "$no_proxy"'; }}
             format!("{}\n/bin/bash", executable_zsh.to_string_lossy()),
             "/usr/bin/powershell".to_string(),
         ] {
-            assert!(!valid_user_shell_path(&bad), "{bad}");
+            assert!(!TERMINAL.valid_user_shell_path(&bad), "{bad}");
         }
     }
 

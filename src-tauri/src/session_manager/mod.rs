@@ -14,6 +14,19 @@ use std::collections::HashSet;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, LazyLock, Mutex};
 use std::time::{Duration, Instant};
+use terminal::launch::TerminalLauncher;
+
+/// Keep application lookups lazy and out of the standalone terminal module.
+pub(crate) const TERMINAL: TerminalLauncher = TerminalLauncher {
+    is_valid_shell: crate::tooling::is_valid_shell,
+    shell_home: dirs::home_dir,
+    #[cfg(target_os = "macos")]
+    terminal_home: crate::config::get_home_dir,
+    #[cfg(target_os = "windows")]
+    effective_path: crate::tooling::effective_path_string,
+    #[cfg(target_os = "windows")]
+    creation_flags: crate::tooling::CREATE_NO_WINDOW,
+};
 
 // 其余模型类型从 `session_manager::model` 引用
 pub use model::SessionMessage;
