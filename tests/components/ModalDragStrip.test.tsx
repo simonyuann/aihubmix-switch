@@ -1,12 +1,14 @@
-import { act, fireEvent, render, screen } from "@testing-library/react";
+import { act, fireEvent, render, screen, waitFor } from "@testing-library/react";
+import userEvent from "@testing-library/user-event";
 import { describe, expect, it, vi } from "vitest";
 
-import { WindowControlsContext } from "@/components/shell/AppPageHeader";
+import { WindowControlsContext } from "@/components/ui/window-chrome";
 import {
   Dialog,
   DialogContent,
   DialogDescription,
   DialogTitle,
+  DialogTrigger,
 } from "@/components/ui/dialog";
 import {
   Sheet,
@@ -15,6 +17,12 @@ import {
   SheetTitle,
 } from "@/components/ui/sheet";
 import { DRAG_REGION_ENABLED } from "@/lib/platform";
+
+vi.mock("@/components/shell/AppPageHeader", () => {
+  throw new Error(
+    "Dialog and sheet primitives must load without the app header",
+  );
+});
 
 function renderDialog(onInteractOutside?: () => void, onMinimize?: () => void) {
   return render(
@@ -60,6 +68,32 @@ async function pressOutside(target: Element) {
 }
 
 describe("ModalDragStrip", () => {
+  it("keeps focus inside a headerless dialog and restores it on Escape", async () => {
+    const user = userEvent.setup();
+    render(
+      <WindowControlsContext.Provider value={<button>Minimize</button>}>
+        <Dialog>
+          <DialogTrigger>Open</DialogTrigger>
+          <DialogContent aria-describedby={undefined}>
+            <DialogTitle className="sr-only">Edit</DialogTitle>
+            <input aria-label="Draft" />
+          </DialogContent>
+        </Dialog>
+      </WindowControlsContext.Provider>,
+    );
+    const trigger = screen.getByRole("button", { name: "Open" });
+    await user.click(trigger);
+    const dialog = screen.getByRole("dialog", { name: "Edit" });
+    expect(dialog.querySelector("header")).toBeNull();
+    expect(getStrip()).toHaveStyle({ height: "52px" });
+    const draft = screen.getByRole("textbox", { name: "Draft" });
+    expect(draft).toHaveFocus();
+    await user.tab();
+    expect(draft).toHaveFocus();
+    await user.keyboard("{Escape}");
+    await waitFor(() => expect(trigger).toHaveFocus());
+  });
+
   it("puts a drag region under the dialog so the overlay doesn't block moving the window", () => {
     renderDialog();
     const strip = getStrip()!;

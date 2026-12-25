@@ -33,7 +33,7 @@ vi.mock("@tauri-apps/api/app", () => ({
 
 import { FirstRunNoticeDialog } from "@/components/FirstRunNoticeDialog";
 import { OnboardingTour, TOUR_STEPS } from "@/components/OnboardingTour";
-import { WindowControlsContext } from "@/components/shell/AppPageHeader";
+import { WindowControlsContext } from "@/components/ui/window-chrome";
 import { startOnboardingTour } from "@/lib/onboardingTour";
 
 function withClient(ui: React.ReactNode) {

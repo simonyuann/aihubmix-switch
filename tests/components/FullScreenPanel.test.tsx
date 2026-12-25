@@ -1,7 +1,7 @@
 import { fireEvent, render, screen, waitFor } from "@testing-library/react";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { FullScreenPanel } from "@/components/common/FullScreenPanel";
-import { WindowControlsContext } from "@/components/shell/AppPageHeader";
+import { WindowControlsContext } from "@/components/ui/window-chrome";
 import { DRAG_REGION_ENABLED } from "@/lib/platform";
 
 // 模拟 Linux 默认禁用拖动区域，避免依赖测试运行机器的平台。

@@ -2,7 +2,8 @@ import { fireEvent, render, screen } from "@testing-library/react";
 import { afterEach, describe, expect, it } from "vitest";
 
 import { FullScreenPanel } from "@/components/common/FullScreenPanel";
-import { Sheet, SheetPageContent } from "@/components/ui/sheet";
+import { Sheet } from "@/components/ui/sheet";
+import { SheetPageContent } from "@/components/common/SheetPageContent";
 import {
   discardUnsavedChanges,
   hasUnsavedChanges,
@@ -84,7 +85,11 @@ describe("unsaved changes tracker", () => {
   it("tracks sheet editor pages", () => {
     render(
       <Sheet open modal={false}>
-        <SheetPageContent title="Edit MCP" closeLabel="back">
+        <SheetPageContent
+          title="Edit MCP"
+          closeLabel="back"
+          aria-describedby={undefined}
+        >
           <textarea aria-label="body" />
         </SheetPageContent>
       </Sheet>,

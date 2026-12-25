@@ -1,13 +1,15 @@
-import { act, fireEvent, render, screen } from "@testing-library/react";
+import { act, fireEvent, render, screen, waitFor } from "@testing-library/react";
+import userEvent from "@testing-library/user-event";
 import { describe, expect, it, vi } from "vitest";
 
+import { SheetPageContent } from "@/components/common/SheetPageContent";
 import {
   Sheet,
   SheetContent,
   SheetDescription,
-  SheetPageContent,
   SheetHeader,
   SheetTitle,
+  SheetTrigger,
 } from "@/components/ui/sheet";
 
 function renderSheet(props: { dismissOnOutsideClick?: boolean } = {}) {
@@ -58,11 +60,44 @@ describe("SheetContent", () => {
     expect(onOpenChange).toHaveBeenCalledWith(false);
   });
 
+  it("portals editor pages into the workspace and respects the Escape guard", async () => {
+    const user = userEvent.setup();
+    render(<main id="content-area" />);
+    render(
+      <Sheet modal={false}>
+        <SheetTrigger>Edit</SheetTrigger>
+        <SheetPageContent
+          title="Editor"
+          closeLabel="Go back"
+          onEscapeKeyDown={(event) => event.preventDefault()}
+        >
+          <SheetDescription>Unsaved draft</SheetDescription>
+        </SheetPageContent>
+      </Sheet>,
+    );
+    const trigger = screen.getByRole("button", { name: "Edit" });
+    await user.click(trigger);
+    const editor = screen.getByRole("dialog", { name: "Editor" });
+    expect(screen.getByRole("main")).toContainElement(editor);
+    expect(editor).toHaveAccessibleDescription("Unsaved draft");
+    const back = screen.getByRole("button", { name: "Go back" });
+    expect(back).toHaveFocus();
+    await user.keyboard("{Escape}");
+    expect(editor).toBeInTheDocument();
+    await user.keyboard("{Enter}");
+    await waitFor(() => expect(trigger).toHaveFocus());
+    expect(editor).not.toBeInTheDocument();
+  });
+
   it("page mode renders a page header whose back button closes the sheet", () => {
     const onOpenChange = vi.fn();
     render(
       <Sheet open onOpenChange={onOpenChange}>
-        <SheetPageContent title="Edit prompt" closeLabel="back">
+        <SheetPageContent
+          title="Edit prompt"
+          closeLabel="back"
+          aria-describedby={undefined}
+        >
           body
         </SheetPageContent>
       </Sheet>,
@@ -83,7 +118,11 @@ describe("SheetContent", () => {
           sidebar
         </button>
         <Sheet open modal={false} onOpenChange={onOpenChange}>
-          <SheetPageContent title="Edit MCP" closeLabel="back">
+          <SheetPageContent
+            title="Edit MCP"
+            closeLabel="back"
+            aria-describedby={undefined}
+          >
             body
           </SheetPageContent>
         </Sheet>

@@ -97,8 +97,8 @@ import { NewLayoutDialog } from "@/components/shell/NewLayoutDialog";
 import {
   AppPageHeader,
   HeaderBalanceContext,
-  WindowControlsContext,
 } from "@/components/shell/AppPageHeader";
+import { WindowControlsContext } from "@/components/ui/window-chrome";
 import { WindowControls } from "@/components/shell/WindowControls";
 import { APP_DISPLAY_NAME, AppGlyph } from "@/components/shell/AppGlyph";
 import { ProfileSwitcher } from "@/components/profiles/ProfileSwitcher";

@@ -27,11 +27,8 @@ import {
   DropdownMenuSeparator,
   DropdownMenuTrigger,
 } from "@/components/ui/dropdown-menu";
-import {
-  Sheet,
-  SheetDescription,
-  SheetPageContent,
-} from "@/components/ui/sheet";
+import { Sheet, SheetDescription } from "@/components/ui/sheet";
+import { SheetPageContent } from "@/components/common/SheetPageContent";
 import { HoverTip } from "@/components/ui/hover-tip";
 import {
   promptsApi,

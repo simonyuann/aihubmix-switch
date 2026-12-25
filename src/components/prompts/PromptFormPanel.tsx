@@ -2,11 +2,8 @@ import React, { useEffect, useId, useRef, useState } from "react";
 import { useTranslation } from "react-i18next";
 import { CircleAlert } from "lucide-react";
 import { Button } from "@/components/ui/button";
-import {
-  Sheet,
-  SheetDescription,
-  SheetPageContent,
-} from "@/components/ui/sheet";
+import { Sheet, SheetDescription } from "@/components/ui/sheet";
+import { SheetPageContent } from "@/components/common/SheetPageContent";
 import { APP_DISPLAY_NAME } from "@/components/shell/AppGlyph";
 import type { Prompt, AppId } from "@/lib/api";
 import { fieldClass } from "@/components/ui/input";

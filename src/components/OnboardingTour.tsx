@@ -21,7 +21,7 @@ import {
   Sparkles,
   type LucideIcon,
 } from "lucide-react";
-import { ModalDragStrip } from "@/components/shell/AppPageHeader";
+import { ModalDragStrip } from "@/components/ui/window-chrome";
 import { Button } from "@/components/ui/button";
 import { cn } from "@/lib/utils";
 

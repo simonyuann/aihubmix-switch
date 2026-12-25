@@ -5,12 +5,8 @@ import { Check, Eye, EyeOff, Plus, X } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { HelpTip } from "@/components/ui/help-tip";
 import { SegmentedControl } from "@/components/ui/segmented-control";
-import {
-  Sheet,
-  SheetBody,
-  SheetPageContent,
-  SheetFooter,
-} from "@/components/ui/sheet";
+import { Sheet, SheetBody, SheetFooter } from "@/components/ui/sheet";
+import { SheetPageContent } from "@/components/common/SheetPageContent";
 import { HoverTip } from "@/components/ui/hover-tip";
 import { Notice } from "@/components/ui/notice";
 import { AppGlyph, APP_DISPLAY_NAME } from "@/components/shell/AppGlyph";

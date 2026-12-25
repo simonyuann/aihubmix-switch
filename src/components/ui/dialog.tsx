@@ -1,6 +1,6 @@
 import * as React from "react";
 import * as DialogPrimitive from "@radix-ui/react-dialog";
-import { ModalDragStrip } from "@/components/shell/AppPageHeader";
+import { ModalDragStrip } from "./window-chrome";
 import { cn } from "@/lib/utils";
 
 const Dialog = DialogPrimitive.Root;
