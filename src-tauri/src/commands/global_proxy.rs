@@ -2,7 +2,6 @@
 //!
 //! 提供获取、设置和测试全局代理的 Tauri 命令。
 
-use super::run_db_task;
 use crate::database::Database;
 use crate::proxy::http_client;
 use crate::store::AppState;
@@ -27,7 +26,9 @@ pub async fn diagnose_ip(url: String) -> Result<crate::services::ip_diagnostics:
 pub async fn get_global_proxy_url(
     state: tauri::State<'_, AppState>,
 ) -> Result<Option<String>, String> {
-    let result = run_db_task(&state, |state| state.db.get_global_proxy_url()).await?;
+    let result = state
+        .run_db_task(|state| state.db.get_global_proxy_url())
+        .await?;
     log::debug!(
         "[GlobalProxy] [GP-010] Read from database: {}",
         result
@@ -68,17 +69,18 @@ pub async fn set_global_proxy_url(
     http_client::validate_proxy(url_opt)?;
 
     let stored = url_opt.map(str::to_owned);
-    run_db_task(&state, move |state| {
-        let _update = PROXY_UPDATE
-            .lock()
-            .map_err(|_| "Failed to lock global proxy update".to_string())?;
-        state
-            .db
-            .set_global_proxy_url(stored.as_deref())
-            .map_err(|e| e.to_string())?;
-        http_client::apply_proxy(stored.as_deref())
-    })
-    .await?;
+    state
+        .run_db_task(move |state| {
+            let _update = PROXY_UPDATE
+                .lock()
+                .map_err(|_| "Failed to lock global proxy update".to_string())?;
+            state
+                .db
+                .set_global_proxy_url(stored.as_deref())
+                .map_err(|e| e.to_string())?;
+            http_client::apply_proxy(stored.as_deref())
+        })
+        .await?;
 
     log::info!(
         "[GlobalProxy] [GP-009] Configuration updated: {}",

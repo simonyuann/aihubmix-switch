@@ -4,7 +4,6 @@
 //! - 支持三应用开关（Claude/Codex/Gemini）
 //! - SSOT 存储在 ~/.aihubmix-switch/skills/
 
-use super::run_db_task;
 use crate::app_config::{AppType, InstalledSkill, UnmanagedSkill};
 use crate::error::AppError;
 use crate::services::skill::{
@@ -36,10 +35,9 @@ fn parse_app_type(app: &str) -> Result<AppType, AppError> {
 pub async fn get_installed_skills(
     app_state: State<'_, AppState>,
 ) -> Result<Vec<InstalledSkill>, String> {
-    run_db_task(&app_state, |state| {
-        SkillService::get_all_installed(&state.db).map_err(|e| e.to_string())
-    })
-    .await
+    app_state
+        .run_db_task(|state| SkillService::get_all_installed(&state.db).map_err(|e| e.to_string()))
+        .await
 }
 
 /// 刷新本地 Skill 的过期元数据（手动编辑 SKILL.md 后同步名称/描述/哈希）。
@@ -48,10 +46,11 @@ pub async fn get_installed_skills(
 /// 线程；返回实际更新的数量，前端仅在大于 0 时刷新列表。
 #[tauri::command]
 pub async fn refresh_local_skill_metadata(app_state: State<'_, AppState>) -> Result<usize, String> {
-    run_db_task(&app_state, |state| {
-        SkillService::refresh_local_skill_metadata(&state.db).map_err(|e| e.to_string())
-    })
-    .await
+    app_state
+        .run_db_task(|state| {
+            SkillService::refresh_local_skill_metadata(&state.db).map_err(|e| e.to_string())
+        })
+        .await
 }
 
 #[tauri::command]
@@ -92,10 +91,11 @@ pub async fn uninstall_skill_unified(
     id: String,
     app_state: State<'_, AppState>,
 ) -> Result<SkillUninstallResult, String> {
-    run_db_task(&app_state, move |state| {
-        SkillService::uninstall(&state.db, &id).map_err(|e| e.to_string())
-    })
-    .await
+    app_state
+        .run_db_task(move |state| {
+            SkillService::uninstall(&state.db, &id).map_err(|e| e.to_string())
+        })
+        .await
 }
 
 #[tauri::command]
@@ -105,11 +105,12 @@ pub async fn restore_skill_backup(
     app_state: State<'_, AppState>,
 ) -> Result<InstalledSkill, String> {
     let app_type = parse_app_type(&current_app)?;
-    run_db_task(&app_state, move |state| {
-        SkillService::restore_from_backup(&state.db, &backup_id, &app_type)
-            .map_err(|e| e.to_string())
-    })
-    .await
+    app_state
+        .run_db_task(move |state| {
+            SkillService::restore_from_backup(&state.db, &backup_id, &app_type)
+                .map_err(|e| e.to_string())
+        })
+        .await
 }
 
 #[tauri::command]
@@ -120,21 +121,22 @@ pub async fn toggle_skill_app(
     app_state: State<'_, AppState>,
 ) -> Result<bool, String> {
     let app_type = parse_app_type(&app)?;
-    run_db_task(&app_state, move |state| {
-        SkillService::toggle_app(&state.db, &id, &app_type, enabled).map_err(|e| e.to_string())?;
-        Ok::<_, String>(true)
-    })
-    .await
+    app_state
+        .run_db_task(move |state| {
+            SkillService::toggle_app(&state.db, &id, &app_type, enabled)
+                .map_err(|e| e.to_string())?;
+            Ok::<_, String>(true)
+        })
+        .await
 }
 
 #[tauri::command]
 pub async fn scan_unmanaged_skills(
     app_state: State<'_, AppState>,
 ) -> Result<Vec<UnmanagedSkill>, String> {
-    run_db_task(&app_state, |state| {
-        SkillService::scan_unmanaged(&state.db).map_err(|e| e.to_string())
-    })
-    .await
+    app_state
+        .run_db_task(|state| SkillService::scan_unmanaged(&state.db).map_err(|e| e.to_string()))
+        .await
 }
 
 /// 从应用目录导入 Skills
@@ -143,10 +145,11 @@ pub async fn import_skills_from_apps(
     imports: Vec<ImportSkillSelection>,
     app_state: State<'_, AppState>,
 ) -> Result<Vec<InstalledSkill>, String> {
-    run_db_task(&app_state, move |state| {
-        SkillService::import_from_apps(&state.db, imports).map_err(|e| e.to_string())
-    })
-    .await
+    app_state
+        .run_db_task(move |state| {
+            SkillService::import_from_apps(&state.db, imports).map_err(|e| e.to_string())
+        })
+        .await
 }
 
 // ========== 发现功能命令 ==========
@@ -282,7 +285,9 @@ pub async fn search_skills_sh(
 
 #[tauri::command]
 pub async fn get_skill_repos(app_state: State<'_, AppState>) -> Result<Vec<SkillRepo>, String> {
-    run_db_task(&app_state, |state| state.db.get_skill_repos()).await
+    app_state
+        .run_db_task(|state| state.db.get_skill_repos())
+        .await
 }
 
 #[tauri::command]
@@ -295,11 +300,12 @@ pub async fn add_skill_repo(
     // 整个结构体由前端反序列化而来，host/owner/name/branch 会被拼进归档下载 URL。
     // 主防线在 download_repo，这里让非法值当场报错而不是沉淀进表。
     SkillService::validate_repo(&repo).map_err(|e| e.to_string())?;
-    run_db_task(&app_state, move |state| {
-        state.db.save_skill_repo(&repo)?;
-        Ok::<_, AppError>(true)
-    })
-    .await
+    app_state
+        .run_db_task(move |state| {
+            state.db.save_skill_repo(&repo)?;
+            Ok::<_, AppError>(true)
+        })
+        .await
 }
 
 #[tauri::command]
@@ -308,11 +314,12 @@ pub async fn remove_skill_repo(
     name: String,
     app_state: State<'_, AppState>,
 ) -> Result<bool, String> {
-    run_db_task(&app_state, move |state| {
-        state.db.delete_skill_repo(&owner, &name)?;
-        Ok::<_, AppError>(true)
-    })
-    .await
+    app_state
+        .run_db_task(move |state| {
+            state.db.delete_skill_repo(&owner, &name)?;
+            Ok::<_, AppError>(true)
+        })
+        .await
 }
 
 // ========== 仓库访问令牌（#9666） ==========
@@ -367,9 +374,10 @@ pub async fn install_skills_from_zip(
     app_state: State<'_, AppState>,
 ) -> Result<ZipInstallResult, String> {
     let app_type = parse_app_type(&current_app)?;
-    run_db_task(&app_state, move |state| {
-        let path = std::path::Path::new(&file_path);
-        SkillService::install_from_zip(&state.db, path, &app_type).map_err(|e| e.to_string())
-    })
-    .await
+    app_state
+        .run_db_task(move |state| {
+            let path = std::path::Path::new(&file_path);
+            SkillService::install_from_zip(&state.db, path, &app_type).map_err(|e| e.to_string())
+        })
+        .await
 }

@@ -2,7 +2,6 @@ use crate::error::AppError;
 use std::collections::HashMap;
 use tauri::State;
 
-use super::run_db_task;
 use crate::openclaw_config;
 use crate::store::AppState;
 
@@ -18,10 +17,9 @@ use crate::store::AppState;
 pub async fn import_openclaw_providers_from_live(
     state: State<'_, AppState>,
 ) -> Result<usize, String> {
-    run_db_task(&state, |state| {
-        crate::services::provider::import_openclaw_providers_from_live(state)
-    })
-    .await
+    state
+        .run_db_task(|state| crate::services::provider::import_openclaw_providers_from_live(state))
+        .await
 }
 
 /// Get provider IDs in the OpenClaw live config.

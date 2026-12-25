@@ -4,7 +4,6 @@ use std::str::FromStr;
 
 use tauri::State;
 
-use super::run_db_task;
 use crate::app_config::AppType;
 use crate::services::mcp::run_mcp_task;
 use crate::services::McpService;
@@ -17,7 +16,7 @@ pub async fn start_mcp_connectivity_checks(
     server_ids: Vec<String>,
     on_result: tauri::ipc::Channel<crate::services::mcp_connectivity::ConnectivityResult>,
 ) -> Result<String, String> {
-    let servers = run_db_task(&state, McpService::get_all_servers).await?;
+    let servers = state.run_db_task(McpService::get_all_servers).await?;
     Ok(crate::services::mcp_connectivity::start_checks(
         // Use the page's enabled selection: app toggles update it optimistically,
         // so the database's enablement flags can still lag behind the UI.
@@ -62,10 +61,9 @@ pub async fn get_unreadable_mcp_servers(
 pub async fn scan_unmanaged_mcp_servers(
     state: State<'_, AppState>,
 ) -> Result<crate::services::mcp::McpDiscoveryResult, String> {
-    run_db_task(&state, |state| {
-        McpService::scan_unmanaged(state).map_err(|e| e.to_string())
-    })
-    .await
+    state
+        .run_db_task(|state| McpService::scan_unmanaged(state).map_err(|e| e.to_string()))
+        .await
 }
 
 #[tauri::command]

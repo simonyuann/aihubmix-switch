@@ -2,7 +2,6 @@ use crate::commands::account_state::{AgyAccountState, CopilotAuthState, XaiOAuth
 use indexmap::IndexMap;
 use tauri::{Emitter, Manager, State};
 
-use super::run_db_task;
 use crate::app_config::AppType;
 use crate::error::AppError;
 use crate::provider::{ClaudeDesktopMode, Provider, ProviderMeta};
@@ -32,16 +31,18 @@ pub async fn get_providers<R: tauri::Runtime>(
     let (accounts, _) =
         super::official_cards_sync::sync_saved_accounts(&app_handle, &state, &app_type, None)
             .await?;
-    run_db_task(&state, move |state| {
-        use crate::services::provider::official_account_cards;
-        let mut providers = ProviderService::list(state, app_type.clone())?;
-        let local: std::collections::HashSet<_> = accounts.iter().map(|a| a.id.trim()).collect();
-        official_account_cards::retain_local_accounts(&mut providers, &app_type, |id| {
-            local.contains(id)
-        });
-        Ok::<_, AppError>(providers)
-    })
-    .await
+    state
+        .run_db_task(move |state| {
+            use crate::services::provider::official_account_cards;
+            let mut providers = ProviderService::list(state, app_type.clone())?;
+            let local: std::collections::HashSet<_> =
+                accounts.iter().map(|a| a.id.trim()).collect();
+            official_account_cards::retain_local_accounts(&mut providers, &app_type, |id| {
+                local.contains(id)
+            });
+            Ok::<_, AppError>(providers)
+        })
+        .await
 }
 
 /// 库里读不出来的供应商（只给界面展示、删除）。
@@ -182,10 +183,9 @@ pub async fn delete_provider(
     id: String,
 ) -> Result<bool, String> {
     let app_type = AppType::from_str(&app)?;
-    run_db_task(&state, move |state| {
-        ProviderService::delete(state, app_type, &id).map(|()| true)
-    })
-    .await
+    state
+        .run_db_task(move |state| ProviderService::delete(state, app_type, &id).map(|()| true))
+        .await
 }
 
 #[tauri::command]
@@ -347,10 +347,9 @@ pub async fn import_default_config(
     app: String,
 ) -> Result<bool, String> {
     let app_type = AppType::from_str(&app)?;
-    run_db_task(&state, move |state| {
-        import_default_config_internal(state, app_type)
-    })
-    .await
+    state
+        .run_db_task(move |state| import_default_config_internal(state, app_type))
+        .await
 }
 
 #[tauri::command]
@@ -371,7 +370,9 @@ pub fn get_claude_desktop_default_routes(
 pub async fn import_claude_desktop_providers_from_claude(
     state: State<'_, AppState>,
 ) -> Result<usize, String> {
-    run_db_task(&state, import_claude_desktop_providers_from_claude_blocking).await
+    state
+        .run_db_task(import_claude_desktop_providers_from_claude_blocking)
+        .await
 }
 
 fn import_claude_desktop_providers_from_claude_blocking(state: &AppState) -> Result<usize, String> {
@@ -426,26 +427,28 @@ fn import_claude_desktop_providers_from_claude_blocking(state: &AppState) -> Res
 pub async fn ensure_claude_desktop_official_provider(
     state: State<'_, AppState>,
 ) -> Result<bool, String> {
-    run_db_task(&state, |state| {
-        state.db.ensure_official_seed_by_id(
-            crate::database::CLAUDE_DESKTOP_OFFICIAL_PROVIDER_ID,
-            AppType::ClaudeDesktop,
-        )
-    })
-    .await
+    state
+        .run_db_task(|state| {
+            state.db.ensure_official_seed_by_id(
+                crate::database::CLAUDE_DESKTOP_OFFICIAL_PROVIDER_ID,
+                AppType::ClaudeDesktop,
+            )
+        })
+        .await
 }
 
 #[tauri::command]
 pub async fn ensure_grokbuild_official_provider(
     state: State<'_, AppState>,
 ) -> Result<bool, String> {
-    run_db_task(&state, |state| {
-        state.db.ensure_official_seed_by_id(
-            crate::database::GROKBUILD_OFFICIAL_PROVIDER_ID,
-            AppType::GrokBuild,
-        )
-    })
-    .await
+    state
+        .run_db_task(|state| {
+            state.db.ensure_official_seed_by_id(
+                crate::database::GROKBUILD_OFFICIAL_PROVIDER_ID,
+                AppType::GrokBuild,
+            )
+        })
+        .await
 }
 
 fn claude_provider_models_are_claude_safe(provider: &Provider) -> bool {
@@ -978,10 +981,11 @@ pub async fn get_custom_endpoints(
     #[allow(non_snake_case)] providerId: String,
 ) -> Result<Vec<crate::settings::CustomEndpoint>, String> {
     let app_type = AppType::from_str(&app)?;
-    run_db_task(&state, move |state| {
-        ProviderService::get_custom_endpoints(state, app_type, &providerId)
-    })
-    .await
+    state
+        .run_db_task(move |state| {
+            ProviderService::get_custom_endpoints(state, app_type, &providerId)
+        })
+        .await
 }
 
 #[tauri::command]
@@ -992,10 +996,11 @@ pub async fn add_custom_endpoint(
     url: String,
 ) -> Result<(), String> {
     let app_type = AppType::from_str(&app)?;
-    run_db_task(&state, move |state| {
-        ProviderService::add_custom_endpoint(state, app_type, &providerId, url)
-    })
-    .await
+    state
+        .run_db_task(move |state| {
+            ProviderService::add_custom_endpoint(state, app_type, &providerId, url)
+        })
+        .await
 }
 
 #[tauri::command]
@@ -1006,10 +1011,11 @@ pub async fn remove_custom_endpoint(
     url: String,
 ) -> Result<(), String> {
     let app_type = AppType::from_str(&app)?;
-    run_db_task(&state, move |state| {
-        ProviderService::remove_custom_endpoint(state, app_type, &providerId, url)
-    })
-    .await
+    state
+        .run_db_task(move |state| {
+            ProviderService::remove_custom_endpoint(state, app_type, &providerId, url)
+        })
+        .await
 }
 
 /// 排序就是故障转移队列的优先级，托盘按它列队列：改完重建托盘。聚合名单也跟着重排，
@@ -1060,7 +1066,7 @@ fn emit_universal_provider_synced(app: &AppHandle, action: &str, id: &str) {
 pub async fn get_universal_providers(
     state: State<'_, AppState>,
 ) -> Result<HashMap<String, UniversalProvider>, String> {
-    run_db_task(&state, ProviderService::list_universal).await
+    state.run_db_task(ProviderService::list_universal).await
 }
 
 /// 保存 / 删除是读整份映射再写回，同步按映射重写子供应商：主线程不再替它们排队，
@@ -1077,7 +1083,7 @@ where
     F: FnOnce(&AppState) -> Result<T, E> + Send + 'static,
 {
     let _serial = UNIVERSAL_LOCK.lock().await;
-    run_db_task(state, task).await
+    state.run_db_task(task).await
 }
 
 #[tauri::command]
@@ -1135,10 +1141,9 @@ pub async fn sync_universal_provider(
 pub async fn import_opencode_providers_from_live(
     state: State<'_, AppState>,
 ) -> Result<usize, String> {
-    run_db_task(&state, |state| {
-        crate::services::provider::import_opencode_providers_from_live(state)
-    })
-    .await
+    state
+        .run_db_task(|state| crate::services::provider::import_opencode_providers_from_live(state))
+        .await
 }
 
 #[tauri::command]

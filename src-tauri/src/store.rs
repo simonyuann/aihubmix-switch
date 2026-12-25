@@ -54,6 +54,22 @@ pub struct AppState {
 }
 
 impl AppState {
+    /// Run work that needs multiple application services off the UI thread.
+    /// The worker owns the same shared state even if the caller is cancelled.
+    /// DB-only jobs that return AppError use Database::run_blocking.
+    pub(crate) async fn run_db_task<T, E, F>(&self, task: F) -> Result<T, String>
+    where
+        T: Send + 'static,
+        E: Into<String> + Send + 'static,
+        F: FnOnce(&AppState) -> Result<T, E> + Send + 'static,
+    {
+        let state = self.clone();
+        tauri::async_runtime::spawn_blocking(move || task(&state))
+            .await
+            .map_err(|error| format!("数据库任务失败: {error}"))?
+            .map_err(Into::into)
+    }
+
     /// 创建新的应用状态
     pub fn new(db: Arc<Database>) -> Self {
         let codex_oauth_manager =
@@ -73,5 +89,27 @@ impl AppState {
         };
         state.proxy_service.bind_app_state(&state);
         state
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[tokio::test(flavor = "current_thread")]
+    #[serial_test::serial]
+    async fn database_job_uses_the_active_state_off_the_caller_thread() {
+        let _home = crate::test_support::TestHome::new();
+        let db = Arc::new(Database::memory().unwrap());
+        let state = AppState::new(db.clone());
+        let caller = std::thread::current().id();
+        let result = state
+            .run_db_task(move |active| {
+                assert_ne!(std::thread::current().id(), caller);
+                assert!(Arc::ptr_eq(&active.db, &db));
+                Err::<(), _>("job failed")
+            })
+            .await;
+        assert_eq!(result, Err("job failed".into()));
     }
 }

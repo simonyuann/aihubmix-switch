@@ -4,7 +4,6 @@ use crate::error::AppError;
 use serde::Serialize;
 use tauri::{Emitter, State};
 
-use super::run_db_task;
 use crate::database::Profile;
 use crate::services::profile::{ProfilePayload, ProfileScope, ProfileService};
 use crate::store::AppState;
@@ -137,7 +136,7 @@ where
     F: FnOnce(&AppState) -> Result<T, E> + Send + 'static,
 {
     let _serial = PROFILE_LOCK.lock().await;
-    run_db_task(state, task).await
+    state.run_db_task(task).await
 }
 
 #[tauri::command]

@@ -2,7 +2,6 @@ use crate::error::AppError;
 use std::time::Duration;
 use tauri::{AppHandle, State};
 
-use super::run_db_task;
 use crate::hermes_config;
 use crate::store::AppState;
 
@@ -23,10 +22,9 @@ const HERMES_WEB_OFFLINE_ERROR: &str = "hermes_web_offline";
 pub async fn import_hermes_providers_from_live(
     state: State<'_, AppState>,
 ) -> Result<usize, String> {
-    run_db_task(&state, |state| {
-        crate::services::provider::import_hermes_providers_from_live(state)
-    })
-    .await
+    state
+        .run_db_task(|state| crate::services::provider::import_hermes_providers_from_live(state))
+        .await
 }
 
 /// Get provider names in the Hermes live config.
