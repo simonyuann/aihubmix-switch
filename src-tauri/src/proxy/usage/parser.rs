@@ -561,6 +561,34 @@ mod tests {
     use serde_json::json;
 
     #[test]
+    fn parsed_usage_round_trips_without_the_dedup_id() {
+        let usage = TokenUsage::from_claude_response(&json!({
+            "id": "msg_fixture",
+            "model": "fixture",
+            "usage": {
+                "input_tokens": 10, "output_tokens": 2,
+                "cache_read_input_tokens": 4, "cache_creation_input_tokens": 3,
+                "cache_creation": {"ephemeral_1h_input_tokens": 1}
+            }
+        }))
+        .unwrap();
+        assert_eq!(usage.message_id.as_deref(), Some("msg_fixture"));
+        let mut wire = serde_json::to_value(&usage).unwrap();
+        assert_eq!(
+            wire,
+            json!({
+                "input_tokens": 10, "output_tokens": 2,
+                "cache_read_tokens": 4, "cache_creation_tokens": 3,
+                "cache_creation_1h_tokens": 1, "model": "fixture"
+            })
+        );
+        wire["message_id"] = json!("ignored");
+        let restored: TokenUsage = serde_json::from_value(wire).unwrap();
+        assert!(restored.message_id.is_none());
+        assert_eq!(restored.cache_creation_1h_tokens, 1);
+    }
+
+    #[test]
     fn response_ids_produce_scoped_dedup_keys_and_empty_ids_fall_back() {
         let response = json!({
             "id": "resp_123",

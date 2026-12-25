@@ -131,6 +131,35 @@ mod tests {
     use super::*;
 
     #[test]
+    fn cost_preserves_app_defaults_clamped_hourly_writes_and_sub_micro_amounts() {
+        let usage = TokenUsage {
+            input_tokens: 10,
+            output_tokens: 2,
+            cache_read_tokens: 4,
+            cache_creation_tokens: 3,
+            cache_creation_1h_tokens: 7,
+            ..Default::default()
+        };
+        let price = ModelPricing::from_strings("0.125", "0.25", "0.0625", "0.5").unwrap();
+        let half = Decimal::new(5, 1);
+        for app in ["codex", "gemini", "grokbuild", "agy"] {
+            let cost = CostCalculator::calculate_for_app(app, &usage, &price, half);
+            assert_eq!(cost.input_cost, Decimal::new(375, 9), "{app}");
+            assert_eq!(cost.output_cost, Decimal::new(5, 7));
+            assert_eq!(cost.cache_read_cost, Decimal::new(25, 8));
+            assert_eq!(cost.cache_creation_cost, Decimal::new(24, 7));
+            assert_eq!(cost.total_cost, Decimal::new(17625, 10));
+        }
+        for app in ["claude", "new-provider"] {
+            let cost = CostCalculator::calculate_for_app(app, &usage, &price, half);
+            assert_eq!(cost.input_cost, Decimal::new(125, 8), "{app}");
+            assert_eq!(cost.total_cost, Decimal::new(22, 7));
+        }
+        assert!(CostCalculator::try_calculate_for_app("codex", &usage, None, half).is_none());
+        assert!(ModelPricing::from_strings("1", "2", "bad", "4").is_err());
+    }
+
+    #[test]
     fn test_cost_calculation() {
         let usage = TokenUsage {
             input_tokens: 1000,
