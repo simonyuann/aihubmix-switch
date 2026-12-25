@@ -827,7 +827,7 @@ fn add_global_proxy_env<'a>(
     let go_client = *app_type == AppType::Agy;
     // Codex merges with the terminal's own exclusions at execution time, even
     // when there is no app proxy. A fixed list here would overwrite them first.
-    let vars = crate::services::claude_account::login::global_proxy_env(url, go_client, |_| {
+    let vars = crate::tooling::global_proxy_env(url, go_client, |_| {
         go_client || *app_type == AppType::Codex
     });
     for (key, value) in vars {
@@ -2612,7 +2612,7 @@ fn build_running_windows_bat(
 /// 把代理拼进命令（含 SOCKS5），走 [`launch_terminal_running_with_exit_file`]，不经这里。
 pub(crate) fn launch_terminal_running(command_line: &str, label: &str) -> Result<(), String> {
     let proxy_env = crate::proxy::http_client::get_current_proxy_url()
-        .map(|url| crate::services::claude_account::login::global_proxy_env(&url, false, |_| false))
+        .map(|url| crate::tooling::global_proxy_env(&url, false, |_| false))
         .unwrap_or_default();
     launch_terminal_with_script(command_line, label, None, &proxy_env)
 }

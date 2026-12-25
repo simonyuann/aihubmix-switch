@@ -169,11 +169,7 @@ async fn connect(
                         std::env::var_os(key).is_some()
                             || spec.env.keys().any(|name| name.eq_ignore_ascii_case(key))
                     };
-                    command.envs(crate::services::claude_account::login::global_proxy_env(
-                        &url,
-                        false,
-                        set_by_config,
-                    ));
+                    command.envs(crate::tooling::global_proxy_env(&url, false, set_by_config));
                 }
             }
             command

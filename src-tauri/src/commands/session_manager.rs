@@ -276,8 +276,7 @@ fn with_resume_proxy(command: &str, proxy_url: Option<&str>) -> String {
         return command.to_string();
     }
     let go_client = command.trim_start().starts_with("agy ");
-    let vars =
-        crate::services::claude_account::login::global_proxy_env(url, go_client, |_| go_client);
+    let vars = crate::tooling::global_proxy_env(url, go_client, |_| go_client);
     if vars.is_empty() {
         return command.to_string();
     }

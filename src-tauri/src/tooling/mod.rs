@@ -14,6 +14,7 @@ use std::sync::Arc;
 use std::sync::LazyLock;
 use tool_lifecycle_progress::ToolLifecycleProgress;
 
+mod proxy_env;
 mod tool_discovery;
 mod tool_lifecycle_command;
 mod tool_lifecycle_progress;
@@ -21,6 +22,7 @@ mod tool_node_requirement;
 mod tool_process;
 mod tool_uninstall;
 mod tool_version;
+pub(crate) use proxy_env::{apply_global_proxy_env, global_proxy_env};
 // Native runtime API shared by account, catalog, terminal and plugin operations.
 pub(crate) use tool_discovery::{
     agy_installation_is_runnable, locate_cli_for_terminal, CliLookupError,
@@ -1205,7 +1207,7 @@ fn run_tool_lifecycle_silently(
         apply_login_shell_vars(&mut cmd, &login_env.vars);
     }
     // npm / 官方安装脚本只认 HTTPS_PROXY 这类变量，不读设置里的全局代理。
-    crate::services::claude_account::login::apply_global_proxy_env(&mut cmd);
+    apply_global_proxy_env(&mut cmd);
     let output = tool_lifecycle_progress::run_with_progress(cmd, progress)
         .map_err(|e| format!("启动安装进程失败: {e}"))?;
     finish_lifecycle_output(&output)
@@ -1533,7 +1535,7 @@ fn run_tool_lifecycle_silently(
     let effective_path = effective_path_string();
     let mut command = windows_lifecycle_command(&bat_file, &effective_path);
     // npm / 官方安装脚本只认 HTTPS_PROXY 这类变量，不读设置里的全局代理（WSL 里的安装不经这里）。
-    crate::services::claude_account::login::apply_global_proxy_env(&mut command);
+    apply_global_proxy_env(&mut command);
     apply_windows_system_proxy_env(&mut command);
     apply_windows_git_bash_env(&mut command, &effective_path);
     apply_windows_curl_revocation_env(&mut command, script_dir.path());

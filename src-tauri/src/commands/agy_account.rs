@@ -537,9 +537,7 @@ fn format_unix_login_command(bin: Option<&Path>, proxy_vars: &[(&str, String)]) 
 fn login_proxy_vars() -> Vec<(&'static str, String)> {
     crate::proxy::http_client::get_current_proxy_url()
         .map(|url| {
-            crate::services::claude_account::login::global_proxy_env(&url, true, |key| {
-                std::env::var_os(key).is_some()
-            })
+            crate::tooling::global_proxy_env(&url, true, |key| std::env::var_os(key).is_some())
         })
         .unwrap_or_default()
 }

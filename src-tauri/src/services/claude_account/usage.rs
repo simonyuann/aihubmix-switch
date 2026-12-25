@@ -13,7 +13,8 @@ use std::time::{Duration, Instant};
 
 use serde_json::Value;
 
-use super::login::{apply_global_proxy_env, clear_account_env};
+use super::login::clear_account_env;
+use crate::tooling::apply_global_proxy_env;
 
 /// 同一个账号两次 `/usage` 至少隔这么久（失败也算）：令牌刷新后就能直接查，用不着再跑。
 const RUN_INTERVAL: Duration = Duration::from_secs(10 * 60);
