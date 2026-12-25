@@ -15,7 +15,7 @@ pub fn recover(ctx: &Ctx<'_>) -> Result<(), AppError> {
 }
 
 pub(super) fn recover_locked(ctx: &Ctx<'_>) -> Result<(), AppError> {
-    let Some(journal) = load_state(ctx.data_dir)
+    let Some(journal) = load_state(ctx.data_dir)?
         .journal
         .filter(|journal| journal.step != Step::Done)
     else {

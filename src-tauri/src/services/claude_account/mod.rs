@@ -473,7 +473,10 @@ impl ClaudeAccountManager {
         };
         let data_dir = self.data_dir.clone();
         tokio::task::spawn_blocking(move || {
-            let expiry = snapshot::load_state(&data_dir).login_expiry;
+            // 列表只展示过期时间，切换记录不可读时仍显示账号，不写回默认值。
+            let expiry = snapshot::load_state(&data_dir)
+                .map(|state| state.login_expiry)
+                .unwrap_or_default();
             let mut list: Vec<ClaudeAccount> = accounts
                 .iter()
                 .map(|(key, data)| {

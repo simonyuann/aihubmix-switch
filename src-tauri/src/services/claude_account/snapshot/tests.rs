@@ -10,6 +10,7 @@ use super::*;
 /// 做完、等调用方确认的切换日志。
 fn done(data: &Path) -> Option<Journal> {
     load_state(data)
+        .unwrap()
         .journal
         .filter(|journal| journal.step == Step::Done)
 }
@@ -17,6 +18,7 @@ fn done(data: &Path) -> Option<Journal> {
 /// 有没有没做完的切换。
 fn unfinished(data: &Path) -> bool {
     load_state(data)
+        .unwrap()
         .journal
         .is_some_and(|journal| journal.step != Step::Done)
 }
@@ -138,6 +140,110 @@ impl Fixture {
 }
 
 #[test]
+fn missing_and_legacy_snapshots_keep_their_defaults_and_expiry() {
+    let fx = Fixture::new();
+    let path = state::state_path(&fx.data);
+    let missing = load_state(&fx.data).unwrap();
+    assert!(missing.journal.is_none() && missing.login_expiry.is_empty());
+    confirm(&fx.data);
+    assert!(!path.exists());
+
+    std::fs::write(&path, b"{}").unwrap();
+    assert!(load_state(&fx.data).unwrap().journal.is_none());
+    let pending =
+        br#"{"journal":{"target":"work:","targetDir":"old","targetAccount":"fp","step":"parked"}}"#;
+    std::fs::write(&path, pending).unwrap();
+    confirm(&fx.data);
+    assert_eq!(std::fs::read(&path).unwrap(), pending.as_slice());
+
+    let legacy = br#"{
+        "journal":{"target":"work:","targetDir":"old","targetAccount":"fp","step":"done"},
+        "loginExpiry":{"me:":42}
+    }"#;
+    std::fs::write(&path, legacy).unwrap();
+    let journal = done(&fx.data).unwrap();
+    assert_eq!(journal.target, "work:");
+    assert!(journal.before_owner.is_none() && journal.target_org.is_none());
+    confirm(&fx.data);
+    let state = load_state(&fx.data).unwrap();
+    assert!(state.journal.is_none());
+    assert_eq!(state.login_expiry.get("me:"), Some(&42));
+}
+
+#[test]
+fn uncertain_snapshot_never_becomes_an_empty_writable_state() {
+    let fx = Fixture::new();
+    let path = state::state_path(&fx.data);
+    for bytes in [
+        b"{".as_slice(),
+        b"\xff",
+        b"null",
+        b"[]",
+        br#"{"unexpected":"private-marker"}"#,
+        br#"{"journal":{"step":"private-marker"}}"#,
+        br#"{"journal":{"target":"work:","targetDir":"","targetAccount":"fp","step":"done"}}"#,
+        br#"{"journal":null,"journal":null}"#,
+        br#"{"loginExpiry":{"me:":"private-marker"}}"#,
+    ] {
+        std::fs::write(&path, bytes).unwrap();
+        let error = load_state(&fx.data).unwrap_err();
+        let diagnostic = format!("{error} {error:?}");
+        assert!(!diagnostic.contains("private-marker"));
+        assert!(!diagnostic.contains(&fx.data.display().to_string()));
+        assert!(update_state(&fx.data, |_| panic!("invalid snapshot was editable")).is_err());
+        confirm(&fx.data);
+        assert!(recover(&fx.ctx()).is_err());
+        assert_eq!(std::fs::read(&path).unwrap(), bytes);
+    }
+
+    std::fs::remove_file(&path).unwrap();
+    std::fs::create_dir(&path).unwrap();
+    assert!(load_state(&fx.data).is_err());
+    assert!(update_state(&fx.data, |_| panic!("directory was editable")).is_err());
+    assert!(path.is_dir());
+}
+
+#[cfg(unix)]
+#[test]
+fn dangling_snapshot_link_is_not_a_missing_snapshot() {
+    let fx = Fixture::new();
+    let path = state::state_path(&fx.data);
+    let target = fx.data.join("missing");
+    std::os::unix::fs::symlink(&target, &path).unwrap();
+    assert!(update_state(&fx.data, |state| state.login_expiry.clear()).is_err());
+    assert_eq!(std::fs::read_link(&path).unwrap(), target);
+    assert!(!target.exists());
+}
+
+#[test]
+fn corrupt_snapshot_stops_switches_and_rollback_before_moving_logins() {
+    let fx = Fixture::new();
+    fx.sign_in_default("me", "org-me", "rt-live");
+    let (me, me_dir) = fx.account("me", "org-me", "rt-new");
+    let (work, work_dir) = fx.account("work", "org-work", "rt-work");
+    let before = fx.default_profile();
+    let path = state::state_path(&fx.data);
+    let bytes = br#"{"journal":"private-marker"}"#;
+    std::fs::write(&path, bytes).unwrap();
+
+    assert!(check_out(&fx.ctx(), &work, &work_dir).is_err());
+    assert!(check_back(&fx.ctx(), &work, &work_dir).is_err());
+    assert!(replace_live(&fx.ctx(), &me, &me_dir).is_err());
+    assert!(vacate(&fx.ctx(), &me, &me_dir).is_err());
+    assert_eq!(fx.default_profile(), before);
+    assert_eq!(fx.refresh_of(&fx.default()).as_deref(), Some("rt-live"));
+    assert_eq!(
+        fx.refresh_of(&Slot::Account(me_dir)).as_deref(),
+        Some("rt-new")
+    );
+    assert_eq!(
+        fx.refresh_of(&Slot::Account(work_dir)).as_deref(),
+        Some("rt-work")
+    );
+    assert_eq!(std::fs::read(&path).unwrap(), bytes.as_slice());
+}
+
+#[test]
 fn first_switch_stashes_the_default_login_and_moves_the_target_in() {
     let fx = Fixture::new();
     fx.sign_in_default("me", "org-me", "rt-me");
@@ -167,7 +273,10 @@ fn first_switch_stashes_the_default_login_and_moves_the_target_in() {
     assert!(stashed.0.get("mcpOAuth").is_none());
     assert_eq!(stashed_dir(&fx.data, "me:org-me"), Some(stash));
     assert!(fx.accounts.dir_of("me:org-me").is_none());
-    assert!(!load_state(&fx.data).login_expiry.contains_key("me:org-me"));
+    assert!(!load_state(&fx.data)
+        .unwrap()
+        .login_expiry
+        .contains_key("me:org-me"));
     // 资料换成 work 的，账号缓存删掉，其他键不碰
     let doc = fx.default_profile();
     assert_eq!(doc["oauthAccount"]["accountUuid"], "work");
@@ -398,10 +507,13 @@ fn login_expiry_is_noted_when_parked_and_dropped_when_live() {
     let (work, work_dir) = fx.account("work", "org-work", "rt-work");
 
     check_out(&fx.ctx(), &work, &work_dir).unwrap();
-    assert_eq!(load_state(&fx.data).login_expiry.get(&me), Some(&later));
+    assert_eq!(
+        load_state(&fx.data).unwrap().login_expiry.get(&me),
+        Some(&later)
+    );
 
     check_out(&fx.ctx(), &me, &me_dir).unwrap();
-    let state = load_state(&fx.data);
+    let state = load_state(&fx.data).unwrap();
     assert!(!state.login_expiry.contains_key(&me));
     // work 的凭据里没有这个字段：不记
     assert!(!state.login_expiry.contains_key(&work));
@@ -755,7 +867,10 @@ fn failure_after_the_commit_still_counts_as_switched() {
     );
     assert_eq!(fx.refresh_of(&fx.default()).as_deref(), Some("rt-work"));
     assert_eq!(
-        load_state(&fx.data).journal.map(|journal| journal.step),
+        load_state(&fx.data)
+            .unwrap()
+            .journal
+            .map(|journal| journal.step),
         Some(Step::Committed)
     );
 
@@ -900,7 +1015,10 @@ fn switching_keeps_fields_written_meanwhile() {
     })
     .unwrap();
     check_out(&fx.ctx(), &work, &work_dir).unwrap();
-    assert_eq!(load_state(&fx.data).login_expiry.get("other"), Some(&1));
+    assert_eq!(
+        load_state(&fx.data).unwrap().login_expiry.get("other"),
+        Some(&1)
+    );
     assert_eq!(done(&fx.data).map(|journal| journal.target), Some(work));
 }
 
@@ -1054,7 +1172,7 @@ fn relogin_of_an_account_not_in_the_default_slot_changes_nothing() {
         fx.refresh_of(&Slot::Account(work_dir)).as_deref(),
         Some("rt-work")
     );
-    assert!(load_state(&fx.data).journal.is_none());
+    assert!(load_state(&fx.data).unwrap().journal.is_none());
 }
 
 #[test]

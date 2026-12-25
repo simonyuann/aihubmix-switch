@@ -12,7 +12,7 @@ use crate::error::AppError;
 const STATE_FILENAME: &str = "claude-account-snapshot.json";
 
 #[derive(Debug, Default, Clone, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct State {
     /// 最近一次切换的日志：没做完、或做完了还没确认卡片写成
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -25,7 +25,7 @@ pub struct State {
 
 /// 一次切换的日志，只有指纹和账号 key，没有令牌。按 [`Step`] 推进，确认后删除。
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct Journal {
     pub target: String,
     pub target_dir: PathBuf,
@@ -56,15 +56,41 @@ pub enum Step {
     Done,
 }
 
-fn state_path(data_dir: &Path) -> PathBuf {
+pub(super) fn state_path(data_dir: &Path) -> PathBuf {
     data_dir.join(STATE_FILENAME)
 }
 
-pub fn load_state(data_dir: &Path) -> State {
-    std::fs::read(state_path(data_dir))
-        .ok()
-        .and_then(|bytes| serde_json::from_slice(&bytes).ok())
-        .unwrap_or_default()
+fn unreadable_state() -> AppError {
+    // 解析错误可能包含账号、路径或文件里的原文，不能传给日志和界面。
+    AppError::localized(
+        "claude.snapshot.unreadable",
+        "无法读取 Claude 登录切换记录，已保留原文件。请检查文件权限或从备份恢复后重试",
+        "The Claude sign-in switch record could not be read. The file was left intact. Check permissions or restore a backup and retry.",
+    )
+}
+
+/// 只有文件确实不存在时才能从空状态开始。未知字段也不能在读改写时被静默丢弃。
+pub fn load_state(data_dir: &Path) -> Result<State, AppError> {
+    let path = state_path(data_dir);
+    match std::fs::symlink_metadata(&path) {
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(State::default()),
+        Ok(meta) if meta.is_file() || (meta.is_symlink() && path.is_file()) => {}
+        _ => return Err(unreadable_state()),
+    }
+    let bytes = std::fs::read(path).map_err(|_| unreadable_state())?;
+    // Serde 也能按字段顺序把数组解成结构体，包括把 [] 解成默认状态。
+    if !bytes.trim_ascii_start().starts_with(b"{") {
+        return Err(unreadable_state());
+    }
+    let state: State = serde_json::from_slice(&bytes).map_err(|_| unreadable_state())?;
+    if state.journal.as_ref().is_some_and(|journal| {
+        journal.target.trim().is_empty()
+            || journal.target_dir.as_os_str().is_empty()
+            || journal.target_account.trim().is_empty()
+    }) {
+        return Err(unreadable_state());
+    }
+    Ok(state)
 }
 
 pub(super) fn save_state(data_dir: &Path, state: &State) -> Result<(), AppError> {
@@ -79,7 +105,7 @@ static STATE: Mutex<()> = Mutex::new(());
 /// 在锁里重读状态、改、落盘，返回改后的状态。
 pub fn update_state(data_dir: &Path, f: impl FnOnce(&mut State)) -> Result<State, AppError> {
     let _guard = STATE.lock_recover();
-    let mut state = load_state(data_dir);
+    let mut state = load_state(data_dir)?;
     f(&mut state);
     save_state(data_dir, &state)?;
     Ok(state)
@@ -87,20 +113,19 @@ pub fn update_state(data_dir: &Path, f: impl FnOnce(&mut State)) -> Result<State
 
 /// 调用方写完卡片（或已决定回滚方向）后调用：删掉做完的切换日志。没做完的留着给恢复。
 pub fn confirm(data_dir: &Path) {
-    let done = |state: &State| {
-        state
+    let guard = STATE.lock_recover();
+    let result = load_state(data_dir).and_then(|mut state| {
+        if state
             .journal
             .as_ref()
             .is_some_and(|journal| journal.step == Step::Done)
-    };
-    if !done(&load_state(data_dir)) {
-        return;
-    }
-    let result = update_state(data_dir, |state| {
-        if done(state) {
+        {
             state.journal = None;
+            save_state(data_dir, &state)?;
         }
+        Ok(())
     });
+    drop(guard);
     if let Err(error) = result {
         log::warn!("[ClaudeAccount] 清除切换日志失败: {error}");
     }

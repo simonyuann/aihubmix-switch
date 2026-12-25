@@ -163,21 +163,24 @@ fn restore_login(previous: PreviousLogin) -> bool {
 /// 登录换过去以后、卡片指针更新之前崩溃的话，指针还停在原来的卡上：这时把登录换回切换前
 /// 的号，和指针一致。
 pub fn recover_login_switch(db: &Database) {
+    if let Err(error) = try_recover_login_switch(db) {
+        log::warn!("[ClaudeAccount] 补完上次的登录切换失败: {error}");
+    }
+}
+
+fn try_recover_login_switch(db: &Database) -> Result<(), AppError> {
     let data_dir = crate::config::get_app_config_dir();
-    let Some(journal) = snapshot::load_state(&data_dir).journal else {
-        return;
+    let Some(journal) = snapshot::load_state(&data_dir)?.journal else {
+        return Ok(());
     };
     if journal.step != snapshot::Step::Done {
-        if let Err(error) = with_snapshot_ctx(&data_dir, snapshot::recover) {
-            log::warn!("[ClaudeAccount] 补完上次的登录切换失败: {error}");
-            return;
-        }
+        with_snapshot_ctx(&data_dir, snapshot::recover)?;
     }
-    let Some(journal) = snapshot::load_state(&data_dir)
+    let Some(journal) = snapshot::load_state(&data_dir)?
         .journal
         .filter(|journal| journal.step == snapshot::Step::Done)
     else {
-        return;
+        return Ok(());
     };
     // 指针已经是这个号的卡，或者用户之后在 Claude Code 里换了别的号：都不用动。换回失败时
     // 日志留着，下次启动再试
@@ -202,6 +205,7 @@ pub fn recover_login_switch(db: &Database) {
     if settled {
         snapshot::confirm(&data_dir);
     }
+    Ok(())
 }
 
 /// 账号 `account` 刚在授权中心重新登录（新登录在 `dir`）：它正在默认槽位里时，

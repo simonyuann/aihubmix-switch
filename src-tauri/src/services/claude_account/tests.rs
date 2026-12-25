@@ -69,7 +69,28 @@ async fn backup_login_counts_and_expiry_is_listed_and_removed() {
 
     manager.remove("acc:").await.unwrap();
     assert!(!backup.exists());
-    assert!(snapshot::load_state(tmp.path()).login_expiry.is_empty());
+    assert!(snapshot::load_state(tmp.path())
+        .unwrap()
+        .login_expiry
+        .is_empty());
+}
+
+#[tokio::test]
+async fn corrupt_snapshot_only_hides_expiry_in_the_account_list() {
+    let tmp = tempfile::tempdir().unwrap();
+    let manager = ClaudeAccountManager::new(tmp.path().to_path_buf());
+    let dir = manager.insert_for_test("acc:", "me@example.com").await;
+    std::fs::write(dir.join(".credentials.json"), "{}").unwrap();
+    let path = tmp.path().join("claude-account-snapshot.json");
+    let bytes = br#"{"loginExpiry":{"acc:":42},"journal":false}"#;
+    std::fs::write(&path, bytes).unwrap();
+
+    let listed = manager.list().await;
+    assert_eq!(listed.len(), 1);
+    assert_eq!(listed[0].id, "acc:");
+    assert!(!listed[0].requires_reauth);
+    assert_eq!(listed[0].login_expires_at, None);
+    assert_eq!(std::fs::read(&path).unwrap(), bytes.as_slice());
 }
 
 #[tokio::test]
