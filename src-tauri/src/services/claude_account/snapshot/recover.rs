@@ -1,6 +1,6 @@
 //! 恢复：补完崩溃时没做完的切换。
 
-use super::creds::{account_fingerprint, credential_org, strip_account_keys};
+use super::creds::{account_fingerprint, credential_org, has_login, strip_account_keys};
 use super::files::{backup_slot, read_profile, refresh_locks, storage_lock, write_profile};
 use super::store::Slot;
 use super::{identity, load_state, profile_owner, update_state, Ctx, Journal, Step, SWITCH};
@@ -32,6 +32,7 @@ pub(super) fn recover_locked(ctx: &Ctx<'_>) -> Result<Option<Journal>, AppError>
     let refreshed = !exact
         && journal.step == Step::Committed
         && journal.target_org.is_some()
+        && now.as_ref().is_some_and(has_login)
         && now.as_ref().and_then(credential_org) == journal.target_org
         && {
             let owner = profile_owner(&ctx.default)?;

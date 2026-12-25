@@ -67,33 +67,42 @@ pub fn with_login_switch<R>(
     target: Option<&Provider>,
     write: impl FnOnce() -> Result<R, AppError>,
 ) -> Result<R, AppError> {
-    let previous = match target {
+    let switched = match target {
         Some(target) => switch_login(target)?,
         None => None,
     };
     let result = write();
-    settle(previous, result.is_ok());
+    if let Some(snapshot::Outcome::Switched { journal, previous }) = switched {
+        let data_dir = crate::config::get_app_config_dir();
+        let keep = if result.is_ok() {
+            Ok(true)
+        } else {
+            pending_published()
+        };
+        let settled = keep.and_then(|keep| {
+            if keep {
+                snapshot::confirm(&data_dir, &journal);
+                return Ok(());
+            }
+            with_snapshot_ctx(&data_dir, |ctx| {
+                snapshot::restore(
+                    ctx,
+                    &journal,
+                    previous.as_ref().map(|(_, dir)| dir.as_path()),
+                )
+            })
+        });
+        if let Err(error) = settled {
+            log::warn!("[ClaudeAccount] 切换失败后未能确认登录，启动时再试: {error}");
+        }
+    }
     result
-}
-
-/// 换掉登录之前默认槽位里是什么：切换的后续步骤失败时用来换回去。
-enum PreviousLogin {
-    /// 原来的号和它被收回到的目录（账号目录，或没收录的号的暂存槽位）
-    Account {
-        account: String,
-        dir: std::path::PathBuf,
-    },
-    /// 原来没有登录：把刚移进去的 `target` 移回它的目录
-    Empty {
-        target: String,
-        dir: std::path::PathBuf,
-    },
 }
 
 /// 切到（或重新应用）`target` 之前：`target` 绑了本机账号时，把这个账号的登录移进
 /// 默认槽位。账号不在这台电脑上（别的设备同步来的卡）时不动登录，只记日志。
 /// 真的换了号时返回原来的号。
-fn switch_login(target: &Provider) -> Result<Option<PreviousLogin>, AppError> {
+fn switch_login(target: &Provider) -> Result<Option<snapshot::Outcome>, AppError> {
     if !snapshot::active() {
         return Ok(None);
     }
@@ -107,55 +116,13 @@ fn switch_login(target: &Provider) -> Result<Option<PreviousLogin>, AppError> {
     };
     // 切过去之前把共享层同步到最新（默认的设置、MCP 可能在这之后改过）
     claude_account::sync_shared(&dir);
-    let outcome = with_snapshot_ctx(&data_dir, |ctx| snapshot::check_out(ctx, &account, &dir))?;
-    Ok(match outcome {
-        snapshot::Outcome::Switched {
-            previous: Some((account, dir)),
-            ..
-        } => Some(PreviousLogin::Account { account, dir }),
-        snapshot::Outcome::Switched { previous: None, .. } => Some(PreviousLogin::Empty {
-            target: account,
-            dir,
-        }),
-        snapshot::Outcome::AlreadyLive => None,
-    })
+    with_snapshot_ctx(&data_dir, |ctx| snapshot::check_out(ctx, &account, &dir)).map(Some)
 }
 
-/// 换完登录之后写卡片的结果出来了：失败就按配置的走向决定换不换回。写成了、或换回成功（或
-/// 不用换回）就确认切换日志；换回失败时留着，启动时按卡片指针再核对一次。
-fn settle(previous: Option<PreviousLogin>, written: bool) {
-    let settled = written || previous.is_none_or(restore_login);
-    if settled {
-        snapshot::confirm(&crate::config::get_app_config_dir());
-    }
-}
-
-/// 登录换过去了、但 settings.json 或卡片指针没写成：把登录换回原来的号，免得界面说没切、
-/// 实际已经换了号。换不回去只记日志（原来的号在它的账号目录里，下次切过去就回来了）。
-///
-/// 配置操作已经开始发布时不换回：它会在下次操作或启动时前滚到这张卡，登录要和它同向。
-/// 返回登录是否已经和卡片一致（换回了，或不用换回）。
-fn restore_login(previous: PreviousLogin) -> bool {
+/// 发布中的配置会前滚到目标卡片。无法确定发布状态时保留切换日志。
+fn pending_published() -> Result<bool, AppError> {
     let store = crate::live::engine::DeviceStore::for_device();
-    if matches!(
-        crate::mode::operation::pending_published(&store, AppType::Claude.as_str()),
-        Ok(Some(true))
-    ) {
-        log::info!("[ClaudeAccount] 配置写入会前滚补完，登录保持切换后的账号");
-        return true;
-    }
-    let data_dir = crate::config::get_app_config_dir();
-    let result = with_snapshot_ctx(&data_dir, |ctx| match &previous {
-        PreviousLogin::Account { account, dir } => snapshot::check_back(ctx, account, dir),
-        PreviousLogin::Empty { target, dir } => snapshot::vacate(ctx, target, dir),
-    });
-    match result {
-        Ok(()) => true,
-        Err(error) => {
-            log::warn!("[ClaudeAccount] 切换失败后换回原来的登录也失败，启动时再试: {error}");
-            false
-        }
-    }
+    Ok(crate::mode::operation::pending_published(&store, AppType::Claude.as_str())? == Some(true))
 }
 
 /// 启动时补完上次没做完的登录切换（崩溃、断电）。要在补完配置操作之后调用（指针已落定）。
@@ -163,42 +130,20 @@ fn restore_login(previous: PreviousLogin) -> bool {
 /// 登录换过去以后、卡片指针更新之前崩溃的话，指针还停在原来的卡上：这时把登录换回切换前
 /// 的号，和指针一致。
 pub fn recover_login_switch(db: &Database) {
-    if let Err(error) = try_recover_login_switch(db) {
+    let data_dir = crate::config::get_app_config_dir();
+    let result = with_snapshot_ctx(&data_dir, |ctx| {
+        snapshot::reconcile(
+            ctx,
+            || {
+                let direct = crate::mode::current::direct_provider(db, &AppType::Claude)?;
+                Ok(direct.as_ref().and_then(bound_account))
+            },
+            pending_published,
+        )
+    });
+    if let Err(error) = result {
         log::warn!("[ClaudeAccount] 补完上次的登录切换失败: {error}");
     }
-}
-
-fn try_recover_login_switch(db: &Database) -> Result<(), AppError> {
-    let data_dir = crate::config::get_app_config_dir();
-    let Some(journal) = with_snapshot_ctx(&data_dir, snapshot::recover)?
-        .filter(|journal| journal.step == snapshot::Step::Done)
-    else {
-        return Ok(());
-    };
-    // 指针已经是这个号的卡，或者用户之后在 Claude Code 里换了别的号：都不用动。换回失败时
-    // 日志留着，下次启动再试
-    let pointer_matches = pointer_account(db).as_deref() == Some(journal.target.as_str());
-    let mut settled = true;
-    if !pointer_matches && snapshot::is_live(&journal.target) {
-        log::info!("[ClaudeAccount] 上次切换没来得及更新卡片，把登录换回原来的号");
-        let previous = match journal.before_owner {
-            // 原来的号不是账号时在它的暂存槽位里
-            Some(account) => claude_account::config_dir_on_disk(&data_dir, &account)
-                .or_else(|| snapshot::stashed_dir(&data_dir, &account))
-                .map(|dir| PreviousLogin::Account { account, dir }),
-            None => Some(PreviousLogin::Empty {
-                target: journal.target,
-                dir: journal.target_dir,
-            }),
-        };
-        if let Some(previous) = previous {
-            settled = restore_login(previous);
-        }
-    }
-    if settled {
-        snapshot::confirm(&data_dir);
-    }
-    Ok(())
 }
 
 /// 账号 `account` 刚在授权中心重新登录（新登录在 `dir`）：它正在默认槽位里时，
@@ -210,23 +155,13 @@ pub fn replace_live_login(account: &str, dir: &std::path::Path) {
     }
     let data_dir = crate::config::get_app_config_dir();
     match with_snapshot_ctx(&data_dir, |ctx| snapshot::replace_live(ctx, account, dir)) {
-        Ok(true) => {
-            // 同一个号换了一份登录，卡片不用动
-            snapshot::confirm(&data_dir);
+        Ok(Some(journal)) => {
+            snapshot::confirm(&data_dir, &journal);
             log::info!("[ClaudeAccount] 重新登录的账号正在使用，已换上新登录");
         }
-        Ok(false) => {}
+        Ok(None) => {}
         Err(error) => log::warn!("[ClaudeAccount] 重新登录后换上新登录失败: {error}"),
     }
-}
-
-/// 直连指针指着的那张卡绑的账号。
-fn pointer_account(db: &Database) -> Option<String> {
-    let app = AppType::Claude;
-    let current =
-        crate::mode::current::provider_for(db, &app, crate::mode::current::Purpose::Direct)
-            .ok()??;
-    bound_account(&db.get_provider_by_id(&current, &app).ok()??)
 }
 
 /// 账号在默认槽位、要用默认目录开终端时：Claude Code 现在用的必须是官方卡，否则

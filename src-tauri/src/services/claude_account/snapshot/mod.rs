@@ -42,7 +42,7 @@ use store::{CredentialStore, Slot};
 pub use files::backup_dir;
 pub use recover::recover;
 pub use state::{confirm, load_state, update_state, Journal, State, Step};
-pub use switch::{check_back, check_out, replace_live, vacate};
+pub use switch::{check_out, replace_live, restore};
 
 #[cfg(test)]
 use creds::{account_fingerprint, login_expiry, merge};
@@ -239,29 +239,40 @@ pub struct Ctx<'a> {
     pub accounts: &'a dyn Accounts,
 }
 
+/// 启动时先补完登录，再在切换锁外查询直连卡片和配置的发布方向。
+/// 查询失败保留原记录，只有确认指针未更新且配置不会前滚时才尝试换回。
+pub fn reconcile(
+    ctx: &Ctx<'_>,
+    direct_account: impl FnOnce() -> Result<Option<String>, AppError>,
+    published: impl FnOnce() -> Result<bool, AppError>,
+) -> Result<(), AppError> {
+    let Some(journal) = recover(ctx)?.filter(|entry| entry.step == Step::Done) else {
+        return Ok(());
+    };
+    if direct_account()?.as_deref() == Some(journal.target.as_str()) || published()? {
+        confirm(ctx.data_dir, &journal);
+        return Ok(());
+    }
+    restore(ctx, &journal, None)
+}
+
 /// 切换的结果。
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Outcome {
     /// 默认槽位里本来就是 T
     AlreadyLive,
     Switched {
+        journal: Box<Journal>,
         /// 原来默认槽位里的号和它被收回到的目录（账号目录或暂存槽位）：后面的步骤失败时用它切回去
         previous: Option<(String, PathBuf)>,
     },
 }
 
 /// 账号 `account`（没收录的）暂存着的登录目录：目录在、资料认得出是它时才有。
-pub fn stashed_dir(data_dir: &Path, account: &str) -> Option<PathBuf> {
+fn stashed_dir(data_dir: &Path, account: &str) -> Result<Option<PathBuf>, AppError> {
     let dir = layout::stash_dir(data_dir, account);
-    let found = profile_owner(&Slot::Account(dir.clone())).ok()??;
-    (found == account).then_some(dir)
-}
-
-/// 删掉一个暂存槽位：凭据（含它的备份槽位）和整个暂存目录。切换失败换回原来的号之后用。
-/// `dir` 不是暂存槽位时什么都不做。
-fn discard_stash(ctx: &Ctx<'_>, dir: &Path) -> Result<(), AppError> {
-    let _serial = SWITCH.lock_recover();
-    remove_stash(ctx.store, ctx.data_dir, dir)
+    let found = profile_owner(&Slot::Account(dir.clone()))?;
+    Ok((found.as_deref() == Some(account)).then_some(dir))
 }
 
 /// 账号 `account` 正式收录成账号之后：它要是还有暂存着的登录，删掉（尽力而为，失败只记日志）。

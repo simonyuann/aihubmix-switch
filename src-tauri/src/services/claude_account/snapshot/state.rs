@@ -140,14 +140,14 @@ pub fn update_state(data_dir: &Path, f: impl FnOnce(&mut State)) -> Result<State
 }
 
 /// 调用方写完卡片（或已决定回滚方向）后调用：删掉做完的切换日志。没做完的留着给恢复。
-pub fn confirm(data_dir: &Path) {
+pub fn confirm(data_dir: &Path, expected: &Journal) {
+    if expected.step != Step::Done {
+        return;
+    }
     let guard = STATE.lock_recover();
     let result = load_state(data_dir).and_then(|mut state| {
-        if state
-            .journal
-            .as_ref()
-            .is_some_and(|journal| journal.step == Step::Done)
-        {
+        // 读指针和发布卡片时不持有状态锁，回来只能确认自己看到的那一笔。
+        if state.journal.as_ref() == Some(expected) {
             state.journal = None;
             save_state(data_dir, &state)?;
         }
