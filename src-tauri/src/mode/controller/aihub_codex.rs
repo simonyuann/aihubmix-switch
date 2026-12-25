@@ -118,7 +118,7 @@ fn can_resume_config(state: &AppState, user: i64, mode: &ModeState) -> Result<bo
             .get("model_provider")
             .and_then(toml::Value::as_str)
             .is_none_or(|id| id == "openai")
-            && direct.as_ref().is_none_or(codex_direct::is_official));
+            && direct.as_ref().is_none_or(Provider::is_codex_official_card));
     }
     let Some(direct) = direct
         .filter(|p| crate::product_policy::own_provider_for_account(&AppType::Codex, p, user))

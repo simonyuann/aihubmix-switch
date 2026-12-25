@@ -73,9 +73,103 @@ pub fn is_official_category(category: Option<&str>) -> bool {
     category == Some("official")
 }
 
+pub(crate) const CODEX_OFFICIAL_PROVIDER_ID: &str = "codex-official";
+
+/// Whether to use the Codex client's ChatGPT login for this upstream.
+/// An unbound card with a stored API key uses the OpenAI API directly.
+/// The fixed legacy card keeps its original precedence.
+pub(crate) fn is_codex_official_provider(provider: &Provider) -> bool {
+    let is_fixed_official_id = provider.id == CODEX_OFFICIAL_PROVIDER_ID;
+    if is_fixed_official_id && provider.has_official_category() {
+        return true;
+    }
+
+    let has_auth_object = provider
+        .settings_config
+        .get("auth")
+        .is_some_and(Value::is_object);
+    let has_valid_config_shape = provider
+        .settings_config
+        .get("config")
+        .is_none_or(|config| config.is_null() || config.is_string());
+    if !has_auth_object || !has_valid_config_shape {
+        return false;
+    }
+
+    if provider.has_explicit_codex_third_party_upstream() {
+        return false;
+    }
+
+    let has_managed_account = provider
+        .meta
+        .as_ref()
+        .and_then(|meta| meta.managed_account_id_for("codex_oauth"))
+        .is_some_and(|account_id| !account_id.trim().is_empty());
+    if has_managed_account {
+        return true;
+    }
+
+    let has_stored_api_key = provider
+        .settings_config
+        .get("auth")
+        .and_then(|auth| auth.get("OPENAI_API_KEY"))
+        .and_then(Value::as_str)
+        .is_some_and(|key| !key.trim().is_empty());
+    if has_stored_api_key {
+        return false;
+    }
+
+    is_fixed_official_id || provider.has_official_category()
+}
+
 impl Provider {
     pub fn has_official_category(&self) -> bool {
         is_official_category(self.category.as_deref())
+    }
+
+    /// Card management also recognizes legacy managed logins without a category.
+    /// Use `is_codex_official_provider` for the narrower upstream authentication check.
+    pub(crate) fn is_codex_official_card(&self) -> bool {
+        self.has_official_category() || is_codex_official_provider(self)
+    }
+
+    pub(crate) fn has_explicit_codex_third_party_upstream(&self) -> bool {
+        let non_empty_setting = |key: &str| {
+            self.settings_config
+                .get(key)
+                .and_then(Value::as_str)
+                .is_some_and(|value| !value.trim().is_empty())
+        };
+        let config = self
+            .settings_config
+            .get("config")
+            .and_then(Value::as_str)
+            .map(|text| {
+                crate::codex_config::strip_codex_unified_session_bucket(text)
+                    .unwrap_or_else(|_| text.to_string())
+            });
+        let config = config.as_deref();
+
+        ["baseUrl", "baseURL", "base_url"]
+            .into_iter()
+            .any(non_empty_setting)
+            || config
+                .and_then(crate::codex_config::extract_codex_experimental_bearer_token)
+                .is_some()
+            || config
+                .and_then(crate::codex_config::extract_codex_base_url)
+                .is_some()
+            || config
+                .and_then(|text| text.parse::<toml::Value>().ok())
+                .and_then(|doc| {
+                    doc.get("model_provider")
+                        .and_then(toml::Value::as_str)
+                        .map(str::trim)
+                        .filter(|provider_id| !provider_id.is_empty())
+                        .map(str::to_string)
+                })
+                // Upstream resolves the built-in name case-sensitively. `OpenAI` is custom.
+                .is_some_and(|provider_id| provider_id != "openai")
     }
 
     /// 从现有ID创建供应商
@@ -1341,6 +1435,28 @@ mod tests {
     };
     use serde_json::json;
     use std::collections::HashMap;
+
+    #[test]
+    fn codex_card_category_and_client_login_have_distinct_precedence() {
+        let mut card = Provider::with_id("custom".into(), "Codex".into(), json!({}), None);
+        card.category = Some("official".into());
+        for settings in [
+            json!({"auth": null}),
+            json!({"auth": {}, "config": []}),
+            json!({"auth": {}, "baseURL": "https://example.invalid"}),
+            json!({"auth": {"OPENAI_API_KEY": "test"}}),
+        ] {
+            card.settings_config = settings;
+            assert!(card.is_codex_official_card());
+            assert!(!super::is_codex_official_provider(&card));
+        }
+        card.id = super::CODEX_OFFICIAL_PROVIDER_ID.into();
+        assert!(super::is_codex_official_provider(&card));
+        card.category = None;
+        assert!(!card.is_codex_official_card());
+        card.settings_config = json!({"auth": {}});
+        assert!(card.is_codex_official_card());
+    }
 
     #[test]
     fn proxy_injected_oauth_excludes_codex_oauth() {

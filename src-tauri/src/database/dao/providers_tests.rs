@@ -8,6 +8,66 @@ fn provider(id: &str) -> Provider {
 }
 
 #[test]
+fn unbind_codex_accounts_keeps_official_and_legacy_managed_cards() {
+    let db = Database::memory().unwrap();
+    let app = AppType::Codex;
+    for (id, category, config) in [
+        (
+            "marked",
+            Some("official"),
+            json!({"auth": {}, "baseUrl": "https://example.invalid"}),
+        ),
+        ("legacy", None, json!({"auth": {}, "config": null})),
+        (
+            "custom",
+            None,
+            json!({"auth": {"keep": false}, "config": "model_provider = 'OpenAI'"}),
+        ),
+        (
+            "invalid",
+            None,
+            json!({"auth": {"keep": false}, "config": []}),
+        ),
+    ] {
+        let mut row = provider(id);
+        row.category = category.map(str::to_owned);
+        row.settings_config = config;
+        row.meta = Some(
+            serde_json::from_value(json!({
+                "authBinding": {
+                    "source": "managed_account",
+                    "authProvider": "codex_oauth",
+                    "accountId": "account"
+                }
+            }))
+            .unwrap(),
+        );
+        db.save_provider(&app, &row).unwrap();
+    }
+    let ids = ["account".to_owned()];
+    assert_eq!(
+        db.unbind_codex_managed_accounts(&ids).unwrap(),
+        ["custom", "invalid"]
+    );
+    let rows = db.get_all_providers(&app).unwrap();
+    for id in ["marked", "legacy"] {
+        let meta = rows[id].meta.as_ref().unwrap();
+        assert_eq!(
+            meta.managed_account_id_for("codex_oauth").as_deref(),
+            Some("account")
+        );
+    }
+    for id in ["custom", "invalid"] {
+        assert!(rows[id]
+            .meta
+            .as_ref()
+            .is_none_or(|meta| meta.auth_binding.is_none()));
+        assert_eq!(rows[id].settings_config["auth"], json!({}));
+    }
+    assert!(db.unbind_codex_managed_accounts(&ids).unwrap().is_empty());
+}
+
+#[test]
 fn provider_list_batches_endpoints_without_crossing_apps_or_changing_order() {
     let db = Database::memory().unwrap();
     let mut first = provider("z");

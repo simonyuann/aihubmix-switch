@@ -10,9 +10,9 @@
 //! - `src/components/providers/forms/GrokBuildProviderForm.tsx`（"Grok Official"）
 
 use crate::app_config::AppType;
+use crate::provider::CODEX_OFFICIAL_PROVIDER_ID;
 
 pub(crate) const CLAUDE_DESKTOP_OFFICIAL_PROVIDER_ID: &str = "claude-desktop-official";
-pub(crate) const CODEX_OFFICIAL_PROVIDER_ID: &str = "codex-official";
 pub(crate) const GROKBUILD_OFFICIAL_PROVIDER_ID: &str = "grokbuild-official";
 pub(crate) const OFFICIAL_ACCOUNT_CARD_INFIX: &str = "-official-acct-";
 pub(crate) const OFFICIAL_ACCOUNT_CARD_APPS: &[AppType] = &[

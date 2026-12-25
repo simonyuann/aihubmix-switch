@@ -59,13 +59,6 @@ fn app() -> &'static str {
     AppType::Codex.as_str()
 }
 
-/// 官方卡：`category == "official"`，或按 `is_codex_official_provider` 认出来的（早期
-/// 绑定托管账号时没存 category 的卡）。
-pub(crate) fn is_official(provider: &Provider) -> bool {
-    provider.has_official_category()
-        || crate::proxy::providers::is_codex_official_provider(provider)
-}
-
 fn managed_account(provider: &Provider) -> Option<String> {
     ProviderService::managed_codex_oauth_account_id(provider)
 }
@@ -166,7 +159,7 @@ fn target_provider<'a>(target: &Target<'a>) -> Option<&'a Provider> {
 
 fn target_account(target: &Target<'_>) -> Option<String> {
     target_provider(target)
-        .filter(|provider| is_official(provider))
+        .filter(|provider| provider.is_codex_official_card())
         .and_then(managed_account)
 }
 
@@ -252,7 +245,7 @@ pub(crate) async fn off_runtime<T: Send + 'static>(
 
 /// 官方做路由、发布了 Stack 模型：目录里要写全官方模型。
 pub(crate) fn needs_official_rows(route: &Provider, stack: &[Member]) -> bool {
-    !stack.is_empty() && is_official(route)
+    !stack.is_empty() && route.is_codex_official_card()
 }
 
 /// 按未加锁读到的内容预测这次操作之后 Codex 会用的登录（能取官方列表的才是 `Ok`，否则带
@@ -410,7 +403,7 @@ fn auth_target<'a>(goal: &'a AuthGoal, op_name: &str) -> AuthTarget<'a> {
 pub(super) fn project(provider: &Provider) -> Result<CodexProjection, AppError> {
     let mut projection = CodexProjection::of(&RowInput {
         settings: &provider.settings_config,
-        official: is_official(provider),
+        official: provider.is_codex_official_card(),
         proxy_injected_oauth: provider.uses_proxy_injected_oauth(),
     })?;
     if let Route::Custom {
@@ -500,7 +493,7 @@ fn row_facts(db: &Database) -> Result<RowFacts, AppError> {
         .values()
     {
         let auth = provider.settings_config.get("auth");
-        if is_official(provider) {
+        if provider.is_codex_official_card() {
             if managed_account(provider).is_none() {
                 if let Some(auth) =
                     auth.filter(|auth| codex_auth_has_credential_login_material(auth))
@@ -514,15 +507,14 @@ fn row_facts(db: &Database) -> Result<RowFacts, AppError> {
         // `codex login --with-api-key` 导入的 default 行也是非官方，但它的 config 没有路由，
         // Key 就是用户自己的登录：收进来会把 live 里这份登录认成残留，切到第三方时删掉、不进
         // 暂存，切回官方也还不回来（#10195）。
-        let routes_elsewhere =
-            crate::proxy::providers::has_explicit_codex_third_party_upstream(provider)
-                || provider
-                    .settings_config
-                    .get("config")
-                    .and_then(Value::as_str)
-                    .and_then(|text| text.parse::<toml_edit::DocumentMut>().ok())
-                    .and_then(|doc| doc.get("openai_base_url")?.as_str().map(str::to_string))
-                    .is_some_and(|url| !url.trim().is_empty());
+        let routes_elsewhere = provider.has_explicit_codex_third_party_upstream()
+            || provider
+                .settings_config
+                .get("config")
+                .and_then(Value::as_str)
+                .and_then(|text| text.parse::<toml_edit::DocumentMut>().ok())
+                .and_then(|doc| doc.get("openai_base_url")?.as_str().map(str::to_string))
+                .is_some_and(|url| !url.trim().is_empty());
         if routes_elsewhere {
             if let Some(key) = auth.and_then(extract_codex_auth_api_key) {
                 facts.third_party_keys.push(key);
@@ -644,7 +636,7 @@ pub(crate) fn plan(
         _ => (Vec::new(), Vec::new(), Vec::new()),
     };
 
-    let official = provider.is_some_and(is_official);
+    let official = provider.is_some_and(Provider::is_codex_official_card);
     let managed_login = prepared.target_login.as_ref().map(|(_, auth)| auth.clone());
     let mut openai_route = None;
     // 「暂停使用官方登录」只管代理契约：直连照常。
@@ -820,7 +812,9 @@ pub(crate) fn plan(
     if let Some(catalog) = &stack_catalog {
         let (model, effort) = crate::settings::codex_stack_subagent();
         // 原生 slug 只对应官方默认那家：默认换成第三方后，同名的第三方模型不能顶替。
-        let model = model.filter(|m| m.starts_with("ccs-") || provider.is_some_and(is_official));
+        let model = model.filter(|m| {
+            m.starts_with("ccs-") || provider.is_some_and(Provider::is_codex_official_card)
+        });
         nested.extend(stack_subagent_nested(
             catalog,
             model.as_deref(),
@@ -844,7 +838,7 @@ pub(crate) fn plan(
 
     let leaving_official = owner
         .provider()
-        .filter(|provider| is_official(provider) && managed_account(provider).is_none())
+        .filter(|provider| provider.is_codex_official_card() && managed_account(provider).is_none())
         .map(row_auth);
 
     let native_image = provider.is_some_and(crate::aihubmix::native_imagegen::supported)
@@ -1021,7 +1015,7 @@ pub(crate) fn stack_subagent_choices(
 pub(crate) fn published_official_subagent_choices(
     provider: &Provider,
 ) -> Vec<crate::mode::stack::StackSubagentModel> {
-    if !is_official(provider) || route_owns_catalog(provider) {
+    if !provider.is_codex_official_card() || route_owns_catalog(provider) {
         return Vec::new();
     }
     crate::config::read_json_file::<Value>(&get_codex_model_catalog_path())
@@ -1098,7 +1092,7 @@ fn stack_catalog(
         return Ok(None);
     }
     let route_text = projection.catalog_input_text();
-    let route_row = if is_official(route) {
+    let route_row = if route.is_codex_official_card() {
         // 写了目录之后 Codex 只认文件里的模型：拿不到官方行时不能写出只有 Stack 模型的目录。
         match prepared.native.as_ref().and_then(NativeRows::rows) {
             Some(rows) => CodexStackRoute::Official {

@@ -148,7 +148,7 @@ pub fn view(
     // 没绑托管账号的官方卡：auth.json 框和 TOML 一样显示切过去之后盘上的样子。行里存的
     // 登录是旧版回填的快照，Codex 轮换 token 后就对不上了；切换也不拿它覆盖同一个人的
     // 登录（见 `codex_login::official`）。用户没改就不存回行，见 [`plan_save`]。
-    if codex_direct::is_official(&provider)
+    if provider.is_codex_official_card()
         && super::ProviderService::managed_codex_oauth_account_id(&provider).is_none()
     {
         let on_disk = codex_direct::predicted_auth_file(

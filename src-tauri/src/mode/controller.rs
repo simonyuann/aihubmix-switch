@@ -1603,7 +1603,7 @@ impl StackWriteError {
 /// 写进目录。
 fn check_stack_member(app: &AppType, provider: &Provider) -> Result<(), String> {
     let official = match app {
-        AppType::Codex => codex_direct::is_official(provider),
+        AppType::Codex => provider.is_codex_official_card(),
         AppType::Agy => agy_direct::is_official(provider),
         _ => provider.has_official_category(),
     };
@@ -1880,7 +1880,7 @@ fn codex_stack_notice_with_reasons(
     if codex_direct::route_owns_catalog(&route) {
         return Some(("routeOwnsCatalog", Vec::new()));
     }
-    if !codex_direct::is_official(&route) {
+    if !route.is_codex_official_card() {
         return None;
     }
     match codex_official_models::last_source()? {

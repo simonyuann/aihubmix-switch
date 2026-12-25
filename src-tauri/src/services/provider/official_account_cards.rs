@@ -23,7 +23,7 @@ use crate::error::AppError;
 use crate::provider::{AuthBinding, AuthBindingSource, Provider, ProviderMeta, UsageScript};
 use crate::store::AppState;
 
-use super::{agy_direct, claude_official, codex_direct, copilot_direct, grok_direct};
+use super::{agy_direct, claude_official, copilot_direct, grok_direct};
 
 pub(crate) const AUTH_PROVIDER_CLAUDE_OFFICIAL: &str = "claude_official";
 pub(crate) const AUTH_PROVIDER_CODEX_OAUTH: &str = "codex_oauth";
@@ -82,7 +82,7 @@ pub(crate) fn is_official_account_card_id(id: &str) -> bool {
 pub(crate) fn is_official_for_app(app_type: &AppType, provider: &Provider) -> bool {
     match app_type {
         AppType::Claude => claude_official::is_official(provider),
-        AppType::Codex => codex_direct::is_official(provider),
+        AppType::Codex => provider.is_codex_official_card(),
         AppType::GrokBuild => grok_direct::is_official(provider),
         AppType::Agy => agy_direct::is_official(provider),
         AppType::Copilot => copilot_direct::is_official(provider),
@@ -358,8 +358,7 @@ fn native_login_card(
         .find(|card| {
             is_official_for_app(app, card)
                 && bound_official_account_id(app, card).is_none()
-                && (*app != AppType::Codex
-                    || crate::proxy::providers::is_codex_official_provider(card))
+                && (*app != AppType::Codex || crate::provider::is_codex_official_provider(card))
         })
     {
         return Ok(card.clone());

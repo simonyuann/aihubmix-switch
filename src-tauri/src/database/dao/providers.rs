@@ -139,7 +139,7 @@ impl Database {
             provider.meta = Some(serde_json::from_value(meta.clone()).map_err(parse_error)?);
             // Official account cards are never converted to unbound cards.
             // Otherwise they would become native-login cards and appear on every device.
-            if crate::services::provider::codex_direct::is_official(&provider) {
+            if provider.is_codex_official_card() {
                 continue;
             }
             meta.as_object_mut()

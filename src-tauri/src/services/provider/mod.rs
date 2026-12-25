@@ -84,8 +84,7 @@ fn desktop_needs_routing_error() -> AppError {
 }
 
 pub fn official_provider_supports_proxy_takeover(app_type: &AppType, provider: &Provider) -> bool {
-    matches!(app_type, AppType::Codex)
-        && crate::proxy::providers::is_codex_official_provider(provider)
+    matches!(app_type, AppType::Codex) && crate::provider::is_codex_official_provider(provider)
 }
 
 /// 统一会话开关变更后，立即按新开关状态重写当前官方 Codex 供应商的选路（关键字段），
@@ -101,7 +100,7 @@ pub fn reapply_current_codex_official_live(state: &AppState) -> Result<bool, App
     let Some(provider) = providers.get(&current_id)? else {
         return Ok(false);
     };
-    if !codex_direct::is_official(provider) {
+    if !provider.is_codex_official_card() {
         return Ok(false);
     }
     live::sync_live_for_provider_respecting_mode(state, &AppType::Codex, provider, None)?;
@@ -129,7 +128,7 @@ pub fn reapply_current_codex_third_party_live(state: &AppState) -> Result<bool, 
     let Some(provider) = providers.get(&current_id)? else {
         return Ok(false);
     };
-    if codex_direct::is_official(provider) {
+    if provider.is_codex_official_card() {
         return Ok(false);
     }
     live::write_live_for_state(state, &AppType::Codex, provider)?;
@@ -4053,7 +4052,7 @@ wire_api = "responses"
                 if logout_all {
                     assert_eq!(active.id, "current");
                 } else {
-                    assert!(codex_direct::is_official(&active));
+                    assert!(active.is_codex_official_card());
                     assert_eq!(
                         official_account_cards::bound_official_account_id(&AppType::Codex, &active),
                         None
@@ -6770,7 +6769,7 @@ impl ProviderService {
             return Ok(category);
         };
         let official = match app_type {
-            AppType::Codex => codex_direct::is_official(&row),
+            AppType::Codex => row.is_codex_official_card(),
             AppType::Gemini => gemini_direct::is_official(&row),
             AppType::Agy => agy_direct::is_official(&row),
             AppType::Copilot => copilot_direct::is_official(&row),
@@ -6878,7 +6877,7 @@ impl ProviderService {
                 (None, Some(draft)) => codex_editor::Origin::row(draft)?,
                 (None, None) => codex_editor::Origin::Live(codex_editor::live_exclusive(state)?),
             },
-            codex_direct::is_official(&provider),
+            provider.is_codex_official_card(),
             provider.uses_proxy_injected_oauth(),
             editor.on_conflict,
         )?;
@@ -8362,7 +8361,7 @@ impl ProviderService {
         }
         // 保留登录关闭时切到第三方要删掉 auth.json。删不掉（只读目录、被占用）不让切换
         // 失败：配置和指针都已提交，但要让用户看到官方登录还在盘上。
-        if !codex_direct::is_official(provider)
+        if !provider.is_codex_official_card()
             && !crate::settings::preserve_codex_official_auth_on_switch()
             && crate::codex_config::get_codex_auth_path().exists()
         {
