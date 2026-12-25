@@ -179,5 +179,6 @@ strip = "symbols"
 
 [dev-dependencies]
 serial_test = "3"
+syn = { version = "2", features = ["full", "visit"] }
 tauri = { version = "2.8.2", features = ["test"] }
 tokio = { version = "1", features = ["test-util"] }
