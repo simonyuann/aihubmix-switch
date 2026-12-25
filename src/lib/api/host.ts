@@ -1,6 +1,7 @@
 import { invoke } from "@tauri-apps/api/core";
+import type { WindowTheme } from "@/lib/theme";
 
-export type WindowTheme = "light" | "dark" | "system";
+export type { WindowTheme };
 
 // Shared by the startup query and legacy configLoadError events. Older
 // events can omit fields present in a complete native InitErrorPayload.

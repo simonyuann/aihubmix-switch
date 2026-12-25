@@ -5,7 +5,14 @@ import React, {
   useMemo,
   useState,
 } from "react";
-import { hostApi, type WindowTheme as Theme } from "@/lib/api/host";
+import { hostApi } from "@/lib/api/host";
+import {
+  observeTheme,
+  readTheme,
+  setThemeClasses,
+  THEME_STORAGE_KEY,
+  type WindowTheme as Theme,
+} from "@/lib/theme";
 
 interface ThemeProviderProps {
   children: React.ReactNode;
@@ -35,8 +42,7 @@ function applyColorScheme(isDark: boolean) {
     return;
   }
   root.classList.add("theme-switching");
-  root.classList.toggle("dark", isDark);
-  root.classList.toggle("light", !isDark);
+  setThemeClasses(root, isDark);
   // 强制重排一次，让不带过渡的新颜色先落定，再在第二帧恢复过渡。
   void window.document.body?.offsetHeight;
   window.requestAnimationFrame(() => {
@@ -46,99 +52,38 @@ function applyColorScheme(isDark: boolean) {
   });
 }
 
+async function syncNativeTheme(theme: Theme) {
+  try {
+    // Tauri needs "system" to release a native title bar override.
+    await hostApi.setWindowTheme(theme);
+  } catch (error) {
+    console.debug("Failed to set native window theme:", error);
+  }
+}
+
 export function ThemeProvider({
   children,
   defaultTheme = "system",
-  storageKey = "cc-switch-theme",
+  storageKey = THEME_STORAGE_KEY,
 }: ThemeProviderProps) {
-  const getInitialTheme = () => {
-    if (typeof window === "undefined") {
-      return defaultTheme;
-    }
-
-    const stored = window.localStorage.getItem(storageKey) as Theme | null;
-    if (stored === "light" || stored === "dark" || stored === "system") {
-      return stored;
-    }
-
-    return defaultTheme;
-  };
-
-  const [theme, setThemeState] = useState<Theme>(getInitialTheme);
+  const [theme, setThemeState] = useState(() =>
+    readTheme(storageKey, defaultTheme),
+  );
 
   useEffect(() => {
-    if (typeof window === "undefined") {
-      return;
+    try {
+      window.localStorage.setItem(storageKey, theme);
+    } catch {
+      // The current window can still switch themes without persistence.
     }
-
-    window.localStorage.setItem(storageKey, theme);
   }, [theme, storageKey]);
 
   useEffect(() => {
-    if (typeof window === "undefined") {
-      return;
-    }
-
-    const isDark =
-      theme === "system"
-        ? window.matchMedia &&
-          window.matchMedia("(prefers-color-scheme: dark)").matches
-        : theme === "dark";
-    applyColorScheme(isDark);
+    return observeTheme(theme, ({ dark }) => applyColorScheme(dark));
   }, [theme]);
 
   useEffect(() => {
-    if (typeof window === "undefined") {
-      return;
-    }
-
-    const mediaQuery = window.matchMedia("(prefers-color-scheme: dark)");
-    const handleChange = () => {
-      if (theme !== "system") {
-        return;
-      }
-
-      applyColorScheme(mediaQuery.matches);
-    };
-
-    if (theme === "system") {
-      handleChange();
-    }
-
-    mediaQuery.addEventListener("change", handleChange);
-    return () => mediaQuery.removeEventListener("change", handleChange);
-  }, [theme]);
-
-  // Sync native window theme (Windows/macOS title bar)
-  useEffect(() => {
-    if (typeof window === "undefined") {
-      return;
-    }
-
-    let isCancelled = false;
-
-    const updateNativeTheme = async (nativeTheme: Theme) => {
-      if (isCancelled) return;
-      try {
-        await hostApi.setWindowTheme(nativeTheme);
-      } catch (e) {
-        // Ignore errors (e.g., when not running in Tauri)
-        console.debug("Failed to set native window theme:", e);
-      }
-    };
-
-    // When "system", pass "system" so Tauri uses None (follows OS theme natively).
-    // This keeps the WebView's prefers-color-scheme in sync with the real OS theme,
-    // allowing effect #3's media query listener to fire on system theme changes.
-    if (theme === "system") {
-      updateNativeTheme("system");
-    } else {
-      updateNativeTheme(theme);
-    }
-
-    return () => {
-      isCancelled = true;
-    };
+    void syncNativeTheme(theme);
   }, [theme]);
 
   const value = useMemo<ThemeContextValue>(
