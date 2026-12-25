@@ -59,9 +59,10 @@ pub fn restore(
     }
     if owner.as_deref() != Some(journal.target.as_str())
         || journal.before_owner.as_ref() == Some(&journal.target)
+        || journal.rollback
         || journal.target_dir == layout::stash_dir(ctx.data_dir, &journal.target)
     {
-        // 手动换号、登出、同号重新登录都不用回滚。目标是暂存槽位时，已经在换回原登录。
+        // 手动换号、登出、同号重新登录都不用回滚。旧日志仍靠暂存目录识别换回操作。
         confirm(ctx.data_dir, journal);
         return Ok(());
     }
@@ -244,6 +245,7 @@ fn plan(
         target_account: account_fingerprint(&target_secret),
         before_account: live.as_ref().map(account_fingerprint),
         before_owner: live_owner.as_ref().map(|owner| owner.key.clone()),
+        rollback: matches!(mode, Mode::Restore(_)),
         step: Step::Parked,
     };
     Ok(Some(Plan {

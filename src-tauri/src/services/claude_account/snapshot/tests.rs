@@ -173,6 +173,11 @@ fn missing_and_legacy_snapshots_keep_their_defaults_and_expiry() {
     let journal = done(&fx.data).unwrap();
     assert_eq!(journal.target, "work:");
     assert!(journal.before_owner.is_none() && journal.target_org.is_none());
+    assert!(!journal.rollback);
+    assert!(serde_json::to_value(&journal)
+        .unwrap()
+        .get("rollback")
+        .is_none());
     confirm(&fx.data, &journal);
     let state = load_state(&fx.data).unwrap();
     assert!(state.journal.is_none());
@@ -192,6 +197,7 @@ fn uncertain_snapshot_never_becomes_an_empty_writable_state() {
         br#"{"journal":{"step":"private-marker"}}"#,
         br#"{"journal":["work:","private-marker",null,"fp",null,null,"done"]}"#,
         br#"{"journal":{"target":"work:","targetDir":"old","targetAccount":"fp","step":"done","version":2}}"#,
+        br#"{"journal":{"target":"work:","targetDir":"old","targetAccount":"fp","step":"done","rollback":"yes"}}"#,
         br#"{"journal":{"target":"private-marker","target":"work:","targetDir":"old","targetAccount":"fp","step":"done"}}"#,
         br#"{"journal":{"target":"work:","targetDir":"","targetAccount":"fp","step":"done"}}"#,
         br#"{"journal":null,"journal":null}"#,
@@ -651,6 +657,7 @@ fn change_after_reading_cancels_the_switch() {
         target_account: "fp".into(),
         before_account: None,
         before_owner: None,
+        rollback: false,
         step: Step::Done,
     };
     update_state(&fx.data, |state| state.journal = Some(prior.clone())).unwrap();
@@ -688,6 +695,7 @@ fn recovery_finishes_a_committed_switch() {
                 target_account: account_fingerprint(&target),
                 before_account: Some(account_fingerprint(&secret("org-me", "rt-me"))),
                 before_owner: Some(identity::account_key("me", Some("org-me"))),
+                rollback: false,
                 step: Step::Parked,
             }),
             ..Default::default()
@@ -721,6 +729,7 @@ fn recovery_drops_a_switch_that_never_committed() {
                 target_account: account_fingerprint(&target),
                 before_account: Some(account_fingerprint(&secret("org-me", "rt-me"))),
                 before_owner: Some(identity::account_key("me", Some("org-me"))),
+                rollback: false,
                 step: Step::Parked,
             }),
             ..Default::default()
@@ -752,6 +761,7 @@ fn recovery_leaves_a_later_login_alone() {
                 target_account: account_fingerprint(&target),
                 before_account: None,
                 before_owner: None,
+                rollback: false,
                 step: Step::Committed,
             }),
             ..Default::default()
@@ -786,6 +796,7 @@ fn recovery_finishes_a_committed_switch_after_a_refresh() {
                 target_account: account_fingerprint(&target),
                 before_account: None,
                 before_owner: Some(identity::account_key("me", Some("org-me"))),
+                rollback: false,
                 step: Step::Committed,
             }),
             ..Default::default()
@@ -859,6 +870,7 @@ fn recovery_leaves_a_later_login_in_the_same_org_alone() {
                 target_account: account_fingerprint(&target),
                 before_account: None,
                 before_owner: Some(identity::account_key("me", Some("org-me"))),
+                rollback: false,
                 step: Step::Committed,
             }),
             ..Default::default()
@@ -972,6 +984,7 @@ fn recovery_finds_the_target_in_its_new_folder_after_a_relogin() {
                 target_account: account_fingerprint(&target),
                 before_account: Some(account_fingerprint(&secret("org-me", "rt-me"))),
                 before_owner: Some(identity::account_key("me", Some("org-me"))),
+                rollback: false,
                 step: Step::Committed,
             }),
             ..Default::default()
@@ -1311,6 +1324,61 @@ fn startup_distinguishes_missing_profile_from_sign_out() {
 }
 
 #[test]
+fn startup_never_reverses_a_committed_rollback_to_a_registered_account() {
+    for step in [Step::Parked, Step::Committed, Step::Done] {
+        let fx = Fixture::new();
+        fx.sign_in_default("me", "team", "rt-me");
+        let (me, me_dir) = fx.account("me", "team", "rt-me");
+        let (work, work_dir) = fx.account("work", "team", "rt-work");
+        check_out(&fx.ctx(), &work, &work_dir).unwrap();
+        let forward = done(&fx.data).unwrap();
+        assert!(!forward.rollback);
+
+        // The original card uses the default login, without an account binding.
+        let failing = FailOn {
+            inner: &fx.store,
+            slot: Slot::Account(backup_dir(&me_dir)),
+        };
+        let ctx = Ctx {
+            store: &failing,
+            ..fx.ctx()
+        };
+        restore(&ctx, &forward, Some(&me_dir)).unwrap();
+        let reverse = load_state(&fx.data).unwrap().journal.unwrap();
+        assert_eq!(reverse.step, Step::Committed);
+        assert!(reverse.rollback);
+        assert_eq!(reverse.target, me);
+        assert_eq!(reverse.before_owner.as_ref(), Some(&work));
+
+        match step {
+            // The default write succeeded just before the step could be saved.
+            Step::Parked => {
+                update_state(&fx.data, |state| {
+                    state.journal.as_mut().unwrap().step = Step::Parked;
+                })
+                .unwrap();
+            }
+            Step::Committed => {}
+            Step::Done => {
+                recover(&fx.ctx()).unwrap();
+                assert!(done(&fx.data).unwrap().rollback);
+            }
+        }
+        for _ in 0..2 {
+            reconcile(&fx.ctx(), || Ok(None), || Ok(false)).unwrap();
+            assert!(load_state(&fx.data).unwrap().journal.is_none());
+            assert_eq!(default_owner(&fx.default()).as_ref(), Some(&me));
+            assert_eq!(fx.refresh_of(&fx.default()).as_deref(), Some("rt-me"));
+            assert!(fx.refresh_of(&Slot::Account(me_dir.clone())).is_none());
+            assert_eq!(
+                fx.refresh_of(&Slot::Account(work_dir.clone())).as_deref(),
+                Some("rt-work")
+            );
+        }
+    }
+}
+
+#[test]
 fn failed_rollback_finalization_keeps_the_stash_for_recovery() {
     let fx = Fixture::new();
     fx.sign_in_default("me", "org-me", "rt-me");
@@ -1335,6 +1403,11 @@ fn failed_rollback_finalization_keeps_the_stash_for_recovery() {
     let recovered = recover(&fx.ctx()).unwrap().unwrap();
     assert_eq!(recovered.step, Step::Done);
     assert_eq!(recovered.target, "me:org-me");
+    // Older journals identify the rollback only by the stash path.
+    update_state(&fx.data, |state| {
+        state.journal.as_mut().unwrap().rollback = false;
+    })
+    .unwrap();
     // 暂存的是未收录的原登录，本来就没有卡片指向它。不能再次回滚到 work。
     reconcile(&fx.ctx(), || Ok(None), || Ok(false)).unwrap();
     assert!(done(&fx.data).is_none());

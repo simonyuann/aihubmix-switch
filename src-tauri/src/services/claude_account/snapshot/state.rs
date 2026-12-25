@@ -69,6 +69,9 @@ pub struct Journal {
     /// 刷新过」和「用户之后登了同组织的别的号」；卡片没写成时靠它换回
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub before_owner: Option<String>,
+    /// 已经决定换回原登录。原卡可能没绑定账号，不能再按指针反向切换。
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub rollback: bool,
     pub step: Step,
 }
 
