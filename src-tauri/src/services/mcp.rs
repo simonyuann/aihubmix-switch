@@ -844,6 +844,8 @@ impl McpService {
         state: &AppState,
         selection: Option<&HashSet<String>>,
     ) -> Result<usize, AppError> {
+        // Only successful apps contribute to the total. A partial failure
+        // reports its own committed count in the per-app error.
         let mut total = 0;
         let mut failures: Vec<String> = Vec::new();
 
@@ -873,6 +875,7 @@ mod tests {
     use super::*;
     use crate::app_config::McpApps;
     use crate::database::Database;
+    use crate::test_support::{EnvVars, TestHome};
     use std::sync::Arc;
 
     fn server(id: &str) -> McpServer {
@@ -907,11 +910,8 @@ mod tests {
     #[test]
     #[serial_test::serial]
     fn selected_import_enables_existing_zcode_entries_but_keeps_new_entries_disabled() {
-        let home = tempfile::tempdir().unwrap();
-        let _env = crate::test_support::EnvVars::new()
-            .set("CC_SWITCH_TEST_HOME", home.path())
-            .set("HOME", home.path());
-        crate::settings::reload_settings().unwrap();
+        let home = TestHome::new();
+        let _env = EnvVars::new().set("HOME", home.path());
         let state = AppState::new(Arc::new(Database::memory().unwrap()));
         let mut managed = server("managed");
         managed.apps.codex = true;
@@ -984,11 +984,8 @@ mod tests {
     #[test]
     #[serial_test::serial]
     fn an_unreadable_server_only_blocks_writes_to_its_own_id() {
-        let home = tempfile::tempdir().unwrap();
-        let _env = crate::test_support::EnvVars::new()
-            .set("CC_SWITCH_TEST_HOME", home.path())
-            .set("HOME", home.path());
-        crate::settings::reload_settings().unwrap();
+        let home = TestHome::new();
+        let _env = EnvVars::new().set("HOME", home.path());
         let state = AppState::new(Arc::new(Database::memory().unwrap()));
         for id in ["good", "broken"] {
             state.db.save_mcp_server(&server(id)).unwrap();

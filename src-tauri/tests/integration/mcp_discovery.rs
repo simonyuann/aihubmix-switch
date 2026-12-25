@@ -446,6 +446,7 @@ fn native_import_keeps_dsh_exact_and_commits_other_entries_despite_transport_con
     let error = McpService::import_from_all_apps(&state)
         .unwrap_err()
         .to_string();
+    assert!(error.contains("已导入 0 个，部分应用导入失败"), "{error}");
     assert!(
         error.contains("Imported 1 Qoder CLI MCP servers"),
         "{error}"
@@ -463,6 +464,31 @@ fn native_import_keeps_dsh_exact_and_commits_other_entries_despite_transport_con
     assert_eq!(rows["conflict"].server["command"], "node");
     assert!(!rows["fresh"].apps.qoder);
     assert_eq!(snapshots(ensure_test_home()), before);
+}
+
+#[test]
+fn import_total_counts_only_successful_apps_and_reports_partial_commits_separately() {
+    let _guard = test_mutex().lock().unwrap();
+    let _sources = reset_sources();
+    let state = create_test_state().unwrap();
+    write_source(
+        SOURCES[0],
+        r#"{"mcpServers":{"first":{"command":"node"},"second":{"command":"node"}}}"#,
+    );
+    write_source(
+        SOURCES[7],
+        r#"{"mcpServers":{"third":{"command":"node"},"bad name":{"command":"node"}}}"#,
+    );
+    let error = McpService::import_from_all_apps(&state)
+        .unwrap_err()
+        .to_string();
+    assert!(error.contains("已导入 2 个，部分应用导入失败"), "{error}");
+    assert!(error.contains("Imported 1 Pi MCP servers"), "{error}");
+    assert!(error.contains("'bad name': not accepted by Pi"), "{error}");
+    let rows = state.db.get_all_mcp_servers().unwrap();
+    assert_eq!(rows.len(), 3);
+    assert!(rows["first"].apps.claude && rows["second"].apps.claude);
+    assert!(rows["third"].apps.pi);
 }
 
 #[test]
