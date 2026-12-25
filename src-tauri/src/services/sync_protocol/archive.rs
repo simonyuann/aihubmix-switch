@@ -64,18 +64,38 @@ pub(super) struct SkillsBackup {
     existed: bool,
 }
 
-pub(super) fn zip_skills_ssot() -> Result<Vec<u8>, AppError> {
-    let source = SkillService::get_ssot_dir().map_err(|e| {
-        localized(
-            "webdav.sync.skills_ssot_dir_failed",
-            format!("获取 Skills SSOT 目录失败: {e}"),
-            format!("Failed to resolve Skills SSOT directory: {e}"),
-        )
-    })?;
-    zip_skills_dir(&source, SKILLS_LIMITS)
+fn ssot_dir_error(error: impl std::fmt::Display) -> AppError {
+    localized(
+        "webdav.sync.skills_ssot_dir_failed",
+        format!("获取 Skills SSOT 目录失败: {error}"),
+        format!("Failed to resolve Skills SSOT directory: {error}"),
+    )
 }
 
-fn zip_skills_dir(source: &Path, limits: ArchiveLimits) -> Result<Vec<u8>, AppError> {
+/// The snapshot caller holds the skills read guard across the SQL export and this lookup.
+pub(super) fn zip_skills_ssot(
+    db: &crate::database::Database,
+    source: &Path,
+) -> Result<Vec<u8>, AppError> {
+    // Only a genuinely absent root can be first use. A dangling link is an existing entry.
+    let source = match fs::symlink_metadata(source) {
+        Ok(_) => Some(source),
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
+            if !db.get_all_installed_skills()?.is_empty() {
+                return Err(localized(
+                    "sync.skills_directory_missing",
+                    "仍有已安装的 Skills，但本地技能目录缺失。请检查存储位置后重试上传。",
+                    "Skills are installed but the local Skills directory is missing. Check the storage location before uploading again.",
+                ));
+            }
+            None
+        }
+        Err(error) => return Err(ssot_dir_error(error)),
+    };
+    zip_skills_dir(source, SKILLS_LIMITS)
+}
+
+fn zip_skills_dir(source: Option<&Path>, limits: ArchiveLimits) -> Result<Vec<u8>, AppError> {
     // Keep a single private file handle through finalization and the bounded read.
     let file = tempfile::tempfile().map_err(|e| {
         io_context_localized(
@@ -90,15 +110,16 @@ fn zip_skills_dir(source: &Path, limits: ArchiveLimits) -> Result<Vec<u8>, AppEr
         .compression_method(zip::CompressionMethod::Deflated)
         .last_modified_time(DateTime::default());
 
-    // get_ssot_dir creates the source. A vanished/unreadable root must not publish an empty ZIP.
-    let root = fs::canonicalize(source).map_err(|e| AppError::io(source, e))?;
-    let mut state = ZipState {
-        limits,
-        visited: HashSet::from([root.clone()]),
-        entries: 0,
-        total_bytes: 0,
-    };
-    zip_dir_recursive(&root, &root, &mut writer, options, &mut state)?;
+    if let Some(source) = source {
+        let root = fs::canonicalize(source).map_err(ssot_dir_error)?;
+        let mut state = ZipState {
+            limits,
+            visited: HashSet::from([root.clone()]),
+            entries: 0,
+            total_bytes: 0,
+        };
+        zip_dir_recursive(&root, &root, &mut writer, options, &mut state)?;
+    }
 
     let mut file = writer.finish().map_err(|e| {
         localized(
@@ -117,15 +138,7 @@ fn zip_skills_dir(source: &Path, limits: ArchiveLimits) -> Result<Vec<u8>, AppEr
 }
 
 pub(super) fn restore_skills_zip(raw: &[u8]) -> Result<(), AppError> {
-    restore_skills_zip_with_ssot(raw, || {
-        SkillService::get_ssot_dir().map_err(|e| {
-            localized(
-                "webdav.sync.skills_ssot_dir_failed",
-                format!("获取 Skills SSOT 目录失败: {e}"),
-                format!("Failed to resolve Skills SSOT directory: {e}"),
-            )
-        })
-    })
+    restore_skills_zip_with_ssot(raw, || SkillService::get_ssot_dir().map_err(ssot_dir_error))
 }
 
 fn restore_skills_zip_with_ssot(
@@ -343,13 +356,7 @@ fn cleanup_skills_transaction(path: &Path, operations: &impl SkillsFs) {
 }
 
 pub(super) fn backup_current_skills() -> Result<SkillsBackup, AppError> {
-    let ssot = SkillService::get_ssot_dir().map_err(|e| {
-        localized(
-            "webdav.sync.skills_ssot_dir_failed",
-            format!("获取 Skills SSOT 目录失败: {e}"),
-            format!("Failed to resolve Skills SSOT directory: {e}"),
-        )
-    })?;
+    let ssot = SkillService::get_ssot_dir().map_err(ssot_dir_error)?;
     let tmp = tempdir().map_err(|e| {
         io_context_localized(
             "webdav.sync.skills_backup_tmpdir_failed",
@@ -771,11 +778,68 @@ mod tests {
     }
 
     #[test]
-    fn upload_distinguishes_an_empty_skills_directory_from_a_missing_one() {
-        let source = tempdir().unwrap();
-        let raw = zip_skills_dir(source.path(), SKILLS_LIMITS).unwrap();
-        assert!(zip::ZipArchive::new(Cursor::new(raw)).unwrap().is_empty());
-        assert!(zip_skills_dir(&source.path().join("gone"), SKILLS_LIMITS).is_err());
+    fn upload_distinguishes_first_use_from_a_missing_skills_store() {
+        let db = crate::database::Database::memory().unwrap();
+        let temp = tempdir().unwrap();
+        let source = temp.path().join("skills");
+        let empty = super::zip_skills_ssot(&db, &source).unwrap();
+        assert!(zip::ZipArchive::new(Cursor::new(&empty))
+            .unwrap()
+            .is_empty());
+        assert!(!source.exists());
+
+        // Disabled in every app still means installed in the source directory.
+        let skill = crate::app_config::InstalledSkill {
+            id: "local:example".into(),
+            name: "Example".into(),
+            description: None,
+            directory: "example".into(),
+            repo_host: None,
+            repo_owner: None,
+            repo_name: None,
+            repo_branch: None,
+            readme_url: None,
+            apps: Default::default(),
+            installed_at: 1,
+            content_hash: None,
+            updated_at: 0,
+        };
+        db.save_skill(&skill).unwrap();
+        assert!(matches!(
+            super::zip_skills_ssot(&db, &source),
+            Err(AppError::Localized {
+                key: "sync.skills_directory_missing",
+                ..
+            })
+        ));
+        assert!(!source.exists());
+        assert!(db.get_installed_skill(&skill.id).unwrap().is_some());
+
+        db.delete_skill(&skill.id).unwrap();
+        fs::create_dir(&source).unwrap();
+        assert_eq!(super::zip_skills_ssot(&db, &source).unwrap(), empty);
+        // Files in an existing store are archived even without database rows.
+        fs::write(source.join("existing"), b"kept").unwrap();
+        let raw = super::zip_skills_ssot(&db, &source).unwrap();
+        assert_eq!(zip::ZipArchive::new(Cursor::new(raw)).unwrap().len(), 1);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn upload_does_not_treat_a_dangling_store_link_as_first_use() {
+        let db = crate::database::Database::memory().unwrap();
+        let temp = tempdir().unwrap();
+        let source = temp.path().join("skills");
+        std::os::unix::fs::symlink("gone", &source).unwrap();
+        assert!(matches!(
+            super::zip_skills_ssot(&db, &source),
+            Err(AppError::Localized {
+                key: "webdav.sync.skills_ssot_dir_failed",
+                ..
+            })
+        ));
+        assert!(fs::symlink_metadata(&source).unwrap().is_symlink());
+        assert!(!temp.path().join("gone").exists());
     }
 
     #[test]
@@ -790,13 +854,13 @@ mod tests {
             max_entries: 3,
             max_bytes: 1024,
         };
-        let raw = zip_skills_dir(root, limits).unwrap();
-        assert_eq!(raw, zip_skills_dir(root, limits).unwrap());
+        let raw = zip_skills_dir(Some(root), limits).unwrap();
+        assert_eq!(raw, zip_skills_dir(Some(root), limits).unwrap());
         let archive = zip::ZipArchive::new(Cursor::new(raw)).unwrap();
         assert_eq!(archive.len(), 3);
         assert!(matches!(
             zip_skills_dir(
-                root,
+                Some(root),
                 ArchiveLimits {
                     max_entries: 2,
                     ..limits
@@ -809,7 +873,7 @@ mod tests {
         ));
         fs::write(root.join("nested/b"), vec![2; 513]).unwrap();
         assert!(matches!(
-            zip_skills_dir(root, limits),
+            zip_skills_dir(Some(root), limits),
             Err(AppError::Localized {
                 key: "webdav.sync.skills_zip_too_large",
                 ..
@@ -822,16 +886,16 @@ mod tests {
     fn upload_checks_finished_zip_size_including_the_central_directory() {
         let source = tempdir().unwrap();
         fs::write(source.path().join("empty"), []).unwrap();
-        let raw = zip_skills_dir(source.path(), SKILLS_LIMITS).unwrap();
+        let raw = zip_skills_dir(Some(source.path()), SKILLS_LIMITS).unwrap();
         let size = raw.len() as u64;
         let limits = ArchiveLimits {
             max_entries: 1,
             max_bytes: size,
         };
-        assert_eq!(zip_skills_dir(source.path(), limits).unwrap(), raw);
+        assert_eq!(zip_skills_dir(Some(source.path()), limits).unwrap(), raw);
         assert!(matches!(
             zip_skills_dir(
-                source.path(),
+                Some(source.path()),
                 ArchiveLimits {
                     max_bytes: size - 1,
                     ..limits
@@ -851,8 +915,10 @@ mod tests {
         use std::os::unix::fs::symlink;
 
         fn archive_dir(source: &Path) -> zip::ZipArchive<Cursor<Vec<u8>>> {
-            zip::ZipArchive::new(Cursor::new(zip_skills_dir(source, SKILLS_LIMITS).unwrap()))
-                .unwrap()
+            zip::ZipArchive::new(Cursor::new(
+                zip_skills_dir(Some(source), SKILLS_LIMITS).unwrap(),
+            ))
+            .unwrap()
         }
 
         #[test]
@@ -868,10 +934,10 @@ mod tests {
                 max_entries: 3,
                 max_bytes: 1024,
             };
-            assert!(zip_skills_dir(root, limits).is_ok());
+            assert!(zip_skills_dir(Some(root), limits).is_ok());
             assert!(matches!(
                 zip_skills_dir(
-                    root,
+                    Some(root),
                     ArchiveLimits {
                         max_bytes: 1023,
                         ..limits
@@ -897,7 +963,7 @@ mod tests {
                 max_entries: 4,
                 max_bytes: 1024,
             };
-            let raw = zip_skills_dir(root, limits).unwrap();
+            let raw = zip_skills_dir(Some(root), limits).unwrap();
             let mut archive = zip::ZipArchive::new(Cursor::new(raw)).unwrap();
             let names: Vec<_> = (0..archive.len())
                 .map(|index| archive.by_index(index).unwrap().name().to_owned())
@@ -967,7 +1033,7 @@ mod tests {
                     fs::rename(&path, &visible).unwrap();
                 }
                 assert!(matches!(
-                    zip_skills_dir(source.path(), SKILLS_LIMITS),
+                    zip_skills_dir(Some(source.path()), SKILLS_LIMITS),
                     Err(AppError::Localized {
                         key: "sync.skills_not_regular_file",
                         ..
@@ -1586,7 +1652,7 @@ mod tests {
             fs::write(&doc_path, "# My Skill\n").unwrap();
             fs::set_permissions(&doc_path, fs::Permissions::from_mode(0o644)).unwrap();
 
-            let raw = zip_skills_dir(&src_ssot, SKILLS_LIMITS).unwrap();
+            let raw = zip_skills_dir(Some(&src_ssot), SKILLS_LIMITS).unwrap();
 
             let dst_ssot = temp.path().join("dst-skills");
             restore_skills_zip_with_ssot(&raw, || Ok(dst_ssot.clone())).unwrap();
@@ -1697,7 +1763,7 @@ mod tests {
                 fs::set_permissions(&full_path, fs::Permissions::from_mode(src_mode)).unwrap();
             }
 
-            let raw = zip_skills_dir(&src_ssot, SKILLS_LIMITS).unwrap();
+            let raw = zip_skills_dir(Some(&src_ssot), SKILLS_LIMITS).unwrap();
             {
                 let mut archive = ZipArchive::new(Cursor::new(raw.as_slice())).unwrap();
                 for (rel_path, expected_archive_mode, _) in cases {

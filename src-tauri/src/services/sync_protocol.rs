@@ -12,7 +12,7 @@ use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 
 use crate::error::AppError;
-use crate::services::skill::{skill_state_read_guard, skill_state_write_guard};
+use crate::services::skill::{skill_state_read_guard, skill_state_write_guard, SkillService};
 use crate::services::sync_crypto;
 
 mod archive;
@@ -350,7 +350,8 @@ pub(crate) fn build_local_snapshot(
     // Both transports finish this preflight before sending either artifact.
     let db_sql = db.export_sql_string_for_sync()?.into_bytes();
     validate_snapshot_size(REMOTE_DB_SQL, db_sql.len() as u64, MAX_SYNC_ARTIFACT_BYTES)?;
-    let skills_zip = archive::zip_skills_ssot()?;
+    let source = SkillService::ssot_path(crate::settings::get_skill_storage_location());
+    let skills_zip = archive::zip_skills_ssot(db, &source)?;
 
     // Build artifact map and compute hashes
     let mut artifacts = BTreeMap::new();

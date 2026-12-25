@@ -671,15 +671,19 @@ impl SkillService {
 
     // ========== 路径管理 ==========
 
-    /// 获取 SSOT 目录（根据设置返回 ~/.aihubmix-switch/skills/ 或 ~/.agents/skills/）
-    pub fn get_ssot_dir() -> Result<PathBuf> {
-        let location = crate::settings::get_skill_storage_location();
-        let dir = match location {
+    /// 只解析路径。上传快照时需要先判断已有的技能目录是否丢失。
+    pub(super) fn ssot_path(location: SkillStorageLocation) -> PathBuf {
+        match location {
             SkillStorageLocation::CcSwitch => get_app_config_dir().join("skills"),
             SkillStorageLocation::Unified => {
                 crate::config::get_home_dir().join(".agents").join("skills")
             }
-        };
+        }
+    }
+
+    /// 获取 SSOT 目录（根据设置返回 ~/.aihubmix-switch/skills/ 或 ~/.agents/skills/）
+    pub fn get_ssot_dir() -> Result<PathBuf> {
+        let dir = Self::ssot_path(crate::settings::get_skill_storage_location());
         fs::create_dir_all(&dir)?;
         Ok(dir)
     }
@@ -1295,12 +1299,7 @@ impl SkillService {
 
         // 1. 解析旧目录和新目录（不改设置）
         let old_dir = Self::get_ssot_dir()?;
-        let new_dir = match target {
-            SkillStorageLocation::CcSwitch => get_app_config_dir().join("skills"),
-            SkillStorageLocation::Unified => {
-                crate::config::get_home_dir().join(".agents").join("skills")
-            }
-        };
+        let new_dir = Self::ssot_path(target);
         fs::create_dir_all(&new_dir)?;
         Self::validate_skill_storage_destination(&new_dir)?;
 
