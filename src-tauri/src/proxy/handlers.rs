@@ -39,7 +39,7 @@ use super::{
     response_processor::{
         create_logged_passthrough_stream_with_model_rewrite,
         create_logged_passthrough_stream_with_terminal_hook, create_usage_collector,
-        is_sse_response, process_response, read_decoded_body,
+        is_sse_response, process_response, read_decoded_body, rewritten_json_response_builder,
         strip_entity_headers_for_rebuilt_body, strip_hop_by_hop_response_headers,
         terminal_value_response_succeeded, usage_logging_enabled, SseUsageCollector,
     },
@@ -870,7 +870,7 @@ async fn handle_claude_transform(
         };
     let enforce_codex_web_search_limit_while_aggregating =
         aggregate_responses_sse && hosted_web_search_max_uses.is_some();
-    let (mut response_headers, direct_anthropic_response, upstream_response) =
+    let (response_headers, direct_anthropic_response, upstream_response) =
         if enforce_codex_web_search_limit_while_aggregating {
             if let Some(encoding) = get_content_encoding(response.headers()) {
                 // Transformed requests advertise `accept-encoding: identity`.
@@ -1040,20 +1040,7 @@ async fn handle_claude_transform(
     }
 
     // 构建响应
-    let mut builder = axum::response::Response::builder().status(status);
-    strip_entity_headers_for_rebuilt_body(&mut response_headers);
-    strip_hop_by_hop_response_headers(&mut response_headers);
-    // Builder::header 是 append 语义；不先 remove 会和上游 Content-Type 双发。
-    response_headers.remove(axum::http::header::CONTENT_TYPE);
-
-    for (key, value) in response_headers.iter() {
-        builder = builder.header(key, value);
-    }
-
-    builder = builder.header(
-        axum::http::header::CONTENT_TYPE,
-        axum::http::HeaderValue::from_static("application/json"),
-    );
+    let builder = rewritten_json_response_builder(status, response_headers);
 
     let response_body = serde_json::to_vec(&anthropic_response).map_err(|e| {
         log::error!("[Claude] 序列化响应失败: {e}");
@@ -1823,14 +1810,13 @@ async fn handle_codex_xai_native_responses_rewrite(
         } else {
             std::time::Duration::ZERO
         };
-    let (mut response_headers, status, body_bytes) =
+    let (response_headers, status, body_bytes) =
         read_decoded_body(response, ctx.tag, body_timeout).await?;
     if crate::proxy::response_processor::terminal_json_response_succeeded(&body_bytes) {
         if let Some(hook) = terminal_hook.take() {
             hook().await;
         }
     }
-    strip_hop_by_hop_response_headers(&mut response_headers);
 
     // Apply protocol-preserving compatibility rewrites when the body parses as
     // JSON; otherwise pass the bytes through untouched (a native Responses
@@ -1910,17 +1896,7 @@ async fn handle_codex_xai_native_responses_rewrite(
         Err(_) => body_bytes,
     };
 
-    strip_entity_headers_for_rebuilt_body(&mut response_headers);
-    response_headers.remove(axum::http::header::CONTENT_TYPE);
-
-    let mut builder = axum::response::Response::builder().status(status);
-    for (key, value) in response_headers.iter() {
-        builder = builder.header(key, value);
-    }
-    builder = builder.header(
-        axum::http::header::CONTENT_TYPE,
-        axum::http::HeaderValue::from_static("application/json"),
-    );
+    let builder = rewritten_json_response_builder(status, response_headers);
     builder
         .body(axum::body::Body::from(compatible_bytes))
         .map_err(|e| {
@@ -2061,7 +2037,7 @@ async fn handle_codex_chat_to_responses_transform(
         } else {
             std::time::Duration::ZERO
         };
-    let (mut response_headers, status, body_bytes) =
+    let (response_headers, status, body_bytes) =
         read_decoded_body(response, ctx.tag, body_timeout).await?;
     let body_str = String::from_utf8_lossy(&body_bytes);
     let chat_response: Value = match serde_json::from_slice(&body_bytes) {
@@ -2173,19 +2149,7 @@ async fn handle_codex_chat_to_responses_transform(
         )
         .await;
 
-    strip_entity_headers_for_rebuilt_body(&mut response_headers);
-    strip_hop_by_hop_response_headers(&mut response_headers);
-    // Builder::header 是 append 语义；不先 remove 会和上游 Content-Type 双发。
-    response_headers.remove(axum::http::header::CONTENT_TYPE);
-
-    let mut builder = axum::response::Response::builder().status(status);
-    for (key, value) in response_headers.iter() {
-        builder = builder.header(key, value);
-    }
-    builder = builder.header(
-        axum::http::header::CONTENT_TYPE,
-        axum::http::HeaderValue::from_static("application/json"),
-    );
+    let builder = rewritten_json_response_builder(status, response_headers);
 
     let response_body = serde_json::to_vec(&responses_response).map_err(|e| {
         log::error!("[Codex] 序列化 Responses 响应失败: {e}");
@@ -2247,7 +2211,7 @@ async fn handle_codex_anthropic_to_responses_transform(
         } else {
             std::time::Duration::ZERO
         };
-    let (mut response_headers, status, body_bytes) =
+    let (response_headers, status, body_bytes) =
         read_decoded_body(response, ctx.tag, body_timeout).await?;
     let body_str = String::from_utf8_lossy(&body_bytes);
     let anthropic_response: Value = match serde_json::from_slice(&body_bytes) {
@@ -2354,18 +2318,7 @@ async fn handle_codex_anthropic_to_responses_transform(
         });
     }
 
-    strip_entity_headers_for_rebuilt_body(&mut response_headers);
-    strip_hop_by_hop_response_headers(&mut response_headers);
-    response_headers.remove(axum::http::header::CONTENT_TYPE);
-
-    let mut builder = axum::response::Response::builder().status(status);
-    for (key, value) in response_headers.iter() {
-        builder = builder.header(key, value);
-    }
-    builder = builder.header(
-        axum::http::header::CONTENT_TYPE,
-        axum::http::HeaderValue::from_static("application/json"),
-    );
+    let builder = rewritten_json_response_builder(status, response_headers);
 
     let response_body = serde_json::to_vec(&responses_response).map_err(|e| {
         log::error!("[Codex] Failed to serialize Responses response: {e}");
@@ -2490,7 +2443,7 @@ async fn handle_codex_chat_error_response(
         } else {
             std::time::Duration::ZERO
         };
-    let (mut response_headers, _status, body_bytes) =
+    let (response_headers, _status, body_bytes) =
         read_decoded_body(response, ctx.tag, body_timeout).await?;
 
     // 非 JSON 上游错误体（Cloudflare HTML、纯文本 "Unauthorized" 等）若丢成 None，
@@ -2524,19 +2477,7 @@ async fn handle_codex_chat_error_response(
         return Ok(response);
     }
 
-    strip_entity_headers_for_rebuilt_body(&mut response_headers);
-    strip_hop_by_hop_response_headers(&mut response_headers);
-    // Builder::header 是 append 语义；不先 remove 会和上游 Content-Type 双发。
-    response_headers.remove(axum::http::header::CONTENT_TYPE);
-
-    let mut builder = axum::response::Response::builder().status(status);
-    for (key, value) in response_headers.iter() {
-        builder = builder.header(key, value);
-    }
-    builder = builder.header(
-        axum::http::header::CONTENT_TYPE,
-        axum::http::HeaderValue::from_static("application/json"),
-    );
+    let builder = rewritten_json_response_builder(status, response_headers);
 
     let body = serde_json::to_vec(&responses_error).map_err(|e| {
         log::error!("[Codex] 序列化 Responses 错误体失败: {e}");
@@ -4003,6 +3944,81 @@ mod tests {
         assert!(headers.get(header::CONNECTION).is_none());
         assert_eq!(headers[header::CONTENT_TYPE], "text/event-stream");
         assert_eq!(headers["x-request-id"], "req_1");
+    }
+
+    #[tokio::test]
+    async fn rewritten_json_and_sse_differ_only_in_content_type_policy() {
+        use crate::proxy::hyper_client::ProxyResponse;
+        use axum::http::HeaderName;
+
+        let (_state, ctx) = codex_test_context().await;
+        for listed in [false, true] {
+            let mut upstream = HeaderMap::new();
+            for (name, value) in [
+                ("CoNtEnT-TyPe", "text/event-stream"),
+                ("content-type", "text/plain"),
+                ("Content-Length", "421"),
+                ("Content-Encoding", "identity"),
+                ("Transfer-Encoding", "chunked"),
+                ("Connection", " X-Hop, , Keep-Alive "),
+                ("CONNECTION", "x-SeCoNd, invalid name"),
+                ("X-HOP", "discard"),
+                ("x-hop", "also discard"),
+                ("X-Second", "discard"),
+                ("Keep-Alive", "timeout=1"),
+                ("Set-Cookie", "a=1"),
+                ("set-cookie", "b=2"),
+            ] {
+                upstream.append(
+                    HeaderName::from_bytes(name.as_bytes()).unwrap(),
+                    HeaderValue::from_static(value),
+                );
+            }
+            if listed {
+                upstream.append("connection", HeaderValue::from_static("cOnTeNt-TyPe"));
+            }
+            let sse = rewritten_sse_response_builder(StatusCode::OK, &upstream)
+                .body(axum::body::Body::empty())
+                .unwrap();
+            let status = StatusCode::TOO_MANY_REQUESTS;
+            let error = ProxyResponse::buffered(
+                status,
+                upstream,
+                Bytes::from_static(br#"{"error":{"message":"busy"}}"#),
+            );
+            let json = super::handle_codex_chat_error_response(error, &ctx, status, false)
+                .await
+                .unwrap();
+            assert_eq!(json.status(), status);
+            assert_eq!(sse.status(), StatusCode::OK);
+            for headers in [json.headers(), sse.headers()] {
+                for name in [
+                    "connection",
+                    "keep-alive",
+                    "x-hop",
+                    "x-second",
+                    "content-encoding",
+                    "content-length",
+                    "transfer-encoding",
+                ] {
+                    assert!(!headers.contains_key(name), "{name}");
+                }
+                assert_header_values(headers, "set-cookie", &["a=1", "b=2"]);
+            }
+            assert_header_values(json.headers(), "content-type", &["application/json"]);
+            let sse_types: &[&str] = if listed {
+                &[]
+            } else {
+                &["text/event-stream", "text/plain"]
+            };
+            assert_header_values(sse.headers(), "content-type", sse_types);
+        }
+    }
+
+    fn assert_header_values(headers: &HeaderMap, name: &str, expected: &[&str]) {
+        let values = headers.get_all(name);
+        let actual: Vec<_> = values.iter().map(|value| value.to_str().unwrap()).collect();
+        assert_eq!(actual, expected, "{name}");
     }
 
     const TEST_GATEWAY_TOKEN: &str = "ccs-0123456789abcdef0123456789abcdef";
@@ -6278,6 +6294,8 @@ mod copilot_grok_responses_tests {
         let mut headers = axum::http::HeaderMap::new();
         headers.insert("content-type", "application/json".parse().unwrap());
         headers.insert("content-length", input.to_string().len().into());
+        headers.insert("connection", "X-Hop, Content-Type".parse().unwrap());
+        headers.insert("x-hop", "discard".parse().unwrap());
         headers.insert("x-request-id", "upstream-request".parse().unwrap());
         let response = handle_codex_xai_native_responses_rewrite(
             ProxyResponse::buffered(StatusCode::OK, headers, Bytes::from(input.to_string())),
@@ -6296,6 +6314,8 @@ mod copilot_grok_responses_tests {
         .unwrap();
         assert_eq!(response.status(), StatusCode::OK);
         assert_eq!(response.headers()["x-request-id"], "upstream-request");
+        assert!(!response.headers().contains_key("x-hop"));
+        assert_eq!(response.headers()["content-type"], "application/json");
         assert!(response.headers().get("content-length").is_none());
         let body = response.into_body().collect().await.unwrap().to_bytes();
         let output: Value = serde_json::from_slice(&body).unwrap();

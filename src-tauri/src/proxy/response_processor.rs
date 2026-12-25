@@ -75,6 +75,27 @@ pub(crate) fn strip_entity_headers_for_rebuilt_body(headers: &mut HeaderMap) {
     headers.remove(axum::http::header::TRANSFER_ENCODING);
 }
 
+/// 重建 JSON 时只发送一个本地 Content-Type，即使上游的 Connection 点名了它。
+/// 改写 SSE 时保留过滤后的上游类型，不能使用此构造器。
+pub(super) fn rewritten_json_response_builder(
+    status: axum::http::StatusCode,
+    mut headers: HeaderMap,
+) -> axum::http::response::Builder {
+    strip_entity_headers_for_rebuilt_body(&mut headers);
+    strip_hop_by_hop_response_headers(&mut headers);
+    headers.remove(axum::http::header::CONTENT_TYPE);
+
+    // Builder::header 追加同名值，保留 Set-Cookie 等多值头的顺序。
+    let mut builder = Response::builder().status(status);
+    for (name, value) in &headers {
+        builder = builder.header(name, value);
+    }
+    builder.header(
+        axum::http::header::CONTENT_TYPE,
+        axum::http::HeaderValue::from_static("application/json"),
+    )
+}
+
 /// 读取响应体并在需要时解压，确保 headers 与返回 body 一致。
 ///
 /// `body_timeout`: 整包超时。当非零时用 `tokio::time::timeout` 包住 `.bytes()` 调用，
