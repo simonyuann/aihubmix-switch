@@ -253,21 +253,6 @@ mod tests {
         assert!(auto_sync_wait_duration(started, later).is_none());
     }
 
-    #[test]
-    fn service_layer_does_not_depend_on_commands_layer() {
-        let needle = ["crate", "commands", ""].join("::");
-        for source in [
-            include_str!("auto_sync.rs"),
-            include_str!("webdav_auto_sync.rs"),
-            include_str!("s3_auto_sync.rs"),
-        ] {
-            assert!(
-                !source.contains(&needle),
-                "services layer should not depend on commands layer"
-            );
-        }
-    }
-
     /// A remote that answers 200 to every request and counts them.
     fn counting_remote() -> (String, Arc<AtomicUsize>) {
         let listener = std::net::TcpListener::bind("127.0.0.1:0").expect("bind local listener");

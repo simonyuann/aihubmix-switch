@@ -20,7 +20,7 @@ use tempfile::{Builder, NamedTempFile};
 const CC_SWITCH_SQL_EXPORT_HEADER: &str = "-- AIHubMix Switch SQLite 导出";
 
 /// SQL 导入允许的最大体积（与云同步产物上限保持一致，防止超大文件触发 OOM）。
-const MAX_SQL_IMPORT_BYTES: u64 = crate::services::sync_protocol::MAX_SYNC_ARTIFACT_BYTES;
+pub(crate) const MAX_SQL_IMPORT_BYTES: u64 = 512 * 1024 * 1024;
 
 /// 外部 SQL 批量执行的超时上限，防止恶意 `WITH RECURSIVE` 等语句永久挂死并占住锁。
 const SQL_IMPORT_EXECUTION_TIMEOUT: Duration = Duration::from_secs(30);

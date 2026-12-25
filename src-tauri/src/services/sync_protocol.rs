@@ -32,7 +32,8 @@ pub(crate) const REMOTE_SKILLS_ZIP: &str = "skills.zip";
 pub(crate) const REMOTE_MANIFEST: &str = "manifest.json";
 pub(crate) const MAX_DEVICE_NAME_LEN: usize = 64;
 pub(crate) const MAX_MANIFEST_BYTES: usize = 1024 * 1024;
-pub(crate) const MAX_SYNC_ARTIFACT_BYTES: u64 = 512 * 1024 * 1024;
+// Both artifacts use the same cap. A valid transfer must fit the local importer.
+const MAX_SYNC_ARTIFACT_BYTES: u64 = crate::database::backup::MAX_SQL_IMPORT_BYTES;
 
 // ─── Sync operation lock ────────────────────────────────────
 
