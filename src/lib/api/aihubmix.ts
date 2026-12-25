@@ -69,6 +69,24 @@ interface Model {
   defaultReasoningLevel?: string;
   input?: string[];
 }
+
+// Only the applications for which aihubmix/draft.rs builds a provider.
+type DraftApp =
+  | "claude"
+  | "claude-desktop"
+  | "codex"
+  | "gemini"
+  | "agy"
+  | "grokbuild"
+  | "opencode"
+  | "mcode"
+  | "dsh"
+  | "openclaw"
+  | "pi"
+  | "omp"
+  | "hermes"
+  | "kimi";
+
 export interface GroupInfo {
   id: number;
   name: string;
@@ -135,20 +153,17 @@ export interface RechargeOrder {
   qrCode?: string;
   payUrl?: string;
 }
-export interface RechargeOverview {
-  enabled: boolean;
-  email: string;
-  balance: number | null;
-  currency: string;
-  minAmount: number;
-  maxAmount: number;
-  methods: RechargeMethod[];
-  orders: RechargeOrder[];
-}
 export interface WalletBalance {
   email: string;
   balance: number | null;
   currency: string;
+}
+export interface RechargeOverview extends WalletBalance {
+  enabled: boolean;
+  minAmount: number;
+  maxAmount: number;
+  methods: RechargeMethod[];
+  orders: RechargeOrder[];
 }
 export interface Announcement {
   id: number;
@@ -191,7 +206,7 @@ type Commands = {
   models: Command<{ id: number }, Model[]>;
   provider: Command<
     {
-      app: AppId;
+      app: DraftApp;
       keyId: number;
       model: string;
       effort?:

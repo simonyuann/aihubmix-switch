@@ -1,6 +1,11 @@
 import { invoke } from "@tauri-apps/api/core";
 import { afterEach, describe, expect, expectTypeOf, it, vi } from "vitest";
-import { dispatch, type RechargeOrder } from "@/lib/api/aihubmix";
+import {
+  dispatch,
+  type DispatchArgs,
+  type RechargeOrder,
+} from "@/lib/api/aihubmix";
+import type { AppId } from "@/lib/api/types";
 
 vi.mock("@tauri-apps/api/core", () => ({ invoke: vi.fn() }));
 afterEach(() => {
@@ -9,6 +14,14 @@ afterEach(() => {
 });
 
 describe("AIHub dispatch payloads", () => {
+  it("limits only provider drafts to the applications supported by Rust", () => {
+    type DraftApp = DispatchArgs<"provider">[1]["app"];
+    expectTypeOf<DraftApp>().toEqualTypeOf<
+      Exclude<AppId, "copilot" | "workbuddy" | "codebuddy" | "zcode" | "qoder">
+    >();
+    expectTypeOf<DispatchArgs<"tool-cards">[1]["app"]>().toEqualTypeOf<AppId>();
+  });
+
   it("requires the payload belonging to the selected command", () => {
     type Call = Parameters<typeof dispatch>;
     expectTypeOf<["unknown"]>().not.toExtend<Call>();

@@ -556,27 +556,24 @@ impl Session {
                     self.history()
                 );
                 let (config, checkout) = configuration?;
-                let user = user?;
-                if user["id"].as_i64() != Some(self.user_id) {
-                    return Err("充值账号不匹配，请重新登录".into());
-                }
-                let history = orders?;
-                Ok(json!({
-                    "enabled": config["enabled"].as_bool().or_else(|| config["payment_enabled"].as_bool()).unwrap_or(false) && !checkout["balance_disabled"].as_bool().unwrap_or(false),
-                    "email": user["email"], "balance": user["balance"], "currency": wallet_currency(&user),
-                    "minAmount": number(&config, "min_amount"), "maxAmount": number(&config, "max_amount"),
-                    "methods": methods(&checkout), "orders": history
-                }))
+                let mut overview = wallet_fields(&user?, self.user_id)?;
+                overview["enabled"] = json!(
+                    config["enabled"]
+                        .as_bool()
+                        .or_else(|| config["payment_enabled"].as_bool())
+                        .unwrap_or(false)
+                        && !checkout["balance_disabled"].as_bool().unwrap_or(false)
+                );
+                overview["minAmount"] = json!(number(&config, "min_amount"));
+                overview["maxAmount"] = json!(number(&config, "max_amount"));
+                overview["methods"] = Value::Array(methods(&checkout));
+                overview["orders"] = Value::Array(orders?);
+                Ok(overview)
             }
             // Home-page badge: wallet only, no order history or channel config.
             "payment-balance" => {
                 let user = self.request(Method::GET, "/api/v1/auth/me", None).await?;
-                if user["id"].as_i64() != Some(self.user_id) {
-                    return Err("充值账号不匹配，请重新登录".into());
-                }
-                Ok(json!({
-                    "email": user["email"], "balance": user["balance"], "currency": wallet_currency(&user)
-                }))
+                wallet_fields(&user, self.user_id)
             }
             "payment-order" | "payment-verify" | "payment-cancel" => {
                 let id = input["id"]
@@ -611,6 +608,19 @@ impl Session {
             _ => Err("未知充值操作".into()),
         }
     }
+}
+
+fn wallet_fields(user: &Value, owner_id: i64) -> Result<Value> {
+    if user["id"].as_i64() != Some(owner_id) {
+        return Err("充值账号不匹配，请重新登录".into());
+    }
+    // Preserve negative balances. Missing or malformed amounts mean unavailable.
+    let balance = user.get("balance").filter(|amount| amount.is_number());
+    Ok(json!({
+        "email": string(user, "email"),
+        "balance": balance,
+        "currency": wallet_currency(user),
+    }))
 }
 
 // Wallet denomination is independent of the currently supported CNY checkout.
@@ -1202,8 +1212,47 @@ mod tests {
 }
 
 #[cfg(test)]
-mod currency_tests {
+mod wallet_tests {
     use super::*;
+
+    #[test]
+    fn wallet_preserves_numeric_balances_and_only_returns_display_fields() {
+        for amount in [json!(0), json!(42), json!(1.25), json!(-0.75)] {
+            let user = json!({
+                "id": 42, "email": "user@example.test", "balance": amount,
+                "currency": " USD ", "unrelated": "ignored"
+            });
+            assert_eq!(
+                wallet_fields(&user, 42).unwrap(),
+                json!({"email":"user@example.test", "balance":amount, "currency":"USD"})
+            );
+        }
+    }
+
+    #[test]
+    fn wallet_reports_missing_null_and_malformed_balances_as_unavailable() {
+        for user in [
+            json!({"id":42}),
+            json!({"id":42,"balance":null}),
+            json!({"id":42,"balance":"12.30"}),
+            json!({"id":42,"balance":{"amount":12},"email":{}}),
+            json!({"id":42,"balance":[]}),
+            json!({"id":42,"balance":false}),
+        ] {
+            assert_eq!(
+                wallet_fields(&user, 42).unwrap(),
+                json!({"email":"", "balance":null, "currency":"CNY"})
+            );
+        }
+    }
+
+    #[test]
+    fn wallet_rejects_missing_malformed_and_foreign_owners() {
+        for user in [json!({}), json!({"id":"42"}), json!({"id":43})] {
+            assert!(wallet_fields(&user, 42).is_err());
+        }
+    }
+
     #[test]
     fn preserves_wallet_denomination_and_falls_back_only_when_absent() {
         assert_eq!(wallet_currency(&json!({"currency":"USD"})), "USD");
