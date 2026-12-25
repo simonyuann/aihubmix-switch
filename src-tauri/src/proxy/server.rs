@@ -675,23 +675,37 @@ mod tests {
             None,
         );
         let proxy_info = proxy.start().await.expect("start test proxy");
-        let client = crate::test_support::direct_http_client();
-        for path in [
-            "/responses",
-            "/v1/responses",
-            "/v1/v1/responses",
-            "/codex/v1/responses",
-        ] {
-            let response = client
-                .get(format!("http://127.0.0.1:{}{path}", proxy_info.port))
-                .header(header::CONNECTION, "Upgrade")
-                .header(header::UPGRADE, "websocket")
-                .header("sec-websocket-version", "13")
-                .header("sec-websocket-key", "dGhlIHNhbXBsZSBub25jZQ==")
-                .send()
-                .await
-                .expect("websocket handshake");
-            assert_eq!(response.status(), StatusCode::UPGRADE_REQUIRED, "{path}");
+        // A fallback consumes the structured error before issuing another
+        // request. Exercise both pooled HTTP and a new socket per handshake.
+        let fresh = reqwest::Client::builder()
+            .no_proxy()
+            .http1_only()
+            .pool_max_idle_per_host(0)
+            .build()
+            .unwrap();
+        for client in [crate::test_support::direct_http_client(), fresh] {
+            for path in [
+                "/responses",
+                "/v1/responses",
+                "/v1/v1/responses",
+                "/codex/v1/responses",
+            ] {
+                let response = client
+                    .get(format!("http://127.0.0.1:{}{path}", proxy_info.port))
+                    .header(header::CONNECTION, "Upgrade")
+                    .header(header::UPGRADE, "websocket")
+                    .header("sec-websocket-version", "13")
+                    .header("sec-websocket-key", "dGhlIHNhbXBsZSBub25jZQ==")
+                    .send()
+                    .await
+                    .expect("websocket handshake");
+                assert_eq!(response.status(), StatusCode::UPGRADE_REQUIRED, "{path}");
+                let body = response
+                    .json::<serde_json::Value>()
+                    .await
+                    .expect("complete handshake error");
+                assert_eq!(body["error"]["code"], "websocket_not_supported", "{path}");
+            }
         }
         proxy.stop().await.expect("stop test proxy");
     }
