@@ -1,3 +1,4 @@
+import { UNGROUPED_STEPS, type StepGrouping } from "@/lib/sessionTurns";
 import type { ToolKind } from "@/types";
 import type { SessionAppId } from "../utils";
 
@@ -42,7 +43,7 @@ export interface AgentReaderStyle {
    */
   verbs: Partial<Record<ToolKind, string>>;
   /** 合并规则 */
-  merge: { readSearchRuns: boolean; mcpSameServerRuns: boolean };
+  merge: StepGrouping;
   /** 元信息 */
   showDiffCounts: boolean;
   showStepCost: boolean;
@@ -129,7 +130,7 @@ const gemini: AgentReaderStyle = {
     ask: "Ask",
     todo: "Todos",
   },
-  merge: { readSearchRuns: false, mcpSameServerRuns: false },
+  merge: UNGROUPED_STEPS,
   showDiffCounts: true,
   showStepCost: false,
   showExitCode: "nonzero",
@@ -158,7 +159,7 @@ const opencode: AgentReaderStyle = {
     ask: "Asked",
     todo: "Todos",
   },
-  merge: { readSearchRuns: false, mcpSameServerRuns: false },
+  merge: UNGROUPED_STEPS,
   showDiffCounts: true,
   showStepCost: true,
   showExitCode: "nonzero",
@@ -185,7 +186,7 @@ const pi: AgentReaderStyle = {
     write: "write",
     web: "fetch",
   },
-  merge: { readSearchRuns: false, mcpSameServerRuns: false },
+  merge: UNGROUPED_STEPS,
   showDiffCounts: true,
   showStepCost: false,
   showExitCode: "nonzero",
@@ -216,7 +217,7 @@ const generic: AgentReaderStyle = {
     todo: verbKey("todo"),
     other: verbKey("other"),
   },
-  merge: { readSearchRuns: false, mcpSameServerRuns: false },
+  merge: UNGROUPED_STEPS,
   showDiffCounts: true,
   showStepCost: false,
   showExitCode: "nonzero",

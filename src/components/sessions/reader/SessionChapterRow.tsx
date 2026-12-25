@@ -1,10 +1,10 @@
+import { type TurnChapter } from "@/lib/sessionTurns";
 import { memo } from "react";
 import { Bookmark } from "lucide-react";
 
 import { highlightText } from "../utils";
 import { useReaderContext } from "./context";
 import { useReaderT } from "./i18n";
-import type { TurnChapter } from "./turns";
 
 export interface SessionChapterRowProps {
   chapter: TurnChapter;

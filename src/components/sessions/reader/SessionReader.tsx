@@ -1,4 +1,11 @@
 import {
+  isFailureStep,
+  buildTurnIndex,
+  buildTurns,
+  type SessionTurn,
+  type TurnChapter,
+} from "@/lib/sessionTurns";
+import {
   useCallback,
   useDeferredValue,
   useEffect,
@@ -45,10 +52,8 @@ import {
 } from "./SessionReaderHeader";
 import { SessionStep } from "./SessionStep";
 import { SessionTimeline } from "./SessionTimeline";
-import { isFailureStep } from "./toolSummary";
+
 import {
-  buildTurnIndex,
-  buildTurns,
   chapterRowKey,
   estimateRowHeight,
   findMatchPositionForMessage,
@@ -59,8 +64,6 @@ import {
   type ReaderFilter,
   type ReaderRow,
   type SearchMatch,
-  type SessionTurn,
-  type TurnChapter,
 } from "./turns";
 
 /** 「展开全部过程」偏好（与会话列表的分组方式一样存在 localStorage） */
@@ -231,7 +234,7 @@ export function SessionReader({
   // 流式数据每到一批就重建 turn；交给低优先级渲染，滚动和点击不被打断
   const messages = useDeferredValue(transcript.messages);
   const turns = useMemo(
-    () => buildTurns(messages, { style }),
+    () => buildTurns(messages, style.merge),
     [messages, style],
   );
   const localIndex = useMemo(() => buildTurnIndex(turns), [turns]);

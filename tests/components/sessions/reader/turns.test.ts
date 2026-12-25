@@ -1,3 +1,12 @@
+import {
+  buildTurnIndex,
+  buildTurns,
+  effectiveBlocks,
+  isChapterCall,
+  LEGACY_CALL_PREFIX,
+  type SessionTurn,
+  type TimelineStep,
+} from "@/lib/sessionTurns";
 import { describe, expect, it } from "vitest";
 import type { SessionMessage } from "@/types";
 import {
@@ -5,10 +14,7 @@ import {
   getAgentReaderStyle,
 } from "@/components/sessions/reader/agentStyles";
 import {
-  buildTurnIndex,
-  buildTurns,
   chapterRowKey,
-  effectiveBlocks,
   estimateRowHeight,
   FAILURE_PREVIEW_LINES,
   findMatchPositionForMessage,
@@ -17,20 +23,16 @@ import {
   findTurnRowIndex,
   flattenRows,
   isChangeStep,
-  isChapterCall,
   isTimelineExpanded,
-  LEGACY_CALL_PREFIX,
   MAX_PINNED_FAILURES,
   STEP_PREVIEW_LINES,
   stepSearchText,
   type ReaderRow,
-  type SessionTurn,
-  type TimelineStep,
 } from "@/components/sessions/reader/turns";
 import { call, event, fixtures, msg, result, text, thinking } from "./helpers";
 
 const turnsOf = (id: keyof typeof fixtures) =>
-  buildTurns(fixtures[id], { style: getAgentReaderStyle(id) });
+  buildTurns(fixtures[id], getAgentReaderStyle(id).merge);
 
 const rowKinds = (rows: ReaderRow[]) => rows.map((row) => row.kind);
 
@@ -205,7 +207,7 @@ describe("buildTurns · 6 份契约 fixture", () => {
       "tool",
     ]);
     expect(
-      buildTurns(messages, { style: AGENT_READER_STYLES.codex })[0].steps.map(
+      buildTurns(messages, AGENT_READER_STYLES.codex.merge)[0].steps.map(
         (s) => s.kind,
       ),
     ).toEqual(["merged"]);
@@ -372,7 +374,7 @@ describe("buildTurns · 分组、配对与最终回复判定", () => {
         msg("assistant", [call("ws"), result("ws")]),
         msg("assistant", [text("done")]),
       ],
-      { style: AGENT_READER_STYLES.codex },
+      AGENT_READER_STYLES.codex.merge,
     );
     const flat = turn.steps.flatMap((step) =>
       step.kind === "merged" ? step.children : [step],
@@ -576,7 +578,7 @@ describe("搜索", () => {
         msg("assistant", [text("final needle")]),
         msg("system", [event("hook", "needle hook")]),
       ].map((message) => ({ ...message, turnId: "s" })),
-      { style: AGENT_READER_STYLES.codex },
+      AGENT_READER_STYLES.codex.merge,
     );
     const hits = findSearchHits(turns, "NEEDLE");
     expect(hits).not.toBeNull();
@@ -611,7 +613,7 @@ describe("搜索", () => {
         msg("user", [text("second")], { turnId: "t2" }),
         msg("assistant", [text("answer needle")], { turnId: "t2" }),
       ],
-      { style: AGENT_READER_STYLES.codex },
+      AGENT_READER_STYLES.codex.merge,
     );
     const hits = findSearchHits(turns, "needle")!;
     expect(hits.matches.map((m) => m.target)).toEqual([
@@ -652,7 +654,7 @@ describe("搜索", () => {
               ]
             : []),
         ],
-        { style: AGENT_READER_STYLES.codex },
+        AGENT_READER_STYLES.codex.merge,
       );
       const hits = findSearchHits(turns, "needle")!;
       expect(hits.total).toBe(2);
@@ -818,7 +820,7 @@ describe("flattenRows · 折叠规则 §6.5", () => {
         msg("assistant", [call("a", "read"), call("b", "search"), call("c")]),
         msg("tool", [result("a"), result("b"), result("c")]),
       ],
-      { style: AGENT_READER_STYLES.codex },
+      AGENT_READER_STYLES.codex.merge,
     );
     const merged = turns[0].steps[0];
     expect(merged.kind).toBe("merged");
@@ -977,7 +979,7 @@ describe("查找命中在预览可见行之外", () => {
         ]),
         msg("assistant", [text("done")]),
       ].map((message) => ({ ...message, turnId: "t" })),
-      { style: AGENT_READER_STYLES.claude },
+      AGENT_READER_STYLES.claude.merge,
     );
   const failedStepRow = (query: string) => {
     const turns = failedTurn();
@@ -1110,7 +1112,7 @@ describe("章节（mark_chapter）", () => {
           turnId: "t1",
         }),
       ],
-      { style: AGENT_READER_STYLES.claude },
+      AGENT_READER_STYLES.claude.merge,
     );
     expect(merged.steps.map((step) => step.kind)).toEqual(["merged"]);
     expect(merged.chapters[0].beforeStepId).toBe(merged.steps[0].id);

@@ -1,3 +1,4 @@
+import { type SessionTurn } from "@/lib/sessionTurns";
 import { memo } from "react";
 
 import type { SessionMessage } from "@/types";
@@ -5,7 +6,6 @@ import type { SessionMessage } from "@/types";
 import { AppGlyph } from "@/components/shell/AppGlyph";
 import { formatMessageTime, isSessionAppId } from "../utils";
 import { useReaderContext } from "./context";
-import type { SessionTurn } from "./turns";
 
 /**
  * 左侧 Agent 头像：每轮 Agent 输出的第一行左边显示一次。

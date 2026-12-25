@@ -1,3 +1,12 @@
+import {
+  isFailureStatus,
+  type SessionTurn,
+  type TimelineStep,
+  type TurnChapter,
+  type TurnEvent,
+  type TurnFinal,
+  type TurnQuestion,
+} from "@/lib/sessionTurns";
 import { formatMessageTime } from "../utils";
 import type { AgentReaderStyle } from "./agentStyles";
 import { describeEvent } from "./SessionEventRow";
@@ -7,20 +16,11 @@ import {
   formatStepMeta,
   formatStepTitle,
   formatTokens,
-  isFailureStatus,
   type StepMeta,
   type Translate,
 } from "./toolSummary";
 import { isChangeStep } from "./turns";
-import type {
-  ReaderFilter,
-  SessionTurn,
-  TimelineStep,
-  TurnChapter,
-  TurnEvent,
-  TurnFinal,
-  TurnQuestion,
-} from "./turns";
+import type { ReaderFilter } from "./turns";
 
 /**
  * 「复制这一轮 / 复制整段为 Markdown」（§3.4 旧功能落点）：提问原文、步骤写成

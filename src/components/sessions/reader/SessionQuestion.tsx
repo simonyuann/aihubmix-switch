@@ -1,3 +1,4 @@
+import { type TurnQuestion } from "@/lib/sessionTurns";
 import { memo, useState } from "react";
 import { Copy } from "lucide-react";
 import { useTranslation } from "react-i18next";
@@ -12,7 +13,6 @@ import {
   SessionPlainText,
 } from "./SessionMarkdown";
 import { SessionImageGrid } from "./SessionImage";
-import type { TurnQuestion } from "./turns";
 
 /** 超过 3000 字折叠到 1500 字（§6.4 提问 / 规则 11） */
 export const COLLAPSE_THRESHOLD = 3000;

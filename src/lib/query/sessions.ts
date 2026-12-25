@@ -1,3 +1,4 @@
+import { buildTurnIndex, buildTurns } from "@/lib/sessionTurns";
 import { useEffect, useMemo, useState } from "react";
 import {
   useInfiniteQuery,
@@ -12,7 +13,6 @@ import type {
   SessionMessage,
   TranscriptChunk,
 } from "@/types";
-import { buildTurnIndex, buildTurns } from "@/components/sessions/reader/turns";
 
 /**
  * 会话阅读页的数据层：

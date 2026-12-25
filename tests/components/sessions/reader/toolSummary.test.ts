@@ -1,3 +1,14 @@
+import {
+  isFailureStatus,
+  isFailureStep,
+  mergeSteps,
+  summarizeTurn,
+  toolStepsOf,
+  buildTurns,
+  type MergedStep,
+  type TimelineStep,
+  type ToolStep,
+} from "@/lib/sessionTurns";
 import { describe, expect, it } from "vitest";
 import type { DiffFile, ToolCallBlock } from "@/types";
 import {
@@ -11,22 +22,12 @@ import {
   formatStepMeta,
   formatStepTitle,
   formatTokens,
-  isFailureStatus,
-  isFailureStep,
-  mergeSteps,
   shortenPath,
   statusGlyph,
   summarizeThinking,
-  summarizeTurn,
-  toolStepsOf,
   TOOL_OUTPUT_VERB_KEY,
 } from "@/components/sessions/reader/toolSummary";
-import {
-  buildTurns,
-  type MergedStep,
-  type TimelineStep,
-  type ToolStep,
-} from "@/components/sessions/reader/turns";
+
 import { call, fixtures, msg, result, text, thinking } from "./helpers";
 
 const PROJECT = "/Users/yovinchen/Projects/demo-app";
@@ -56,7 +57,7 @@ const titleOf = (
 /** 每个 fixture 里所有工具步骤的标题（含合并步骤的子步骤） */
 const fixtureTitles = (id: keyof typeof fixtures) => {
   const style = getAgentReaderStyle(id);
-  return buildTurns(fixtures[id], { style }).flatMap((turn) =>
+  return buildTurns(fixtures[id], style.merge).flatMap((turn) =>
     toolStepsOf(turn).map(
       (step) => formatStepTitle(step, style, { projectDir: PROJECT }).text,
     ),
@@ -119,7 +120,7 @@ describe("mergeSteps", () => {
     const search = toolStep(call("s", "search"), { id: "s" });
     const steps = mergeSteps(
       [read("a"), search, read("b", "error"), read("c"), toolStep(undefined)],
-      AGENT_READER_STYLES.codex,
+      AGENT_READER_STYLES.codex.merge,
     );
     expect(steps.map((step) => step.kind)).toEqual([
       "merged",
@@ -155,7 +156,7 @@ describe("mergeSteps", () => {
         read("r1"),
         read("r2"),
       ],
-      AGENT_READER_STYLES.claude,
+      AGENT_READER_STYLES.claude.merge,
     );
     expect(
       steps.map((step) =>
@@ -168,7 +169,7 @@ describe("mergeSteps", () => {
 
   it("不合并的风格原样返回", () => {
     const steps = [read("a"), read("b")];
-    expect(mergeSteps(steps, AGENT_READER_STYLES.generic)).toEqual(steps);
+    expect(mergeSteps(steps, AGENT_READER_STYLES.generic.merge)).toEqual(steps);
   });
 });
 
@@ -531,9 +532,10 @@ describe("summarizeThinking", () => {
 
 describe("summarizeTurn", () => {
   it("fixture：Claude 第一轮与 OpenCode 费用合计", () => {
-    const claude = buildTurns(fixtures.claude, {
-      style: AGENT_READER_STYLES.claude,
-    });
+    const claude = buildTurns(
+      fixtures.claude,
+      AGENT_READER_STYLES.claude.merge,
+    );
     expect(summarizeTurn(claude[0])).toEqual({
       stepCount: 7,
       commandCount: 2,
@@ -545,9 +547,10 @@ describe("summarizeTurn", () => {
       tokens: undefined,
       costUsd: undefined,
     });
-    const opencode = buildTurns(fixtures.opencode, {
-      style: AGENT_READER_STYLES.opencode,
-    });
+    const opencode = buildTurns(
+      fixtures.opencode,
+      AGENT_READER_STYLES.opencode.merge,
+    );
     const summary = summarizeTurn(opencode[0]);
     expect(summary.tokens).toBe(63104);
     expect(summary.costUsd).toBeCloseTo(0.0246);
@@ -576,7 +579,7 @@ describe("summarizeTurn", () => {
           { type: "step", phase: "finish", costUsd: 0.5 },
         ]),
       ],
-      { style: AGENT_READER_STYLES.codex },
+      AGENT_READER_STYLES.codex.merge,
     );
     expect(turn.steps.some((step) => step.kind === "merged")).toBe(true);
     expect(summarizeTurn(turn)).toEqual({

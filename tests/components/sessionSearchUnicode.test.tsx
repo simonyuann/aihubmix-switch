@@ -1,3 +1,4 @@
+import { buildTurns } from "@/lib/sessionTurns";
 import { render } from "@testing-library/react";
 import { describe, expect, it, vi } from "vitest";
 import {
@@ -9,7 +10,7 @@ import {
 } from "@/components/sessions/utils";
 import type { SessionTextRange } from "@/types";
 import { getAgentReaderStyle } from "@/components/sessions/reader/agentStyles";
-import { buildTurns, findSearchHits } from "@/components/sessions/reader/turns";
+import { findSearchHits } from "@/components/sessions/reader/turns";
 import { msg, text } from "./sessions/reader/helpers";
 
 const cases: [string, string, string[]][] = [
@@ -55,9 +56,7 @@ describe("whole-string lowercase session search", () => {
     (source, query, expected) => {
       const turns = buildTurns(
         [msg("user", [text(source)], { turnId: "t1" })],
-        {
-          style: getAgentReaderStyle("claude"),
-        },
+        getAgentReaderStyle("claude").merge,
       );
       const { container } = render(<div>{highlightText(source, query)}</div>);
 

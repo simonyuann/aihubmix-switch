@@ -1,3 +1,4 @@
+import { type ThinkingStep } from "@/lib/sessionTurns";
 import { memo } from "react";
 
 import { cn } from "@/lib/utils";
@@ -6,7 +7,6 @@ import { useReaderT } from "./i18n";
 import { GlyphCell, ROW_BUTTON, ROW_STATIC, stripBold } from "./rowStyles";
 import { BlockText } from "./SessionStepDetails";
 import { formatDuration, summarizeThinking } from "./toolSummary";
-import type { ThinkingStep } from "./turns";
 
 /** 字数显示：860 / 1.2k */
 const formatChars = (count: number) =>

@@ -1,3 +1,4 @@
+import { type TurnFinal } from "@/lib/sessionTurns";
 import { memo, useCallback, useMemo, useState } from "react";
 import { Copy } from "lucide-react";
 import { useTranslation } from "react-i18next";
@@ -26,7 +27,6 @@ import {
   SessionMarkdown,
 } from "./SessionMarkdown";
 import { formatTokens } from "./toolSummary";
-import type { TurnFinal } from "./turns";
 
 const SNIPPET_RADIUS = 60;
 

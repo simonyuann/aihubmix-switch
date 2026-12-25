@@ -1,3 +1,8 @@
+import {
+  type MergedStep,
+  type TimelineStep,
+  type ToolStep,
+} from "@/lib/sessionTurns";
 import { memo, useMemo } from "react";
 import { ChevronRight } from "lucide-react";
 
@@ -20,7 +25,6 @@ import {
   type StepTitle,
   type Translate,
 } from "./toolSummary";
-import type { MergedStep, TimelineStep, ToolStep } from "./turns";
 
 export type StepToggle = (id: string, expanded: boolean) => void;
 

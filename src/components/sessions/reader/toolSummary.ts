@@ -9,10 +9,10 @@ import {
   type AgentReaderStyle,
   type ReaderStyleId,
 } from "./agentStyles";
-import type { MergedStep, SessionTurn, TimelineStep, ToolStep } from "./turns";
+import type { MergedStep, ToolStep } from "@/lib/sessionTurns";
 
 /**
- * 步骤 / 轮的一行摘要与各 Agent 合并规则。
+ * 按阅读器的显示风格格式化步骤标题、状态和时长。
  * 只产出结构化数据和品牌固定字面（Ran / Explored / Called…）；需要翻译的通用文案
  * 交给调用方传入的 t()，或由组件按 i18n key 自行拼接。
  */
@@ -21,78 +21,6 @@ export type Translate = (
   key: string,
   options?: Record<string, unknown>,
 ) => string;
-
-// ─── 状态 ─────────────────────────────────────────────────────────────────
-
-/** 失败类状态：失败与中断都要常显（规则 2） */
-export const isFailureStatus = (status: ToolStatus) =>
-  status === "error" || status === "interrupted";
-
-export const isFailureStep = (step: TimelineStep) =>
-  (step.kind === "tool" || step.kind === "merged") &&
-  isFailureStatus(step.status);
-
-// ─── 合并 ─────────────────────────────────────────────────────────────────
-
-const mergeKeyOf = (step: TimelineStep, style: AgentReaderStyle): string => {
-  if (step.kind !== "tool" || step.status !== "success" || !step.call) {
-    return "";
-  }
-  const { kind, server } = step.call;
-  if (style.merge.readSearchRuns && (kind === "read" || kind === "search")) {
-    return "explored";
-  }
-  if (style.merge.mcpSameServerRuns && kind === "mcp" && server) {
-    return `mcp:${server}`;
-  }
-  return "";
-};
-
-/**
- * 按风格配置合并连续步骤：Codex 连续成功的 read/search → Explored；
- * Claude 连续成功的同一 MCP 服务器调用 → Called X N times。
- * 只合并成功的步骤（失败要单独常显），且至少 2 步才合并。
- */
-export const mergeSteps = (
-  steps: TimelineStep[],
-  style: AgentReaderStyle,
-): TimelineStep[] => {
-  const merged: TimelineStep[] = [];
-  let run: ToolStep[] = [];
-  let runKey = "";
-  const flush = () => {
-    if (run.length >= 2) {
-      merged.push({
-        kind: "merged",
-        id: `${run[0].id}+merged`,
-        mergeKind: runKey === "explored" ? "explored" : "mcp",
-        server: runKey === "explored" ? undefined : run[0].call?.server,
-        children: run,
-        status: "success",
-      });
-    } else {
-      merged.push(...run);
-    }
-    run = [];
-    runKey = "";
-  };
-  steps.forEach((step) => {
-    const key = mergeKeyOf(step, style);
-    if (key && key === runKey) {
-      run.push(step as ToolStep);
-      return;
-    }
-    flush();
-    if (key) {
-      run = [step as ToolStep];
-      runKey = key;
-    } else {
-      merged.push(step);
-    }
-  });
-  flush();
-  return merged;
-};
 
 // ─── 格式化小工具 ─────────────────────────────────────────────────────────
 
@@ -395,75 +323,3 @@ export const summarizeThinking = (block: ThinkingBlock): ThinkingSummary => ({
   summary: block.summary,
   redacted: Boolean(block.redacted),
 });
-
-// ─── 轮摘要 ───────────────────────────────────────────────────────────────
-
-export interface TurnSummary {
-  /** 工具步骤数（合并步骤按子步骤计） */
-  stepCount: number;
-  commandCount: number;
-  /** 成功改动的不同文件数 */
-  filesChanged: number;
-  /** 失败 + 中断 */
-  errorCount: number;
-  thinkingCount: number;
-  /** 提问到本轮最后一条消息的时长；没有时间戳时用各步耗时之和 */
-  durationMs?: number;
-  kindCounts: Partial<Record<ToolKind, number>>;
-  /** OpenCode step-finish 合计（决策 D13：摘要显示合计） */
-  tokens?: number;
-  costUsd?: number;
-}
-
-/** 轮内全部工具步骤（展开合并步骤） */
-export const toolStepsOf = (turn: SessionTurn): ToolStep[] =>
-  turn.steps.flatMap((step) =>
-    step.kind === "merged" ? step.children : step.kind === "tool" ? [step] : [],
-  );
-
-const sumDefined = (values: (number | undefined)[]) => {
-  const present = values.filter(
-    (value): value is number => value !== undefined,
-  );
-  return present.length ? present.reduce((a, b) => a + b, 0) : undefined;
-};
-
-/** 折叠摘要行：`执行过程 · N 步 · M 个命令 · 改了 K 个文件 · F 个失败 · ⏱ 2m14s` */
-export const summarizeTurn = (turn: SessionTurn): TurnSummary => {
-  const tools = toolStepsOf(turn);
-  const kindCounts: Partial<Record<ToolKind, number>> = {};
-  const files = new Set<string>();
-  tools.forEach((step) => {
-    const kind = step.call?.kind ?? "other";
-    kindCounts[kind] = (kindCounts[kind] ?? 0) + 1;
-    const call = step.call;
-    if (!call || isFailureStatus(step.status)) return;
-    if (call.diff) {
-      call.diff.files.forEach((file) => files.add(file.path));
-    } else if (kind === "edit" || kind === "write") {
-      files.add(call.title);
-    }
-  });
-
-  const start = turn.question?.ts ?? turn.ts;
-  const span =
-    start !== undefined && turn.endTs !== undefined ? turn.endTs - start : 0;
-  const stepDurations = tools.reduce(
-    (sum, step) => sum + (step.result?.durationMs ?? 0),
-    0,
-  );
-  const durationMs =
-    span > 0 ? span : stepDurations > 0 ? stepDurations : undefined;
-
-  return {
-    stepCount: tools.length,
-    commandCount: kindCounts.shell ?? 0,
-    filesChanged: files.size,
-    errorCount: tools.filter((step) => isFailureStatus(step.status)).length,
-    thinkingCount: turn.steps.filter((step) => step.kind === "thinking").length,
-    durationMs,
-    kindCounts,
-    tokens: sumDefined(turn.stepCosts.map((cost) => cost.tokens)),
-    costUsd: sumDefined(turn.stepCosts.map((cost) => cost.costUsd)),
-  };
-};

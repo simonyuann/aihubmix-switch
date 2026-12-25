@@ -1,3 +1,8 @@
+import {
+  isFailureStep,
+  type SessionTurn,
+  type TurnChapter,
+} from "@/lib/sessionTurns";
 import { memo, useEffect, useMemo, useRef, useState } from "react";
 import { Bookmark } from "lucide-react";
 import { useTranslation } from "react-i18next";
@@ -6,8 +11,6 @@ import { cn } from "@/lib/utils";
 import { formatMessageTime } from "../utils";
 import { useReaderT } from "./i18n";
 import { SessionAgentAvatar } from "./SessionAgentAvatar";
-import { isFailureStep } from "./toolSummary";
-import type { SessionTurn, TurnChapter } from "./turns";
 
 /** 目录里每条最多显示的字数：再多也只是两行截断，没必要整段传给 DOM */
 const SNIPPET_CHARS = 160;

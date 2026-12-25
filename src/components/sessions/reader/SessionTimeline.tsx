@@ -1,3 +1,4 @@
+import { type TurnSummary } from "@/lib/sessionTurns";
 import { memo } from "react";
 import { ChevronRight, Copy } from "lucide-react";
 
@@ -5,7 +6,7 @@ import { HoverTip } from "@/components/ui/hover-tip";
 import { useMoneyFormat } from "@/hooks/useMoneyFormat";
 import { cn } from "@/lib/utils";
 import { useReaderT } from "./i18n";
-import { formatDuration, formatTokens, type TurnSummary } from "./toolSummary";
+import { formatDuration, formatTokens } from "./toolSummary";
 
 export interface SessionTimelineProps {
   turnKey: string;

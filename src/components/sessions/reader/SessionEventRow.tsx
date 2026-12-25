@@ -1,3 +1,4 @@
+import { messageText } from "@/lib/sessionTurns";
 import { memo, useState, type ReactNode } from "react";
 import { ChevronRight, ExternalLink } from "lucide-react";
 
@@ -11,7 +12,6 @@ import { GlyphCell } from "./rowStyles";
 import { openSessionLink, SessionPlainText } from "./SessionMarkdown";
 import { BlockText } from "./SessionStepDetails";
 import type { Translate } from "./toolSummary";
-import { messageText } from "./turns";
 
 /** PR 编号：文案里的 `#128` 或链接里的 `/pull/128` */
 const prNumber = (block: EventBlock) =>

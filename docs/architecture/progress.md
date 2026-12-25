@@ -25,3 +25,7 @@ An eager import check failed on `QuotaLines → QuotaBreakdown → QuotaLines` b
 ### Q2a. Session selection and deletion
 
 Single and batch deletion now share one cache owner. The identity used for local selection and removal is a collision-free tuple. The persisted formats and existing query key prefixes are unchanged. Eviction covers all full-text pages for successful deletions and keeps failed entries, other providers and reference-counted images intact. A red test showed a late chunk replacing a reopened transcript. Progress updates now verify that the same query still owns the key. All 124 session and related settings tests passed.
+
+### Q2b. Transcript ownership
+
+Review reproduced a second stale write on a refetch that reused the query instance. A failing test captured the old data winning. The final implementation uses TanStack's request cancellation signal for both removal and refetch. The shared session domain now owns grouping, failure classification, step summaries and the legacy turn index. The reader owns formatting, virtual rows, search and visual styles. All readers and tests now pass the grouping policy only. The streaming fallback has no component imports. Eight affected suites passed, 174 cases in total.

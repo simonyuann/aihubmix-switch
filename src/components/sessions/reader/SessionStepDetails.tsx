@@ -1,3 +1,4 @@
+import { isFailureStatus, type ToolStep } from "@/lib/sessionTurns";
 import { memo, useMemo, useState, type ReactNode } from "react";
 import { ChevronRight } from "lucide-react";
 
@@ -12,8 +13,7 @@ import { PathChip } from "./PathChip";
 import { SessionCodeBlock } from "./SessionCodeBlock";
 import { buildInputDiff, SessionDiff } from "./SessionDiff";
 import { SessionImageGrid } from "./SessionImage";
-import { isFailureStatus, shortenPath } from "./toolSummary";
-import type { ToolStep } from "./turns";
+import { shortenPath } from "./toolSummary";
 
 const linkButton =
   "rounded-[2px] text-caption text-fg-2 underline decoration-border-strong underline-offset-[3px] transition-colors hover:text-fg-1 hover:decoration-fg-2 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring";
