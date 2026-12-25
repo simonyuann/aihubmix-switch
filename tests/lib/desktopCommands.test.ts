@@ -1,6 +1,7 @@
 import { invoke } from "@tauri-apps/api/core";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { hostApi } from "@/lib/api/host";
+import { piApi } from "@/lib/api/pi";
 import { settingsApi } from "@/lib/api/settings";
 import { skillsApi } from "@/lib/api/skills";
 
@@ -11,6 +12,27 @@ afterEach(() => {
 });
 
 describe("desktop commands", () => {
+  it("preserves database recovery fields and the absence of a startup error", async () => {
+    const error = {
+      kind: "db_version_too_new",
+      db_version: 43,
+      supported_version: 42,
+    };
+    call.mockResolvedValueOnce(error).mockResolvedValueOnce(null);
+    await expect(hostApi.getInitError()).resolves.toEqual(error);
+    await expect(hostApi.getInitError()).resolves.toBeNull();
+    expect(call.mock.calls).toEqual([["get_init_error"], ["get_init_error"]]);
+  });
+
+  it("requests Pi by default and keeps the OMP registration separate", async () => {
+    await piApi.getCurrentState();
+    await piApi.getCurrentState("omp");
+    expect(call.mock.calls).toEqual([
+      ["get_pi_current_state"],
+      ["get_omp_current_state"],
+    ]);
+  });
+
   it("consumes the two independent migration results without a payload", async () => {
     const partial = { count: 2, error: "partial import" };
     call

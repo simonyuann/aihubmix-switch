@@ -110,7 +110,21 @@ describe("Renderer dependency direction", () => {
     const violations = edges.filter(
       ([from, to]) =>
         from.startsWith("src/lib/") &&
-        /^src\/(components|contexts|hooks|tray-panel)\//.test(to),
+        /^src\/(?:(components|contexts|hooks|tray-panel)\/|(main|App|CcWorkspace)\.tsx$)/.test(
+          to,
+        ),
+    );
+    expect(violations).toEqual([]);
+  });
+
+  it("keeps shared UI independent of feature screens and domain APIs", () => {
+    const violations = edges.filter(
+      ([from, to]) =>
+        from.startsWith("src/components/ui/") &&
+        ((to.startsWith("src/components/") &&
+          !to.startsWith("src/components/ui/") &&
+          to !== "src/components/theme-provider.tsx") ||
+          /^src\/(hooks|contexts|lib\/(api|query))\//.test(to)),
     );
     expect(violations).toEqual([]);
   });
@@ -224,46 +238,74 @@ function isReferenced(
   });
 }
 
-/** Each string literal or template naming a command, as a matcher. */
-function commandStrings(files: ts.SourceFile[]) {
-  const sites: { matches: (name: string) => boolean; node: ts.Node }[] = [];
+// Index actual IPC calls. Translations, error codes and dead constants that
+// happen to spell a command do not prove the renderer calls it.
+function commandSites() {
+  const sites = new Map<string, ts.CallExpression[]>();
+  const violations: string[] = [];
   for (const file of files) {
+    const source = relative(file.fileName);
+    const invokeNames = new Set<string>();
+    for (const node of file.statements) {
+      if (
+        !ts.isImportDeclaration(node) ||
+        !ts.isStringLiteral(node.moduleSpecifier) ||
+        node.moduleSpecifier.text !== "@tauri-apps/api/core"
+      )
+        continue;
+      const bindings = node.importClause?.namedBindings;
+      if (!bindings) continue;
+      if (ts.isNamespaceImport(bindings)) {
+        violations.push(source + " must use named Tauri imports");
+        continue;
+      }
+      for (const { name, propertyName } of bindings.elements) {
+        if ((propertyName ?? name).text === "invoke")
+          invokeNames.add(name.text);
+      }
+    }
+    if (!invokeNames.size) continue;
+    if (
+      !(
+        source.startsWith("src/lib/") && !source.startsWith("src/lib/query/")
+      ) &&
+      source !== "src/tray-panel/api.ts"
+    ) {
+      violations.push(source + " must call a domain API");
+    }
     walk(file, (node) => {
       if (
-        ts.isStringLiteral(node) ||
-        ts.isNoSubstitutionTemplateLiteral(node)
-      ) {
-        const text = node.text;
-        sites.push({ matches: (name) => text === name, node });
-      } else if (
-        ts.isTemplateExpression(node) &&
-        ts.isCallExpression(node.parent) &&
-        node.parent.arguments[0] === node &&
-        node.parent.expression.getText() === "invoke"
-      ) {
-        // invoke(`get_${app}_current_state`) and similar.
-        const parts = [
-          node.head.text,
-          ...node.templateSpans.map((s) => s.literal.text),
-        ];
-        const pattern = new RegExp(
-          `^${parts.map((p) => p.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")).join("\\w+")}$`,
-        );
-        sites.push({ matches: (name) => pattern.test(name), node });
+        !ts.isCallExpression(node) ||
+        !ts.isIdentifier(node.expression) ||
+        !invokeNames.has(node.expression.text)
+      )
+        return;
+      const command = node.arguments[0];
+      if (!command || !ts.isStringLiteralLike(command)) {
+        violations.push(source + " must use an explicit command name");
+        return;
       }
+      const calls = sites.get(command.text) ?? [];
+      calls.push(node);
+      sites.set(command.text, calls);
     });
   }
-  return sites;
+  return { sites, violations };
 }
 
 describe("Tauri command registry", () => {
+  const registered = new Set(registeredCommands());
+  const { sites, violations } = commandSites();
+
+  it("keeps IPC in typed adapters and registers every command they call", () => {
+    expect(violations).toEqual([]);
+    expect([...sites.keys()].filter((cmd) => !registered.has(cmd))).toEqual([]);
+  });
+
   it("registers only commands the frontend reaches through a used wrapper", () => {
-    const sites = commandStrings(files);
     const index = identifiersByName(files);
-    const unreached = registeredCommands().flatMap((command) => {
-      const wrappers = sites
-        .filter((site) => site.matches(command))
-        .map((site) => enclosingWrapper(site.node));
+    const unreached = [...registered].flatMap((command) => {
+      const wrappers = (sites.get(command) ?? []).map(enclosingWrapper);
       const reached = wrappers.some(
         (wrapper) => wrapper === undefined || isReferenced(wrapper, index),
       );
@@ -277,7 +319,7 @@ describe("Tauri command registry", () => {
     });
     expect(
       unreached,
-      "These commands are registered in lib.rs generate_handler! but nothing under src/ reaches them: either no string names them, or every function naming them is itself never used. Delete the command (and its registration and wrapper), or call it from the frontend.",
+      "These commands are registered in lib.rs generate_handler! but nothing under src/ reaches them: either no invoke calls them, or every function naming them is itself never used. Delete the command (and its registration and wrapper), or call it from the frontend.",
     ).toEqual([]);
   });
 });

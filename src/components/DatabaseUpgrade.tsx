@@ -12,18 +12,13 @@ import {
   AlertTriangle,
 } from "lucide-react";
 import { Button } from "@/components/ui/button";
+import type { InitErrorPayload } from "@/lib/api/host";
 import { settingsApi } from "@/lib/api/settings";
 
 const RELEASES_URL = "https://github.com/simonyuann/aihubmix-switch/releases";
 
 interface DatabaseUpgradeProps {
-  payload: {
-    path?: string;
-    error?: string;
-    kind?: string;
-    db_version?: number;
-    supported_version?: number;
-  };
+  payload: InitErrorPayload;
 }
 
 // checking: 启动时检查是否有可用更新

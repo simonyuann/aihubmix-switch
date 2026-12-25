@@ -33,6 +33,11 @@ Review reproduced a second stale write on a refetch that reused the query instan
 ### Q1. Cache ownership
 
 OpenCode, OpenClaw, Hermes, ZCode and Qoder now define their refresh policies in `lib/query`. The queries also own the Qoder and CodeBuddy snapshot types that were previously declared by a component. Tool-specific refresh scopes stay separate. The library boundary test uses the actual TypeScript aliases and checks static, type and literal dynamic imports. The original seven hook imports, session view import and two reverse type dependencies are gone. All 76 targeted tests passed, including provider list, Qoder and architecture.
+
 ### Q2c. Interrupted reads
 
 A review of cancellation found that the first partial snapshot could be fresh for 30 seconds after the last observer left. Three red cases reproduced an immediate reopen, messages after completion or fallback, and callbacks past the grace timer. Partial reads now refetch on reopen, complete reads retain the original freshness window and the loader ignores callbacks after the terminal state. Both affected suites passed, 58 cases.
+
+### C1 and C2. Two IPC boundaries
+
+Typed all 44 platform operation names and their payloads. Twelve application, hook and query calls now use host, settings, tray or skill APIs. The startup error query and event share one native payload type with database recovery. A red AST test found the direct bootstrap call and both dynamically generated Pi family operations. An exhaustive switch on `AppIdWith<"piFamily">` makes both commands explicit. The scanner indexes actual calls and verifies all 399 registrations in both directions. The app and library boundaries include type imports and both root components. The independent tray retains its adapter. All 16 focused desktop, registry and tray tests passed. Wrapper reachability uses identifier references and is a heuristic, not a proof of runtime use.

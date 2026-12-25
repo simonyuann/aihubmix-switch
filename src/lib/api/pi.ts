@@ -24,7 +24,12 @@ export const piApi = {
   async getCurrentState(
     app: AppIdWith<"piFamily"> = "pi",
   ): Promise<PiCurrentState> {
-    return await invoke(`get_${app}_current_state`);
+    switch (app) {
+      case "pi":
+        return invoke("get_pi_current_state");
+      case "omp":
+        return invoke("get_omp_current_state");
+    }
   },
 
   async updateProviderUsageScript(

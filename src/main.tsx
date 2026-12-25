@@ -14,7 +14,8 @@ import { queryClient } from "@/lib/query/queryClient";
 import { settingsApi } from "@/lib/api/settings";
 import { Toaster } from "@/components/ui/sonner";
 import { listen } from "@tauri-apps/api/event";
-import { invoke } from "@tauri-apps/api/core";
+import { hostApi, type InitErrorPayload } from "@/lib/api/host";
+import { isMac } from "@/lib/platform";
 import { message } from "@tauri-apps/plugin-dialog";
 import { exit } from "@tauri-apps/plugin-process";
 import { FrontendErrorBoundary } from "./components/FrontendErrorBoundary";
@@ -30,32 +31,14 @@ import { disableContextMenu } from "@/lib/disableContextMenu";
 installGlobalErrorHandlers();
 disableContextMenu();
 
-// 根据平台添加 body class，便于平台特定样式
-try {
-  const ua = navigator.userAgent || "";
-  const plat = (navigator.platform || "").toLowerCase();
-  const isMac = /mac/i.test(ua) || plat.includes("mac");
-  if (isMac) {
-    document.body.classList.add("is-mac");
-  }
-} catch {
-  // 忽略平台检测失败
-}
-
-// 配置加载错误payload类型
-interface ConfigLoadErrorPayload {
-  path?: string;
-  error?: string;
-  /** "db_version_too_new" 表示数据库版本过新，渲染应用内升级恢复界面 */
-  kind?: string;
-}
+if (isMac()) document.body.classList.add("is-mac");
 
 /**
  * 处理配置加载失败：显示错误消息并强制退出应用
  * 不给用户"取消"选项，因为配置损坏时应用无法正常运行
  */
 async function handleConfigLoadError(
-  payload: ConfigLoadErrorPayload | null,
+  payload: InitErrorPayload | null,
 ): Promise<void> {
   const path = payload?.path ?? "~/.aihubmix-switch/config.json";
   const detail = payload?.error ?? "Unknown error";
@@ -80,8 +63,8 @@ async function handleConfigLoadError(
 
 // 监听后端的配置加载错误事件：仅提醒用户并强制退出，不修改任何配置文件
 try {
-  void listen("configLoadError", async (evt) => {
-    await handleConfigLoadError(evt.payload as ConfigLoadErrorPayload | null);
+  void listen<InitErrorPayload | null>("configLoadError", async (evt) => {
+    await handleConfigLoadError(evt.payload);
   });
 } catch (e) {
   // 忽略事件订阅异常（例如在非 Tauri 环境下）
@@ -93,7 +76,7 @@ async function bootstrap() {
   initializeInterfacePrefs();
 
   // 等待当前语言的按需语言包加载完成（与下方初始化错误查询并行），首帧即显示正确文案
-  const initErrorPromise = invoke("get_init_error").catch((e) => {
+  const initErrorPromise = hostApi.getInitError().catch((e) => {
     reportFrontendError("get_init_error", e);
     return null;
   });
@@ -101,7 +84,7 @@ async function bootstrap() {
 
   // 启动早期主动查询后端初始化错误，避免事件竞态
   try {
-    const initError = (await initErrorPromise) as ConfigLoadErrorPayload | null;
+    const initError = await initErrorPromise;
     if (initError && initError.kind === "db_version_too_new") {
       // 数据库版本过新：渲染应用内「升级应用」恢复界面，不进入正常 App
       ReactDOM.createRoot(document.getElementById("root")!).render(
