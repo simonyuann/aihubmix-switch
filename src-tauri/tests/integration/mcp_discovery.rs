@@ -348,6 +348,153 @@ fn discovery_skips_unreadable_managed_ids_without_hiding_new_native_entries() {
     assert_eq!(snapshots(ensure_test_home()), before);
 }
 
+#[test]
+fn native_imports_merge_disabled_flags_without_replacing_the_shared_row() {
+    let _guard = test_mutex().lock().unwrap();
+    let _sources = reset_sources();
+    let state = create_test_state().unwrap();
+    let mut shared: McpServer = serde_json::from_value(json!({
+        "id":"shared", "name":"Local", "description":"keep", "tags":["local"],
+        "server":{"type":"stdio","command":"node"},
+        "apps":{"codex":true, "mcode":true, "pi":true, "kimi":true, "agy":true,
+                "omp":true, "dsh":true, "copilot":true, "workbuddy":true,
+                "codebuddy":true, "qoder":true}
+    }))
+    .unwrap();
+    state.db.save_mcp_server(&shared).unwrap();
+    let conn = rusqlite::Connection::open(ensure_test_home().join(".aihubmix-switch/cc-switch.db"))
+        .unwrap();
+    conn.execute(
+        "UPDATE mcp_servers SET tags = '[ \"local\" ]' WHERE id = 'shared'",
+        [],
+    )
+    .unwrap();
+    for i in [6, 7, 8] {
+        write_source(
+            SOURCES[i],
+            r#"{"mcpServers":{"shared":{"command":"node","enabled":false}}}"#,
+        );
+    }
+    for i in [9, 13, 16] {
+        write_source(
+            SOURCES[i],
+            r#"{"mcpServers":{"shared":{"command":"node","disabled":true}}}"#,
+        );
+    }
+    write_source(
+        SOURCES[10],
+        r#"{"disabledServers":["shared"],"mcpServers":{"shared":{"command":"node"}}}"#,
+    );
+    write_source(SOURCES[11], "- id: dsh-shared\n  name: '@deepseek-ai/dsh-mcp-client'\n  disabled: true\n  config: {serverName: shared, transport: stdio, command: node}\n");
+    write_source(
+        SOURCES[12],
+        r#"{"mcpServers":{"shared":{"type":"local","command":"node","tools":["*"]}}}"#,
+    );
+    write_source(
+        ".copilot/settings.json",
+        r#"{"disabledMcpServers":["shared"]}"#,
+    );
+    write_source(
+        SOURCES[14],
+        r#"{"disabledMcpServers":["shared"],"mcpServers":{"shared":{"command":"node"}}}"#,
+    );
+    let before = snapshots(ensure_test_home());
+    let selection = HashSet::from(["shared".to_string()]);
+    let result = McpService::import_selected(&state, Some(&selection));
+    fs::remove_file(ensure_test_home().join(".copilot/settings.json")).unwrap();
+    assert_eq!(result.unwrap(), 0);
+    shared.apps = Default::default();
+    shared.apps.codex = true;
+    let rows = state.db.get_all_mcp_servers().unwrap();
+    assert_eq!(
+        serde_json::to_value(&rows["shared"]).unwrap(),
+        serde_json::to_value(shared).unwrap()
+    );
+    let raw: String = conn
+        .query_row(
+            "SELECT tags FROM mcp_servers WHERE id = 'shared'",
+            [],
+            |row| row.get(0),
+        )
+        .unwrap();
+    assert_eq!(raw, r#"[ "local" ]"#);
+    assert_eq!(snapshots(ensure_test_home()), before);
+}
+
+#[test]
+fn native_import_keeps_dsh_exact_and_commits_other_entries_despite_transport_conflicts() {
+    let _guard = test_mutex().lock().unwrap();
+    let _sources = reset_sources();
+    let state = create_test_state().unwrap();
+    for id in ["implicit", "conflict"] {
+        let server: McpServer = serde_json::from_value(json!({
+            "id":id, "name":id, "server":{"command":"node"}, "apps":{"codex":true}
+        }))
+        .unwrap();
+        state.db.save_mcp_server(&server).unwrap();
+    }
+    write_source(SOURCES[11], "- id: dsh-implicit\n  name: '@deepseek-ai/dsh-mcp-client'\n  config: {serverName: implicit, transport: stdio, command: node}\n");
+    write_source(
+        SOURCES[16],
+        r#"{"mcpServers":{
+            "implicit":{"type":"stdio","command":"node"},
+            "conflict":{"command":"different"},
+            "fresh":{"command":"node","disabled":true}
+        }}"#,
+    );
+    let before = snapshots(ensure_test_home());
+    let error = McpService::import_from_all_apps(&state)
+        .unwrap_err()
+        .to_string();
+    assert!(
+        error.contains("Imported 1 Qoder CLI MCP servers"),
+        "{error}"
+    );
+    assert!(
+        error.contains("'conflict': conflicts with an existing server"),
+        "{error}"
+    );
+    assert!(!error.contains("implicit"), "{error}");
+    let rows = state.db.get_all_mcp_servers().unwrap();
+    assert!(!rows["implicit"].apps.dsh);
+    assert!(rows["implicit"].apps.codex && rows["implicit"].apps.qoder);
+    assert!(rows["implicit"].server.get("type").is_none());
+    assert!(!rows["conflict"].apps.qoder);
+    assert_eq!(rows["conflict"].server["command"], "node");
+    assert!(!rows["fresh"].apps.qoder);
+    assert_eq!(snapshots(ensure_test_home()), before);
+}
+
+#[test]
+fn pi_import_checks_enabled_database_names_and_commits_nonconflicting_entries() {
+    let _guard = test_mutex().lock().unwrap();
+    let _sources = reset_sources();
+    let state = create_test_state().unwrap();
+    let existing: McpServer = serde_json::from_value(json!({
+        "id":"dev_tools", "name":"existing", "server":{"command":"local"}, "apps":{"pi":true}
+    }))
+    .unwrap();
+    state.db.save_mcp_server(&existing).unwrap();
+    write_source(
+        SOURCES[7],
+        r#"{"mcpServers":{
+        "dev-tools":{"command":"other"}, "fresh":{"command":"node"}, "ignored":{"command":"node"}
+    }}"#,
+    );
+    let selection = HashSet::from(["dev-tools".to_string(), "fresh".to_string()]);
+    let error = McpService::import_selected(&state, Some(&selection))
+        .unwrap_err()
+        .to_string();
+    assert!(error.contains("Imported 1 Pi MCP servers"), "{error}");
+    assert!(
+        error.contains("'dev-tools': same Pi server name as an enabled server"),
+        "{error}"
+    );
+    let rows = state.db.get_all_mcp_servers().unwrap();
+    assert_eq!(rows.len(), 2);
+    assert!(rows["dev_tools"].apps.pi && rows["fresh"].apps.pi);
+}
+
 /// Pi 不收的条目（SSE、非法名、只差 - / _ 的重名）不提示，免得导入跳过后提示永远消不掉
 #[test]
 fn discovery_applies_pi_import_rules() {

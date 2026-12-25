@@ -103,6 +103,56 @@ fn mcp_flag_update(app: &AppType) -> Option<String> {
     ))
 }
 
+/// Only database operations belong in this scope. Native files are read before the transaction.
+pub(crate) struct McpImport<'a> {
+    app: &'a AppType,
+    conn: &'a Connection,
+    lookup: CachedStatement<'a>,
+    update: CachedStatement<'a>,
+    insert: CachedStatement<'a>,
+    inserted: usize,
+}
+
+impl McpImport<'_> {
+    fn read(&mut self, id: &str) -> Result<Option<Result<McpServer, UnreadableEntry>>, AppError> {
+        Ok(self
+            .lookup
+            .query_row([id], |row| super::read_row(row, row_to_mcp_server))
+            .optional()?
+            .map(|entry| entry.map(|(_, server)| server)))
+    }
+
+    pub(crate) fn unreadable(&mut self, id: &str) -> Result<bool, AppError> {
+        Ok(matches!(self.read(id)?, Some(Err(_))))
+    }
+
+    /// Pi also checks names other than the imported ID against the pre-import state.
+    pub(crate) fn readable_servers(&self) -> Result<IndexMap<String, McpServer>, AppError> {
+        Ok(Database::mcp_server_rows_on_conn(self.conn)?.readable)
+    }
+
+    /// An unreadable ID never reaches the insert or update branch. For existing
+    /// rows the caller can decline the merge or change just the source flag.
+    pub(crate) fn merge(
+        &mut self,
+        server: &McpServer,
+        on_match: impl FnOnce(&McpServer) -> Option<bool>,
+    ) -> Result<Option<UnreadableEntry>, AppError> {
+        match self.read(&server.id)? {
+            Some(Err(entry)) => return Ok(Some(entry)),
+            Some(Ok(stored)) => {
+                if let Some(enabled) = on_match(&stored) {
+                    if stored.apps.is_enabled_for(self.app) != enabled {
+                        self.update.execute(params![enabled, server.id])?;
+                    }
+                }
+            }
+            None => self.inserted += Database::insert_mcp_server(&mut self.insert, server)?,
+        }
+        Ok(None)
+    }
+}
+
 impl Database {
     /// 获取所有 MCP 服务器。一行读不出来就整体报错（见 [`super::Rows::into_strict`]）；
     /// 只展示、不写的地方用 [`Self::get_mcp_server_rows`]。
@@ -113,6 +163,10 @@ impl Database {
     /// 能读的 MCP 服务器照常返回，读不出来的单独列出。
     pub fn get_mcp_server_rows(&self) -> Result<Rows<McpServer>, AppError> {
         let conn = lock_conn!(self.conn);
+        Self::mcp_server_rows_on_conn(&conn)
+    }
+
+    fn mcp_server_rows_on_conn(conn: &Connection) -> Result<Rows<McpServer>, AppError> {
         let mut stmt = conn
             .prepare(&format!(
                 "SELECT {MCP_SERVER_COLUMNS} FROM mcp_servers ORDER BY name ASC, id ASC"
@@ -197,47 +251,31 @@ impl Database {
         Ok(server)
     }
 
-    /// 通用导入遇到同名记录时启用来源应用。仅新记录沿用读取器解析出的开关。
-    pub(crate) fn import_mcp_servers<'a>(
+    /// 同一应用的导入共用一个事务。只统计实际插入的行。
+    pub(crate) fn import_mcp_servers(
         &self,
         app: &AppType,
-        servers: impl IntoIterator<Item = &'a McpServer>,
+        apply: impl FnOnce(&mut McpImport<'_>) -> Result<(), AppError>,
     ) -> Result<usize, AppError> {
         let Some(update_sql) = mcp_flag_update(app) else {
             return Ok(0);
         };
-        let mut servers = servers.into_iter().peekable();
-        if servers.peek().is_none() {
-            return Ok(0);
-        }
         let mut conn = lock_conn!(self.conn);
         let tx = conn.transaction()?;
-        let mut inserted = 0;
-        {
-            let mut lookup = mcp_server_by_id(&tx)?;
-            let mut update = tx.prepare_cached(&update_sql)?;
-            let mut insert = tx.prepare_cached(&format!(
-                "INSERT INTO mcp_servers ({MCP_SERVER_COLUMNS}) VALUES {MCP_SERVER_VALUES}"
-            ))?;
-            for server in servers {
-                let existing = lookup
-                    .query_row([&server.id], |row| super::read_row(row, row_to_mcp_server))
-                    .optional()?;
-                match existing {
-                    Some(Err(_)) => log::warn!(
-                        "从 {} 导入 MCP 时跳过 '{}'，库里同名的这一行读不出来",
-                        app.as_str(),
-                        server.id
-                    ),
-                    Some(Ok((_, stored))) => {
-                        if !stored.apps.is_enabled_for(app) {
-                            update.execute(params![true, server.id])?;
-                        }
-                    }
-                    None => inserted += Self::insert_mcp_server(&mut insert, server)?,
-                }
-            }
-        }
+        let inserted = {
+            let mut batch = McpImport {
+                app,
+                conn: &tx,
+                lookup: mcp_server_by_id(&tx)?,
+                update: tx.prepare_cached(&update_sql)?,
+                insert: tx.prepare_cached(&format!(
+                    "INSERT INTO mcp_servers ({MCP_SERVER_COLUMNS}) VALUES {MCP_SERVER_VALUES}"
+                ))?,
+                inserted: 0,
+            };
+            apply(&mut batch)?;
+            batch.inserted
+        };
         tx.commit()?;
         Ok(inserted)
     }
@@ -345,7 +383,13 @@ mod tests {
             .unwrap();
 
         let count = db
-            .import_mcp_servers(&AppType::Claude, [&bad_config, &source, &bad_tags])
+            .import_mcp_servers(&AppType::Claude, |batch| {
+                for server in [&bad_config, &source, &bad_tags] {
+                    let skipped = batch.merge(server, |_| Some(true))?;
+                    assert_eq!(skipped.is_some(), server.id != source.id);
+                }
+                Ok(())
+            })
             .unwrap();
         assert_eq!(count, 0);
         let rows = db.get_mcp_server_rows().unwrap();
@@ -392,7 +436,12 @@ mod tests {
             .unwrap();
 
         let error = db
-            .import_mcp_servers(&AppType::Claude, [&existing, &fresh, &failing])
+            .import_mcp_servers(&AppType::Claude, |batch| {
+                for server in [&existing, &fresh, &failing] {
+                    assert!(batch.merge(server, |_| Some(true))?.is_none());
+                }
+                Ok(())
+            })
             .unwrap_err();
         assert!(error.to_string().contains("rejected"));
         let rows = db.get_all_mcp_servers().unwrap();
@@ -411,7 +460,11 @@ mod tests {
                 let mut source = test_server();
                 source.apps = McpApps::only(&app);
                 barrier.wait();
-                db.import_mcp_servers(&app, [&source]).unwrap()
+                db.import_mcp_servers(&app, |batch| {
+                    assert!(batch.merge(&source, |_| Some(true))?.is_none());
+                    Ok(())
+                })
+                .unwrap()
             })
         });
         let counts = handles.map(|handle| handle.join().unwrap());

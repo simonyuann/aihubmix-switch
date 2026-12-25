@@ -3,7 +3,7 @@
 //! 写入只替换条目的传输字段并标记 `enabled: true`；条目上的其他字段、用户自己加的
 //! 服务器和顶层其他字段都原样保留。坏文件报错，不覆盖。
 
-use crate::app_config::{AppType, McpApps, McpServer};
+use crate::app_config::AppType;
 use crate::config::atomic_write_private;
 use crate::error::AppError;
 use crate::store::AppState;
@@ -114,63 +114,25 @@ impl JsonMcpFile {
         selection: super::ImportSelection<'_>,
     ) -> Result<usize, AppError> {
         let document = self.read(&(self.path)())?;
-        let (mut existing, unreadable) = state
-            .db
-            .get_mcp_server_rows()?
-            .into_readable_and_unreadable_ids();
-        let mut count = 0;
-        let mut skipped = Vec::new();
-        for (id, native) in document["mcpServers"].as_object().into_iter().flatten() {
-            if super::outside_selection(selection, id) {
-                continue;
-            }
-            if unreadable.contains(id) {
-                skipped.push(format!("'{id}': stored server is unreadable"));
-                continue;
-            }
-            let mut spec = self.unified_spec(native);
-            if super::validation::validate_server_spec(&spec).is_err() {
-                skipped.push(format!("'{id}': invalid transport configuration"));
-                continue;
-            }
-            let enabled = native
-                .get("enabled")
-                .and_then(Value::as_bool)
-                .unwrap_or(true);
-            spec.as_object_mut().unwrap().remove("enabled");
-            let server = if let Some(mut server) = existing.shift_remove(id) {
-                if self.transport_spec(&server.server) != self.transport_spec(&spec) {
-                    skipped.push(format!("'{id}': conflicts with an existing server"));
-                    continue;
+        super::import::merge_json(
+            &state.db,
+            &self.app,
+            self.import_label,
+            selection,
+            &document,
+            |id, native| {
+                let enabled = native
+                    .get("enabled")
+                    .and_then(Value::as_bool)
+                    .unwrap_or(true);
+                let mut spec = self.unified_spec(native);
+                if let Some(object) = spec.as_object_mut() {
+                    object.remove("enabled");
                 }
-                server.apps.set_enabled_for(&self.app, enabled);
-                server
-            } else {
-                count += 1;
-                let mut apps = McpApps::default();
-                apps.set_enabled_for(&self.app, enabled);
-                McpServer {
-                    id: id.clone(),
-                    name: id.clone(),
-                    server: spec,
-                    apps,
-                    description: None,
-                    homepage: None,
-                    docs: None,
-                    tags: vec![],
-                }
-            };
-            state.db.save_mcp_server(&server)?;
-        }
-        if skipped.is_empty() {
-            Ok(count)
-        } else {
-            Err(AppError::InvalidInput(format!(
-                "Imported {count} {} MCP servers; skipped {}. Native configurations were preserved.",
-                self.import_label,
-                skipped.join("; ")
-            )))
-        }
+                Some(super::import::server(id, &self.app, spec, enabled))
+            },
+            |spec| self.transport_spec(spec),
+        )
     }
 
     fn transport_spec(&self, spec: &Value) -> Value {

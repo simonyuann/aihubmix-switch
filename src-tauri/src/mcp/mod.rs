@@ -20,6 +20,7 @@ pub(crate) mod dsh;
 mod gemini;
 mod grokbuild;
 mod hermes;
+mod import;
 mod json_file;
 pub(crate) mod omp;
 mod opencode;

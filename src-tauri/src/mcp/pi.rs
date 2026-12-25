@@ -8,7 +8,7 @@
 //!
 //! 项目级 `.pi/mcp.json` 不在这里管。
 
-use crate::app_config::{McpApps, McpServer};
+use crate::app_config::{AppType, McpServer};
 use crate::config::atomic_write_private;
 use crate::database::Database;
 use crate::error::AppError;
@@ -274,82 +274,63 @@ pub fn import(state: &AppState, selection: super::ImportSelection<'_>) -> Result
     // 和勾选共用写锁：重名检查读到的数据库在导入写完前不会被并发勾选改掉
     let _guard = crate::sync_utils::lock_file_operation(&WRITE_LOCK);
     let document = read(&config_path()?)?;
-    let (mut existing, unreadable) = state
-        .db
-        .get_mcp_server_rows()?
-        .into_readable_and_unreadable_ids();
-    let before = existing.clone();
-    let mut count = 0;
+    let Some(natives) = document["mcpServers"].as_object() else {
+        return Ok(0);
+    };
+    let mut selected = natives
+        .iter()
+        .filter(|(id, _)| !super::outside_selection(selection, id))
+        .peekable();
+    if selected.peek().is_none() {
+        return Ok(0);
+    }
     let mut skipped = Vec::new();
-    let natives = document["mcpServers"]
-        .as_object()
-        .cloned()
-        .unwrap_or_default();
-    for (id, native) in &natives {
-        if super::outside_selection(selection, id) {
-            continue;
-        }
-        if unreadable.contains(id) {
-            skipped.push(format!("'{id}': stored server is unreadable"));
-            continue;
-        }
-        let mut spec = unified_spec(native);
-        // 按 Pi 的规则校验：导入后会勾上 Pi，不合规的条目之后每次同步都会报错
-        if validate_entry(id, &spec).is_err() {
-            skipped.push(format!("'{id}': not accepted by Pi"));
-            continue;
-        }
-        // 只差 - 和 _ 的几个条目在 Pi 里是同一个服务器，分不清该导哪个，都跳过
-        if let Some(other) = natives
-            .keys()
-            .find(|name| *name != id && normalized_name(name) == normalized_name(id))
-        {
-            skipped.push(format!("'{id}': same Pi server name as '{other}'"));
-            continue;
-        }
-        let enabled = native
-            .get("enabled")
-            .and_then(Value::as_bool)
-            .unwrap_or(true);
-        // 也不能和数据库里已勾选 Pi 的服务器只差 - 和 _（比如 Pi 没装时勾上的）
-        if enabled && check_enabled_name_collision(id, &before).is_err() {
-            skipped.push(format!("'{id}': same Pi server name as an enabled server"));
-            continue;
-        }
-        spec.as_object_mut().unwrap().remove("enabled");
-        let server = if let Some(mut server) = existing.shift_remove(id) {
-            if transport_spec(&server.server) != transport_spec(&spec) {
-                skipped.push(format!("'{id}': conflicts with an existing server"));
+    let count = state.db.import_mcp_servers(&AppType::Pi, |batch| {
+        let before = batch.readable_servers()?;
+        for (id, native) in selected {
+            let mut spec = unified_spec(native);
+            let enabled = native
+                .get("enabled")
+                .and_then(Value::as_bool)
+                .unwrap_or(true);
+            let rejection = if validate_entry(id, &spec).is_err() {
+                Some("not accepted by Pi".to_string())
+            } else if let Some(other) = natives
+                .keys()
+                .find(|name| *name != id && normalized_name(name) == normalized_name(id))
+            {
+                Some(format!("same Pi server name as '{other}'"))
+            } else if enabled && check_enabled_name_collision(id, &before).is_err() {
+                Some("same Pi server name as an enabled server".to_string())
+            } else {
+                None
+            };
+            if let Some(reason) = rejection {
+                if batch.unreadable(id)? {
+                    skipped.push(format!("'{id}': stored server is unreadable"));
+                } else {
+                    skipped.push(format!("'{id}': {reason}"));
+                }
                 continue;
             }
-            server.apps.pi = enabled;
-            server
-        } else {
-            count += 1;
-            McpServer {
-                id: id.clone(),
-                name: id.clone(),
-                server: spec,
-                apps: McpApps {
-                    pi: enabled,
-                    ..Default::default()
-                },
-                description: None,
-                homepage: None,
-                docs: None,
-                tags: vec![],
+            spec.as_object_mut().unwrap().remove("enabled");
+            let server = super::import::server(id, &AppType::Pi, spec, enabled);
+            let unreadable = batch.merge(&server, |stored| {
+                super::import::matching_transport(
+                    stored,
+                    &server,
+                    &AppType::Pi,
+                    transport_spec,
+                    &mut skipped,
+                )
+            })?;
+            if unreadable.is_some() {
+                skipped.push(format!("'{id}': stored server is unreadable"));
             }
-        };
-        state.db.save_mcp_server(&server)?;
-    }
-    if skipped.is_empty() {
-        Ok(count)
-    } else {
-        Err(AppError::InvalidInput(format!(
-            "Imported {count} Pi MCP servers; skipped {}. Native configurations were preserved.",
-            skipped.join("; ")
-        )))
-    }
+        }
+        Ok(())
+    })?;
+    super::import::report("Pi", count, skipped)
 }
 
 pub(crate) fn transport_spec(spec: &Value) -> Value {

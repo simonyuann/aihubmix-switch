@@ -806,10 +806,26 @@ impl McpService {
         let Some(servers) = &temp_config.mcp.servers else {
             return Ok(0);
         };
-        let selected = servers
+        let mut selected = servers
             .values()
-            .filter(|server| !mcp::outside_selection(selection, &server.id));
-        state.db.import_mcp_servers(app, selected)
+            .filter(|server| !mcp::outside_selection(selection, &server.id))
+            .peekable();
+        if selected.peek().is_none() {
+            return Ok(0);
+        }
+        state.db.import_mcp_servers(app, |batch| {
+            for server in selected {
+                // Existing cards are always enabled, even for a disabled ZCode source.
+                if let Some(entry) = batch.merge(server, |_| Some(true))? {
+                    log::warn!(
+                        "从 {} 导入 MCP 时跳过 '{}'，库里同名的这一行读不出来",
+                        app.as_str(),
+                        entry.id
+                    );
+                }
+            }
+            Ok(())
+        })
     }
 
     /// 从所有支持 MCP 的应用导入服务器，返回新导入的数量。

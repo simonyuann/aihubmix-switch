@@ -1,4 +1,4 @@
-use crate::app_config::{AppType, McpApps, McpServer};
+use crate::app_config::AppType;
 use crate::error::AppError;
 use crate::jsonc_document::JsoncDocument;
 use crate::qoder_config::{current_edition, settings_write_lock as write_lock, QoderEdition};
@@ -120,65 +120,21 @@ pub fn import(state: &AppState, selection: super::ImportSelection<'_>) -> Result
     let app = &AppType::Qoder;
     let source = read(&settings_path(current_edition()))?;
     let document = source.value();
-    let (mut existing, unreadable) = state
-        .db
-        .get_mcp_server_rows()?
-        .into_readable_and_unreadable_ids();
-    let mut count = 0;
-    let mut skipped = Vec::new();
-    for (id, native) in document["mcpServers"].as_object().into_iter().flatten() {
-        if super::outside_selection(selection, id) {
-            continue;
-        }
-        if unreadable.contains(id) {
-            log::warn!("从 Qoder 导入 MCP 时跳过 '{id}'：库里同名的这一行读不出来");
-            continue;
-        }
-        let mut spec = unified_spec(native);
-        if super::validation::validate_server_spec(&spec).is_err() {
-            skipped.push(format!("'{id}': invalid transport configuration"));
-            continue;
-        }
-        let enabled = native
-            .get("disabled")
-            .and_then(Value::as_bool)
-            .map(|disabled| !disabled)
-            .unwrap_or(true);
-        spec.as_object_mut().unwrap().remove("disabled");
-        let server = if let Some(mut server) = existing.shift_remove(id) {
-            if transport_spec(&server.server) != transport_spec(&spec) {
-                skipped.push(format!("'{id}': conflicts with an existing server"));
-                continue;
-            }
-            server.apps.set_enabled_for(app, enabled);
-            server
-        } else {
-            count += 1;
-            McpServer {
-                id: id.clone(),
-                name: id.clone(),
-                server: spec,
-                apps: {
-                    let mut apps = McpApps::default();
-                    apps.set_enabled_for(app, enabled);
-                    apps
-                },
-                description: None,
-                homepage: None,
-                docs: None,
-                tags: vec![],
-            }
-        };
-        state.db.save_mcp_server(&server)?;
-    }
-    if skipped.is_empty() {
-        Ok(count)
-    } else {
-        Err(AppError::InvalidInput(format!(
-            "Imported {count} Qoder CLI MCP servers; skipped {}. Native configurations were preserved.",
-            skipped.join("; ")
-        )))
-    }
+    super::import::merge_json(
+        &state.db,
+        app,
+        "Qoder CLI",
+        selection,
+        document,
+        |id, native| {
+            Some(super::import::server_with_disabled_flag(
+                id,
+                app,
+                unified_spec(native),
+            ))
+        },
+        transport_spec,
+    )
 }
 
 fn transport_spec(spec: &Value) -> Value {

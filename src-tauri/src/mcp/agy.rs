@@ -1,4 +1,4 @@
-use crate::app_config::{McpApps, McpServer};
+use crate::app_config::AppType;
 use crate::config::atomic_write_private;
 use crate::error::AppError;
 use crate::store::AppState;
@@ -119,64 +119,22 @@ pub(crate) fn discover_ids() -> Result<Vec<String>, AppError> {
 
 pub fn import(state: &AppState, selection: super::ImportSelection<'_>) -> Result<usize, AppError> {
     let document = read(&crate::agy_config::customizations_dir().join("mcp_config.json"))?;
-    let (mut existing, unreadable) = state
-        .db
-        .get_mcp_server_rows()?
-        .into_readable_and_unreadable_ids();
-    let mut count = 0;
-    let mut skipped = Vec::new();
-    for (id, native) in document["mcpServers"].as_object().into_iter().flatten() {
-        if super::outside_selection(selection, id) {
-            continue;
-        }
-        if unreadable.contains(id) {
-            skipped.push(format!("'{id}': stored server is unreadable"));
-            continue;
-        }
-        let mut spec = unified_spec(native);
-        if super::validation::validate_server_spec(&spec).is_err() {
-            skipped.push(format!("'{id}': invalid transport configuration"));
-            continue;
-        }
-        let enabled = native
-            .get("disabled")
-            .and_then(Value::as_bool)
-            .map(|disabled| !disabled)
-            .unwrap_or(true);
-        spec.as_object_mut().unwrap().remove("disabled");
-        let server = if let Some(mut server) = existing.shift_remove(id) {
-            if transport_spec(&server.server) != transport_spec(&spec) {
-                skipped.push(format!("'{id}': conflicts with an existing server"));
-                continue;
-            }
-            server.apps.agy = enabled;
-            server
-        } else {
-            count += 1;
-            McpServer {
-                id: id.clone(),
-                name: id.clone(),
-                server: spec,
-                apps: McpApps {
-                    agy: enabled,
-                    ..Default::default()
-                },
-                description: None,
-                homepage: None,
-                docs: None,
-                tags: vec![],
-            }
-        };
-        state.db.save_mcp_server(&server)?;
-    }
-    if skipped.is_empty() {
-        Ok(count)
-    } else {
-        Err(AppError::InvalidInput(format!(
-            "Imported {count} Antigravity MCP servers; skipped {}. Native configurations were preserved.",
-            skipped.join("; ")
-        )))
-    }
+    let app = &AppType::Agy;
+    super::import::merge_json(
+        &state.db,
+        app,
+        "Antigravity",
+        selection,
+        &document,
+        |id, native| {
+            Some(super::import::server_with_disabled_flag(
+                id,
+                app,
+                unified_spec(native),
+            ))
+        },
+        transport_spec,
+    )
 }
 
 fn transport_spec(spec: &Value) -> Value {

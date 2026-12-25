@@ -8,7 +8,7 @@
 //! `tools`、`timeout` 只有 Copilot 认，不进统一格式（Claude 等应用原样写出统一格式）。停用会删掉
 //! 整个条目，所以删之前把这两项记到本机的 `copilot-mcp-options.json`，再启用时还回去，免得工具
 //! 过滤被放宽成 `["*"]`。
-use crate::app_config::{McpApps, McpServer};
+use crate::app_config::AppType;
 use crate::config::{atomic_write, atomic_write_private};
 use crate::error::AppError;
 use crate::store::AppState;
@@ -272,59 +272,24 @@ pub(crate) fn discover_ids() -> Result<Vec<String>, AppError> {
 pub fn import(state: &AppState, selection: super::ImportSelection<'_>) -> Result<usize, AppError> {
     let document = read(&crate::copilot_config::mcp_config_path())?;
     let disabled = disabled_servers();
-    let (mut existing, unreadable) = state
-        .db
-        .get_mcp_server_rows()?
-        .into_readable_and_unreadable_ids();
-    let mut count = 0;
-    let mut skipped = Vec::new();
-    for (id, native) in document["mcpServers"].as_object().into_iter().flatten() {
-        if super::outside_selection(selection, id) {
-            continue;
-        }
-        let spec = unified_spec(native);
-        if super::validation::validate_server_spec(&spec).is_err() {
-            skipped.push(format!("'{id}': invalid transport configuration"));
-            continue;
-        }
-        if unreadable.contains(id) {
-            skipped.push(format!("'{id}': stored server is unreadable"));
-            continue;
-        }
-        let enabled = !disabled.iter().any(|name| name == id);
-        let server = if let Some(mut server) = existing.shift_remove(id) {
-            if transport_spec(&server.server) != transport_spec(&spec) {
-                skipped.push(format!("'{id}': conflicts with an existing server"));
-                continue;
-            }
-            server.apps.copilot = enabled;
-            server
-        } else {
-            count += 1;
-            McpServer {
-                id: id.clone(),
-                name: id.clone(),
-                server: spec,
-                apps: McpApps {
-                    copilot: enabled,
-                    ..Default::default()
-                },
-                description: None,
-                homepage: None,
-                docs: None,
-                tags: vec![],
-            }
-        };
-        state.db.save_mcp_server(&server)?;
-    }
-    if skipped.is_empty() {
-        Ok(count)
-    } else {
-        Err(AppError::InvalidInput(format!(
-            "Imported {count} GitHub Copilot CLI MCP servers; skipped {}. Native configurations were preserved.",
-            skipped.join("; ")
-        )))
-    }
+    let app = &AppType::Copilot;
+    super::import::merge_json(
+        &state.db,
+        app,
+        "GitHub Copilot CLI",
+        selection,
+        &document,
+        |id, native| {
+            let enabled = !disabled.iter().any(|name| name == id);
+            Some(super::import::server(
+                id,
+                app,
+                unified_spec(native),
+                enabled,
+            ))
+        },
+        transport_spec,
+    )
 }
 
 fn transport_spec(spec: &Value) -> Value {

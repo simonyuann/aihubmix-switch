@@ -15,7 +15,7 @@
 //! strict JSON files so a user's comments are never lost.
 //!
 //! Docs: <https://www.codebuddy.ai/docs/cli/mcp>
-use crate::app_config::{McpApps, McpServer};
+use crate::app_config::AppType;
 use crate::config::{atomic_write_private, get_home_dir};
 use crate::error::AppError;
 use crate::jsonc_document::JsoncDocument;
@@ -214,64 +214,24 @@ pub fn import(state: &AppState, selection: super::ImportSelection<'_>) -> Result
         .flatten()
         .filter_map(Value::as_str)
         .collect();
-    let (mut existing, unreadable) = state
-        .db
-        .get_mcp_server_rows()?
-        .into_readable_and_unreadable_ids();
-    let mut count = 0;
-    let mut skipped = Vec::new();
-    for (id, native) in document
-        .get("mcpServers")
-        .and_then(Value::as_object)
-        .into_iter()
-        .flatten()
-    {
-        if super::outside_selection(selection, id) {
-            continue;
-        }
-        if unreadable.contains(id) {
-            skipped.push(format!("'{id}': stored server is unreadable"));
-            continue;
-        }
-        let spec = unified_spec(native);
-        if super::validation::validate_server_spec(&spec).is_err() {
-            skipped.push(format!("'{id}': invalid transport configuration"));
-            continue;
-        }
-        let enabled = !disabled.contains(&id.as_str());
-        let server = if let Some(mut server) = existing.shift_remove(id) {
-            if transport_spec(&server.server) != transport_spec(&spec) {
-                skipped.push(format!("'{id}': conflicts with an existing server"));
-                continue;
-            }
-            server.apps.codebuddy = enabled;
-            server
-        } else {
-            count += 1;
-            McpServer {
-                id: id.clone(),
-                name: id.clone(),
-                server: spec,
-                apps: McpApps {
-                    codebuddy: enabled,
-                    ..Default::default()
-                },
-                description: None,
-                homepage: None,
-                docs: None,
-                tags: vec![],
-            }
-        };
-        state.db.save_mcp_server(&server)?;
-    }
-    if skipped.is_empty() {
-        Ok(count)
-    } else {
-        Err(AppError::InvalidInput(format!(
-            "Imported {count} CodeBuddy MCP servers; skipped {}. Native configurations were preserved.",
-            skipped.join("; ")
-        )))
-    }
+    let app = &AppType::Codebuddy;
+    super::import::merge_json(
+        &state.db,
+        app,
+        "CodeBuddy",
+        selection,
+        &document,
+        |id, native| {
+            let enabled = !disabled.contains(&id);
+            Some(super::import::server(
+                id,
+                app,
+                unified_spec(native),
+                enabled,
+            ))
+        },
+        transport_spec,
+    )
 }
 
 fn transport_spec(spec: &Value) -> Value {
@@ -312,6 +272,7 @@ fn unified_spec(native: &Value) -> Value {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::app_config::{McpApps, McpServer};
 
     #[test]
     fn codebuddy_mcp_uses_the_first_existing_user_file() {

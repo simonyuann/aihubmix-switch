@@ -1,4 +1,4 @@
-use crate::app_config::{McpApps, McpServer};
+use crate::app_config::{AppType, McpServer};
 use crate::error::AppError;
 use crate::store::AppState;
 use serde_json::{json, Value};
@@ -15,12 +15,15 @@ pub(crate) fn sync_and_commit<T>(
     crate::dsh_config::sync_mcp_and_commit(id, spec, commit)
 }
 
-pub(crate) fn discover_ids() -> Result<Vec<String>, AppError> {
+fn native_servers(selection: super::ImportSelection<'_>) -> Result<Vec<McpServer>, AppError> {
     Ok(crate::dsh_config::mcp_entries()?
         .into_iter()
         .filter_map(|entry| {
             let config = entry.get("config")?;
-            let id = config.get("serverName")?.as_str()?.to_owned();
+            let id = config.get("serverName")?.as_str()?;
+            if super::outside_selection(selection, id) {
+                return None;
+            }
             let mut spec = serde_json::to_value(config).ok()?;
             let object = spec.as_object_mut()?;
             let transport = object.remove("transport")?;
@@ -34,8 +37,16 @@ pub(crate) fn discover_ids() -> Result<Vec<String>, AppError> {
                 },
             );
             super::validation::validate_server_spec(&spec).ok()?;
-            Some(id)
+            let enabled = entry["disabled"].as_bool() != Some(true);
+            Some(super::import::server(id, &AppType::Dsh, spec, enabled))
         })
+        .collect())
+}
+
+pub(crate) fn discover_ids() -> Result<Vec<String>, AppError> {
+    Ok(native_servers(None)?
+        .into_iter()
+        .map(|server| server.id)
         .collect())
 }
 
@@ -43,66 +54,26 @@ pub(crate) fn import(
     state: &AppState,
     selection: super::ImportSelection<'_>,
 ) -> Result<usize, AppError> {
-    let (mut existing, unreadable) = state
-        .db
-        .get_mcp_server_rows()?
-        .into_readable_and_unreadable_ids();
-    let mut count = 0;
-    for entry in crate::dsh_config::mcp_entries()? {
-        let Some(id) = entry["config"]["serverName"].as_str() else {
-            continue;
-        };
-        if super::outside_selection(selection, id) {
-            continue;
-        }
-        if unreadable.iter().any(|stored| stored == id) {
-            log::warn!("Skipping Dsh MCP import of '{id}': the stored server is unreadable");
-            continue;
-        }
-        let Ok(mut spec) = serde_json::to_value(&entry["config"]) else {
-            continue;
-        };
-        let Some(object) = spec.as_object_mut() else {
-            continue;
-        };
-        let transport = object.remove("transport").unwrap_or(Value::Null);
-        object.remove("serverName");
-        object.insert(
-            "type".into(),
-            match transport.as_str() {
-                Some("stdio") => json!("stdio"),
-                Some("streamable-http") => json!("http"),
-                _ => continue,
-            },
-        );
-        if super::validation::validate_server_spec(&spec).is_err() {
-            continue;
-        }
-        let mut server = if let Some(server) = existing.shift_remove(id) {
-            // Import never overwrites a different server's transport or managed state.
-            let fields = ["type", "command", "args", "env", "cwd", "url", "headers"];
-            if fields
-                .iter()
-                .any(|field| server.server.get(*field) != spec.get(*field))
-            {
-                continue;
-            }
-            server
-        } else {
-            count += 1;
-            McpServer {
-                id: id.into(),
-                name: id.into(),
-                server: spec,
-                apps: McpApps::default(),
-                description: None,
-                homepage: None,
-                docs: None,
-                tags: vec![],
-            }
-        };
-        server.apps.dsh = entry["disabled"].as_bool() != Some(true);
-        state.db.save_mcp_server(&server)?;
+    let servers = native_servers(selection)?;
+    if servers.is_empty() {
+        return Ok(0);
     }
-    Ok(count)
+    state.db.import_mcp_servers(&AppType::Dsh, |batch| {
+        for server in servers {
+            // DSH compares raw fields, including a missing type, and skips conflicts silently.
+            let unreadable = batch.merge(&server, |stored| {
+                ["type", "command", "args", "env", "cwd", "url", "headers"]
+                    .iter()
+                    .all(|field| stored.server.get(*field) == server.server.get(*field))
+                    .then_some(server.apps.dsh)
+            })?;
+            if let Some(entry) = unreadable {
+                log::warn!(
+                    "Skipping Dsh MCP import of '{}': the stored server is unreadable",
+                    entry.id
+                );
+            }
+        }
+        Ok(())
+    })
 }
