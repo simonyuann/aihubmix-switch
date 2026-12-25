@@ -91,6 +91,139 @@ fn test_effective_filter_keeps_legacy_null_data_source_proxy_rows() -> Result<()
     Ok(())
 }
 
+#[test]
+fn usage_dedup_honors_the_window_when_the_proxy_is_outside_the_page() -> Result<(), AppError> {
+    let conn = Connection::open_in_memory()?;
+    create_legacy_nullable_logs_table(&conn)?;
+    conn.execute_batch(
+        "INSERT INTO proxy_request_logs (
+             request_id, app_type, model, request_model, input_tokens, output_tokens,
+             cache_read_tokens, cache_creation_tokens, status_code, created_at, data_source
+         ) VALUES
+             ('p', 'codex', 'upstream', 'alias', 10, 2, 1, 0, 299, 400, NULL),
+             ('edge', 'codex', 'alias', NULL, 10, 2, 1, 4, 200, 1000, 'codex_session'),
+             ('later', 'codex', 'alias', NULL, 10, 2, 1, 4, 200, 1001, 'codex_session')",
+    )?;
+    for filter in [
+        effective_usage_log_filter("detail"),
+        effective_usage_log_filter_for_range(&conn, "detail", Some(1000), Some(1001))?,
+    ] {
+        let sql = format!(
+            "SELECT request_id FROM proxy_request_logs detail
+             WHERE detail.created_at BETWEEN 1000 AND 1001 AND {filter}"
+        );
+        let mut stmt = conn.prepare(&sql)?;
+        let ids = stmt
+            .query_map([], |row| row.get::<_, String>(0))?
+            .collect::<Result<Vec<_>, _>>()?;
+        assert_eq!(ids, ["later"]);
+    }
+    Ok(())
+}
+
+#[test]
+fn request_log_counts_isolate_all_filters_across_clones() -> Result<(), AppError> {
+    let db = Database::memory()?;
+    let clone = db.clone();
+    {
+        let conn = lock_conn!(db.conn);
+        insert_usage_log(
+            &conn,
+            "a",
+            "claude",
+            "_session",
+            "alpha",
+            "session_log",
+            100,
+            1,
+            2,
+            0,
+            0,
+            200,
+            "1",
+        )?;
+    }
+    let matched = LogFilters {
+        app_type: Some("claude".into()),
+        provider_name: Some("Claude (Session)".into()),
+        model: Some("alpha".into()),
+        status_code: Some(200),
+        start_date: Some(100),
+        end_date: Some(100),
+    };
+    for mismatch in [
+        LogFilters {
+            app_type: Some("codex".into()),
+            ..matched.clone()
+        },
+        LogFilters {
+            provider_name: Some("other".into()),
+            ..matched.clone()
+        },
+        LogFilters {
+            model: Some("beta".into()),
+            ..matched.clone()
+        },
+        LogFilters {
+            status_code: Some(400),
+            ..matched.clone()
+        },
+        LogFilters {
+            start_date: Some(101),
+            ..matched.clone()
+        },
+        LogFilters {
+            end_date: Some(99),
+            ..matched.clone()
+        },
+    ] {
+        assert_eq!(db.get_request_logs(&matched, 0, 1)?.total, 1);
+        assert_eq!(
+            clone.get_request_logs(&mismatch, 0, 1)?.total,
+            0,
+            "{mismatch:?}"
+        );
+    }
+    Ok(())
+}
+
+#[test]
+fn cached_tier_price_follows_overrides_and_rejects_invalid_rows() -> Result<(), AppError> {
+    let db = Database::memory()?;
+    let tier = "fixture:service-tier=priority";
+    assert!(db.cached_model_pricing(tier)?.is_none());
+    lock_conn!(db.conn).execute(
+        "INSERT INTO model_pricing (model_id, display_name, input_cost_per_million,
+            output_cost_per_million) VALUES ('fixture', 'base', '3', '4')",
+        [],
+    )?;
+    let input = || -> Result<_, AppError> {
+        Ok(db
+            .cached_model_pricing(tier)?
+            .unwrap()
+            .input_cost_per_million)
+    };
+    assert_eq!(input()?, rust_decimal::Decimal::from(6));
+    lock_conn!(db.conn).execute(
+        "INSERT INTO model_pricing (model_id, display_name, input_cost_per_million,
+            output_cost_per_million) VALUES (?1, 'custom', '9', '8')",
+        [tier],
+    )?;
+    assert_eq!(input()?, rust_decimal::Decimal::from(9));
+    {
+        let conn = lock_conn!(db.conn);
+        conn.execute(
+            "UPDATE model_pricing SET input_cost_per_million = 'invalid' WHERE model_id = ?1",
+            [tier],
+        )?;
+        assert!(find_model_pricing(&conn, tier).is_none());
+    }
+    assert!(db.cached_model_pricing(tier).is_err());
+    lock_conn!(db.conn).execute("DELETE FROM model_pricing WHERE model_id = ?1", [tier])?;
+    assert_eq!(input()?, rust_decimal::Decimal::from(6));
+    Ok(())
+}
+
 /// 日志总数缓存：没有写入时复用；插入、删除或结束时间推后有新行时都要重数。
 #[test]
 fn test_request_log_total_cache_invalidates_on_writes() -> Result<(), AppError> {
