@@ -355,6 +355,90 @@ mod tests {
         Ok(())
     }
 
+    // Characterize the current evidence gap. The daily row has no request identity.
+    // Revisit these baseline counts when the cross-source policy is decided.
+    #[test]
+    fn midnight_rollup_and_codex_rebuild_need_proxy_detail() -> Result<(), AppError> {
+        use crate::database::lock_conn;
+        use crate::database::usage::dedup::{
+            has_matching_proxy_usage_log, should_skip_session_insert, DedupKey,
+        };
+
+        let midnight = compute_local_midnight_cutoff(local_dt(2026, 4, 16, 12, 0, 0), 30)?;
+        // Proxy time, session time, pruned details, visible after prune, visible after replay.
+        for (proxy_at, session_at, pruned, after_prune, after_replay) in [
+            (midnight - 1, midnight, 1, 2, 2),
+            (midnight, midnight - 1, 1, 1, 1),
+            (midnight - 2, midnight - 1, 2, 1, 2),
+        ] {
+            let db = Database::memory()?;
+            let key = DedupKey {
+                app_type: "codex",
+                data_source: "codex_session",
+                model: "fixture",
+                input_tokens: 100,
+                output_tokens: 20,
+                cache_read_tokens: 0,
+                cache_creation_tokens: 0,
+                created_at: session_at,
+            };
+            let insert =
+                |conn: &rusqlite::Connection, id: &str, provider: &str, at: i64, source: &str| {
+                    conn.execute(
+                        "INSERT INTO proxy_request_logs (request_id, provider_id, app_type, model,
+                        input_tokens, output_tokens, total_cost_usd, latency_ms, status_code,
+                        created_at, data_source)
+                     VALUES (?1, ?2, 'codex', 'fixture', 100, 20, '1', 100, 200, ?3, ?4)",
+                        rusqlite::params![id, provider, at, source],
+                    )
+                };
+            let import_session = |conn: &rusqlite::Connection| -> Result<bool, AppError> {
+                if should_skip_session_insert(conn, "session", &key)? {
+                    return Ok(false);
+                }
+                insert(
+                    conn,
+                    "session",
+                    "_codex_session",
+                    session_at,
+                    key.data_source,
+                )?;
+                Ok(true)
+            };
+            let visible = || {
+                db.get_usage_summary(None, None, None, None, None)
+                    .map(|summary| summary.total_requests)
+            };
+            {
+                let conn = lock_conn!(db.conn);
+                // The session may arrive before the proxy finishes logging.
+                assert!(import_session(&conn)?);
+                insert(&conn, "proxy", "upstream", proxy_at, "proxy")?;
+                assert!(has_matching_proxy_usage_log(&conn, &key)?);
+            }
+            assert_eq!(visible()?, 1);
+            {
+                let conn = lock_conn!(db.conn);
+                assert_eq!(Database::do_rollup_and_prune(&conn, midnight)?, pruned);
+                assert_eq!(
+                    has_matching_proxy_usage_log(&conn, &key)?,
+                    proxy_at >= midnight
+                );
+            }
+            assert_eq!(visible()?, after_prune);
+
+            // Exercise the storage reset and the importer's real admission check without files.
+            db.reset_codex_usage_rows(std::path::Path::new("fixture"))?;
+            assert_eq!(visible()?, 1);
+            {
+                let conn = lock_conn!(db.conn);
+                assert_eq!(import_session(&conn)?, proxy_at < midnight);
+            }
+            assert_eq!(visible()?, after_replay);
+        }
+        Ok(())
+    }
+
     #[test]
     fn test_rollup_normalizes_total_cache_semantics_to_fresh() -> Result<(), AppError> {
         let db = Database::memory()?;
