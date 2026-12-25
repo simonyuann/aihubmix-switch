@@ -541,18 +541,15 @@ impl SnapshotDownload {
             && self.required_artifacts(manifest).is_ok()
     }
 
-    pub(super) async fn fetch<G>(
+    pub(super) async fn fetch<F>(
         &self,
         manifest: &SyncManifest,
         layout: RemoteLayout,
         key: &str,
-        mut get: G,
+        mut get: impl FnMut(&'static str, usize) -> F,
     ) -> Result<[Vec<u8>; 2], AppError>
     where
-        G: std::ops::AsyncFnMut(
-            &'static str,
-            usize,
-        ) -> Result<Option<(Vec<u8>, Option<String>)>, AppError>,
+        F: Future<Output = Result<Option<(Vec<u8>, Option<String>)>, AppError>> + Send,
     {
         // Preserve error precedence and validate both budgets before the first request.
         validate_manifest_version(manifest, layout)?;
@@ -943,9 +940,9 @@ mod tests {
                 assert!(!DOWNLOAD.compatible(&manifest, layout));
                 let mut requests = 0;
                 let result = DOWNLOAD
-                    .fetch(&manifest, layout, "", async |_, _| {
+                    .fetch(&manifest, layout, "", |_, _| {
                         requests += 1;
-                        Ok(None)
+                        std::future::ready(Ok(None))
                     })
                     .await;
                 assert_eq!(requests, 0);
@@ -983,14 +980,14 @@ mod tests {
         assert!(DOWNLOAD.compatible(&manifest, RemoteLayout::Legacy));
         let mut requests = Vec::new();
         let [sql, zip] = DOWNLOAD
-            .fetch(&manifest, RemoteLayout::Legacy, "", async |name, limit| {
+            .fetch(&manifest, RemoteLayout::Legacy, "", |name, limit| {
                 requests.push((name, limit));
                 let bytes = if name == REMOTE_DB_SQL {
                     b"db".to_vec()
                 } else {
                     b"zip".to_vec()
                 };
-                Ok(Some((bytes, None)))
+                std::future::ready(Ok(Some((bytes, None))))
             })
             .await
             .unwrap();
@@ -1015,9 +1012,9 @@ mod tests {
         ] {
             let mut requests = Vec::new();
             let result = DOWNLOAD
-                .fetch(&manifest, RemoteLayout::Current, "", async |name, _| {
+                .fetch(&manifest, RemoteLayout::Current, "", |name, _| {
                     requests.push(name);
-                    Ok(response.clone())
+                    std::future::ready(Ok(response.clone()))
                 })
                 .await;
             assert_eq!(requests, [REMOTE_DB_SQL]);
@@ -1419,9 +1416,9 @@ mod tests {
         ] {
             let mut requested = false;
             let result = DOWNLOAD
-                .fetch(&remote, RemoteLayout::Current, key, async |_, _| {
+                .fetch(&remote, RemoteLayout::Current, key, |_, _| {
                     requested = true;
-                    Ok(None)
+                    std::future::ready(Ok(None))
                 })
                 .await;
             assert!(!requested);

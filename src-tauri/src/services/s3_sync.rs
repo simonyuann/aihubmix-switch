@@ -124,9 +124,12 @@ pub(crate) async fn download(settings: &S3SyncSettings) -> Result<DownloadedSnap
             &manifest,
             RemoteLayout::Current,
             settings.encryption_key.trim(),
-            async |name, max_bytes| {
-                let key = s3_key(settings, name);
-                s3::get_object(&creds, &key, max_bytes).await
+            |name, max_bytes| {
+                let creds = &creds;
+                async move {
+                    let key = s3_key(settings, name);
+                    s3::get_object(creds, &key, max_bytes).await
+                }
             },
         )
         .await?;

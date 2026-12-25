@@ -131,9 +131,12 @@ pub(crate) async fn download(
             &snapshot.manifest,
             snapshot.layout,
             settings.encryption_key.trim(),
-            async |name, max_bytes| {
-                let url = remote_file_url(settings, snapshot.layout, name)?;
-                get_bytes(&url, &auth, max_bytes).await
+            |name, max_bytes| {
+                let auth = &auth;
+                async move {
+                    let url = remote_file_url(settings, snapshot.layout, name)?;
+                    get_bytes(&url, auth, max_bytes).await
+                }
             },
         )
         .await?;
