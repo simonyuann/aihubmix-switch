@@ -21,13 +21,13 @@
 //! The model id is on the request's messages (`extra.modelId`, `custom-local:` prefix
 //! dropped); the workspace `index.json` names the conversation's selected model as a
 //! fallback. Message files are read only for requests not imported yet.
+use crate::database::usage::tokens::INPUT_TOKEN_SEMANTICS_FRESH;
 use crate::database::{lock_conn, Database};
 use crate::error::AppError;
 use crate::proxy::usage::parser::TokenUsage;
 use crate::services::{
     session_usage::{metadata_modified_nanos, update_sync_state_on_conn, SessionSyncResult},
     session_usage_codebuddy::{costs, strip_custom_prefix},
-    sql_helpers::INPUT_TOKEN_SEMANTICS_FRESH,
 };
 use serde_json::Value;
 use std::{

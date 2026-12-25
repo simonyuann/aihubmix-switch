@@ -20,7 +20,7 @@
 /// （usage_stats 成本重算）与展示侧（本文件的 SQL 归一）都必须引用这里，
 /// 防止同一语义散落多处后新增 app 时漏改（grokbuild 曾在回填侧漏掉）。
 /// agy 的代理行同 Gemini / OpenAI 的口径（含缓存）；它的会话导入行逐行标成 fresh，不受影响。
-pub(crate) const CACHE_INCLUSIVE_APP_TYPES: &[&str] = &["codex", "gemini", "grokbuild", "agy"];
+const CACHE_INCLUSIVE_APP_TYPES: &[&str] = &["codex", "gemini", "grokbuild", "agy"];
 
 /// `app_type` 的存储 `input_tokens` 是否已包含 cache read/write。
 pub(crate) fn is_cache_inclusive_app(app_type: &str) -> bool {
@@ -40,7 +40,7 @@ pub(crate) const INPUT_TOKEN_SEMANTICS_FRESH: i64 = 2;
 ///
 /// Pass an empty string to reference the columns directly (no alias),
 /// or a table alias such as `"l"` to emit `l.input_tokens` style references.
-pub fn fresh_input_sql(alias: &str) -> String {
+pub(crate) fn fresh_input_sql(alias: &str) -> String {
     let prefix = if alias.is_empty() {
         String::new()
     } else {
@@ -70,7 +70,7 @@ pub fn fresh_input_sql(alias: &str) -> String {
 ///
 /// 与 `usage_stats::derive_real_total_and_hit_rate`（指标卡 / 趋势图）同口径，
 /// 供应商、模型等分组统计的 `total_tokens` 都用它，保证各行之和等于顶部总数。
-pub fn real_total_tokens_sql(alias: &str) -> String {
+pub(crate) fn real_total_tokens_sql(alias: &str) -> String {
     let prefix = if alias.is_empty() {
         String::new()
     } else {

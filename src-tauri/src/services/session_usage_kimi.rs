@@ -1,4 +1,5 @@
 //! Import Kimi Code's committed request usage. Tokens are already normalized to fresh input.
+use crate::database::usage::tokens::INPUT_TOKEN_SEMANTICS_FRESH;
 use crate::database::{lock_conn, Database};
 use crate::error::AppError;
 use crate::kimi_session::{timestamp_ms, RequestIndex, RequestInfo};
@@ -7,7 +8,6 @@ use crate::services::{
     session_usage::{
         cost_columns, metadata_modified_nanos, update_sync_state_on_conn, SessionSyncResult,
     },
-    sql_helpers::INPUT_TOKEN_SEMANTICS_FRESH,
     usage_stats::find_model_pricing,
 };
 use rusqlite::OptionalExtension;

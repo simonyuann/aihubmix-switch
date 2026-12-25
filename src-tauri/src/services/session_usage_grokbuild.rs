@@ -32,6 +32,10 @@
 //!   落库），插入前按事件时刻查询附近是否存在代理直录行（见
 //!   `has_recent_grokbuild_proxy_activity`）。
 
+use crate::database::usage::dedup::{
+    has_recent_grokbuild_proxy_activity, SESSION_PROXY_DEDUP_WINDOW_SECONDS,
+};
+use crate::database::usage::tokens::INPUT_TOKEN_SEMANTICS_TOTAL;
 use crate::database::{lock_conn, Database};
 use crate::error::AppError;
 use crate::proxy::usage::calculator::CostCalculator;
@@ -39,10 +43,7 @@ use crate::proxy::usage::parser::TokenUsage;
 use crate::services::session_usage::{
     metadata_modified_nanos, update_byte_sync_state, SessionSyncResult,
 };
-use crate::services::sql_helpers::INPUT_TOKEN_SEMANTICS_TOTAL;
-use crate::services::usage_stats::{
-    find_model_pricing, has_recent_grokbuild_proxy_activity, SESSION_PROXY_DEDUP_WINDOW_SECONDS,
-};
+use crate::services::usage_stats::find_model_pricing;
 use rust_decimal::Decimal;
 use std::fs;
 use std::io::{self, BufRead, BufReader, Seek, SeekFrom};
@@ -314,7 +315,7 @@ fn sync_single_grok_file(
 
         // 接管守卫按事件时刻判定一次，整条事件的所有模型行同进退；
         // 被守卫跳过的 token 已由代理行记账，跳过即终态（同步状态照常
-        // 推进）。已知局限：守卫无 session 维度，见 usage_stats.rs 注释。
+        // 推进）。已知局限：守卫无 session 维度，见 database::usage::dedup 注释。
         let takeover_active = {
             let conn = lock_conn!(db.conn);
             has_recent_grokbuild_proxy_activity(&conn, event.created_at)?

@@ -41,7 +41,6 @@ pub mod session_usage_pi;
 pub mod skill;
 pub mod skill_repo_tokens;
 pub mod speedtest;
-pub mod sql_helpers;
 pub mod stream_check;
 pub mod subscription;
 pub mod subscription_agy;

@@ -16,6 +16,7 @@
 //! 库从识别出混合布局前最后一次成功扫描时开始计数，不回填旧版本漏算的历史；
 //! 从没扫描过的库和单一布局一样，首次扫描导入全部历史。
 
+use crate::database::usage::dedup::{should_skip_session_insert, DedupKey};
 use crate::database::{lock_conn, Database};
 use crate::error::AppError;
 use crate::opencode_config::get_opencode_db_path;
@@ -23,7 +24,7 @@ use crate::proxy::usage::parser::TokenUsage;
 use crate::services::session_usage::{
     cost_columns, metadata_modified_nanos, update_sync_state, SessionSyncResult,
 };
-use crate::services::usage_stats::{find_model_pricing, should_skip_session_insert, DedupKey};
+use crate::services::usage_stats::find_model_pricing;
 use rust_decimal::Decimal;
 use std::collections::HashSet;
 use std::fs;

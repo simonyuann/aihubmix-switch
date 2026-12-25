@@ -1,8 +1,8 @@
 //! Import MCode's committed token-usage projection without modifying its database.
+use crate::database::usage::tokens::INPUT_TOKEN_SEMANTICS_FRESH;
 use crate::database::{lock_conn, Database};
 use crate::error::AppError;
 use crate::proxy::usage::parser::TokenUsage;
-use crate::services::sql_helpers::INPUT_TOKEN_SEMANTICS_FRESH;
 use crate::services::{
     session_usage::{cost_columns, SessionSyncResult},
     usage_stats::find_model_pricing,

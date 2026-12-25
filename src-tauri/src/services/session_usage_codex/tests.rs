@@ -1,6 +1,6 @@
 use super::*;
+use crate::database::usage::tokens::INPUT_TOKEN_SEMANTICS_LEGACY;
 use crate::services::session_usage::get_sync_state;
-use crate::services::sql_helpers::INPUT_TOKEN_SEMANTICS_LEGACY;
 use tempfile::tempdir;
 
 #[test]
@@ -2301,7 +2301,7 @@ fn test_cache_write_tokens_are_billed_as_cache_creation() -> Result<(), AppError
     assert_eq!(sync_test_file(&db, &file, &[&file])?.imported, 1);
 
     let conn = lock_conn!(db.conn);
-    let fresh_input = crate::services::sql_helpers::fresh_input_sql("");
+    let fresh_input = crate::database::usage::tokens::fresh_input_sql("");
     let (fresh, cache_read, cache_creation, cache_creation_cost, total_cost): (
         i64,
         i64,

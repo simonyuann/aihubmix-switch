@@ -1,10 +1,8 @@
 //! Exact counters exported by agy; absent models remain unknown (never use today's provider).
 //! Amounts are the matching Gemini API prices, like every other session-log import.
-use super::{
-    session_usage::{metadata_modified_nanos, SessionSyncResult},
-    sql_helpers::INPUT_TOKEN_SEMANTICS_FRESH,
-};
+use super::session_usage::{metadata_modified_nanos, SessionSyncResult};
 use crate::app_config::AppType;
+use crate::database::usage::tokens::INPUT_TOKEN_SEMANTICS_FRESH;
 use crate::live::engine::DeviceStore;
 use crate::proxy::usage::calculator::{CostCalculator, ModelPricing};
 use crate::proxy::usage::parser::TokenUsage;
@@ -249,7 +247,7 @@ fn costs(
         return std::array::from_fn(|_| "0".to_string());
     };
     // 会话日志里的输入不含缓存（行也标成 fresh）。不能按 app_type 算：agy 的代理行是含缓存的
-    // 口径（`sql_helpers::CACHE_INCLUSIVE_APP_TYPES`），按它算会把缓存从输入里再扣一遍。
+    // 口径（`database::usage::tokens::CACHE_INCLUSIVE_APP_TYPES`），按它算会把缓存从输入里再扣一遍。
     let cost = CostCalculator::calculate_with_cache_semantics(
         &usage,
         pricing,

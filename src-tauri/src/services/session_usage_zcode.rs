@@ -16,6 +16,8 @@
 //! 只有在 checkpoint 时才更新。因此必须同时考虑 `-wal` 的 mtime，否则
 //! 会在 checkpoint 之前漏掉刚写入的记录。
 
+use crate::database::usage::dedup::proxy_request_id_exists;
+use crate::database::usage::tokens::INPUT_TOKEN_SEMANTICS_FRESH;
 use crate::database::{lock_conn, Database};
 use crate::error::AppError;
 use crate::proxy::usage::calculator::ModelPricing;
@@ -24,8 +26,7 @@ use crate::services::session_usage::{
     cost_columns, metadata_modified_nanos, update_sync_state_on_conn, SessionSyncResult,
     SyncCursors,
 };
-use crate::services::sql_helpers::INPUT_TOKEN_SEMANTICS_FRESH;
-use crate::services::usage_stats::{find_model_pricing, proxy_request_id_exists};
+use crate::services::usage_stats::find_model_pricing;
 use crate::zcode_config::get_zcode_usage_db_path;
 use rust_decimal::Decimal;
 use std::collections::{HashMap, HashSet};
@@ -730,7 +731,7 @@ mod tests {
 
     #[test]
     fn insert_persists_fresh_semantics_and_duration_ms() -> Result<(), AppError> {
-        use crate::services::sql_helpers::{fresh_input_sql, real_total_tokens_sql};
+        use crate::database::usage::tokens::{fresh_input_sql, real_total_tokens_sql};
 
         let db = crate::database::Database::memory()?;
         let mut row = sample_row("fresh-sem");
@@ -769,7 +770,7 @@ mod tests {
 
     #[test]
     fn cache_write_is_split_out_of_total_input() -> Result<(), AppError> {
-        use crate::services::sql_helpers::real_total_tokens_sql;
+        use crate::database::usage::tokens::real_total_tokens_sql;
 
         let db = crate::database::Database::memory()?;
         let mut row = sample_row("cache-write");

@@ -2,10 +2,10 @@
 //!
 //! Aggregates proxy_request_logs into daily rollups and prunes old detail rows.
 
+use crate::database::usage::dedup::effective_usage_log_filter;
+use crate::database::usage::tokens::{fresh_input_sql, INPUT_TOKEN_SEMANTICS_FRESH};
 use crate::database::{lock_conn, Database};
 use crate::error::AppError;
-use crate::services::sql_helpers::{fresh_input_sql, INPUT_TOKEN_SEMANTICS_FRESH};
-use crate::services::usage_stats::effective_usage_log_filter;
 use chrono::{Duration, Local, TimeZone};
 
 /// Compute the rollup/prune cutoff aligned to a local-day boundary.

@@ -5,7 +5,11 @@
 //! inherited messages by the same request identity.
 use crate::{
     app_config::AppType,
-    database::{lock_conn, Database},
+    database::{
+        lock_conn,
+        usage::tokens::{INPUT_TOKEN_SEMANTICS_FRESH, INPUT_TOKEN_SEMANTICS_TOTAL},
+        Database,
+    },
     error::AppError,
     proxy::usage::{calculator::CostCalculator, parser::TokenUsage},
     qoder_config::QoderEdition,
@@ -14,7 +18,6 @@ use crate::{
             metadata_modified_nanos, parse_timestamp_millis, update_sync_state_on_conn,
             SessionSyncResult,
         },
-        sql_helpers::{INPUT_TOKEN_SEMANTICS_FRESH, INPUT_TOKEN_SEMANTICS_TOTAL},
         usage_stats::find_model_pricing,
     },
 };
@@ -532,7 +535,7 @@ mod tests {
                 ("anthropic", 100, 135, "0.0001"),
                 (official, 70, 105, "0"),
             ] {
-                let total_sql = crate::services::sql_helpers::real_total_tokens_sql("");
+                let total_sql = crate::database::usage::tokens::real_total_tokens_sql("");
                 let row: (String, String, i64, u32, u32) = conn
                     .query_row(
                         &format!("SELECT model,input_cost_usd,input_token_semantics,input_tokens,{total_sql} FROM proxy_request_logs WHERE app_type=?1 AND provider_id=?2"),

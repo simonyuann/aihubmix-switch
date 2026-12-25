@@ -28,6 +28,7 @@ mod dao;
 mod migration;
 mod read_cache;
 mod schema;
+pub(crate) mod usage;
 
 #[cfg(test)]
 mod tests;

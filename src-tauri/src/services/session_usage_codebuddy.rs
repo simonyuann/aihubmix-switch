@@ -11,12 +11,12 @@
 //!
 //! Main transcripts live in `<config>/projects/<project>/<session>.jsonl`; teammate
 //! and sub-agent transcripts in `<project>/<session>/subagents/*.jsonl`.
+use crate::database::usage::tokens::INPUT_TOKEN_SEMANTICS_FRESH;
 use crate::database::{lock_conn, Database};
 use crate::error::AppError;
 use crate::proxy::usage::{calculator::CostCalculator, parser::TokenUsage};
 use crate::services::{
     session_usage::{metadata_modified_nanos, update_sync_state_on_conn, SessionSyncResult},
-    sql_helpers::INPUT_TOKEN_SEMANTICS_FRESH,
     usage_stats::find_model_pricing,
 };
 use rust_decimal::Decimal;

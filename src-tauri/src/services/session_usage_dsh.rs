@@ -37,6 +37,7 @@
 //!   → 去重 → 费用计算 → proxy_request_logs 表
 //! ```
 
+use crate::database::usage::tokens::INPUT_TOKEN_SEMANTICS_FRESH;
 use crate::database::{lock_conn, Database};
 use crate::error::AppError;
 use crate::proxy::usage::parser::TokenUsage;
@@ -45,7 +46,6 @@ use crate::services::{
         cost_columns, estimated_first_token_ms, estimated_latency_ms, metadata_modified_nanos,
         SessionSyncResult, SyncCursor,
     },
-    sql_helpers::INPUT_TOKEN_SEMANTICS_FRESH,
     usage_stats::find_model_pricing,
 };
 use rust_decimal::Decimal;
