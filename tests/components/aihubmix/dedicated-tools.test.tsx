@@ -10,7 +10,7 @@ import {
   screen,
   waitFor,
 } from "@testing-library/react";
-import { beforeEach, describe, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 const mocks = vi.hoisted(() => ({ dispatch: vi.fn(), imagegenGuide: vi.fn() }));
 vi.mock("@/lib/api/aihubmix", () => ({ dispatch: mocks.dispatch }));
 vi.mock("@tauri-apps/api/core", async (importOriginal) => {
@@ -118,6 +118,335 @@ beforeEach(() => {
     ),
   );
 });
+describe("Codex connection on the simple home", () => {
+  const active = { ...service, configured: true, imageModel: null };
+  const other = {
+    ...service,
+    groupId: 8,
+    provider: { ...service.provider, id: "other", name: "Another group" },
+  };
+  const local = () => screen.getByRole("button", { name: "本地加速" });
+  const direct = () => screen.getByRole("button", { name: "Codex 直连" });
+
+  afterEach(() => {
+    vi.restoreAllMocks();
+  });
+
+  it.each([
+    ["claude", active.provider.id, "已配置直连"],
+    ["codex", active.provider.id, "连接异常"],
+    ["claude", other.provider.id, "连接异常"],
+  ])(
+    "checks the actual proxy target %s and direct provider %s",
+    async (target, directProviderId, expected) => {
+      vi.spyOn(proxyApi, "getAppMode").mockResolvedValue({
+        mode: "direct",
+        attached: false,
+        routeProviderId: null,
+        directProviderId,
+      });
+      vi.spyOn(proxyApi, "getProxyStatus").mockResolvedValue({
+        running: true,
+        active_targets: [
+          {
+            app_type: target,
+            provider_id: active.provider.id,
+            provider_name: active.provider.name,
+          },
+        ],
+      } as ProxyStatus);
+      mocks.dispatch.mockResolvedValue({
+        cards: [{ ...active, imageModel: "gpt-image-1" }],
+        currentProviderId: active.provider.id,
+        codexDirect: true,
+      });
+      wrap(<ToolPage app="codex" simple />);
+      await screen.findByText(expected);
+      expect(direct()).toHaveAttribute(
+        "aria-pressed",
+        String(expected === "已配置直连"),
+      );
+      expect(screen.queryByRole("combobox", { name: "生图模型" })).toBeNull();
+      expect(mocks.dispatch).not.toHaveBeenCalledWith(
+        "tool-image-models",
+        expect.anything(),
+      );
+    },
+  );
+
+  it.each([
+    ["codex", false],
+    ["claude", true],
+  ] as const)(
+    "hides connection controls on %s with simple=%s",
+    async (app, simple) => {
+      mocks.dispatch.mockResolvedValue({ cards: [], currentProviderId: null });
+      wrap(<ToolPage app={app} simple={simple} />);
+      await screen.findByRole("button", { name: "添加分组" });
+      expect(
+        screen.queryByRole("group", { name: "Codex 连接方式" }),
+      ).toBeNull();
+    },
+  );
+
+  it("changes only the current group and refreshes its actual mode in both directions", async () => {
+    let useDirect = false;
+    vi.spyOn(proxyApi, "getAppMode").mockImplementation(async () => ({
+      mode: useDirect ? "direct" : "route",
+      attached: !useDirect,
+      routeProviderId: active.provider.id,
+      directProviderId: useDirect ? active.provider.id : official.provider.id,
+    }));
+    vi.spyOn(proxyApi, "getProxyStatus").mockImplementation(
+      async () => ({ running: !useDirect }) as ProxyStatus,
+    );
+    mocks.dispatch.mockImplementation(async (command, payload) => {
+      if (command === "tool-cards")
+        return {
+          cards: [other, active],
+          currentProviderId: active.provider.id,
+          codexDirect: useDirect,
+        };
+      if (command === "set-codex-connection") {
+        useDirect = payload.direct;
+        return { restartRequired: true };
+      }
+      throw new Error("Unexpected command");
+    });
+    wrap(<ToolPage app="codex" simple />);
+    await screen.findByText("路由已接通");
+    expect(local()).toHaveAttribute("aria-pressed", "true");
+    const hint = screen.getByText(/本地加速需要 AIHub Switch 在后台运行/);
+    expect(hint).toHaveTextContent("最小化窗口");
+    expect(hint).toHaveTextContent("关闭时最小化到托盘");
+    expect(hint).toHaveTextContent("压缩和分片");
+    expect(hint).toHaveTextContent("完全退出前请先切换直连并重启 Codex");
+    expect(screen.getByRole("combobox", { name: "生图模型" })).toBeVisible();
+    fireEvent.click(direct());
+    expect(mocks.dispatch).toHaveBeenCalledWith("set-codex-connection", {
+      app: "codex",
+      direct: true,
+      providerId: active.provider.id,
+    });
+    await screen.findByText("请重启 Codex，使新的连接模式生效。");
+    expect(direct()).toHaveAttribute("aria-pressed", "true");
+    expect(screen.getByText("已配置直连")).toBeVisible();
+    const directHint = screen.getByText(/Codex 自身网络/);
+    expect(directHint).toHaveTextContent("切换到直连并重启 Codex 后");
+    expect(directHint).toHaveTextContent("自定义生图模型");
+    expect(directHint).toHaveTextContent(
+      "分组 API Key 会写入本机 Codex 配置，请勿分享配置文件。",
+    );
+    expect(screen.queryByText("连接异常")).toBeNull();
+    expect(screen.queryByRole("button", { name: "重新连接" })).toBeNull();
+    expect(screen.queryByRole("combobox", { name: "生图模型" })).toBeNull();
+    fireEvent.click(local());
+    await screen.findByText("路由已接通");
+    await screen.findByText("请重启 Codex，使新的连接模式生效。");
+    expect(mocks.dispatch).toHaveBeenCalledWith("set-codex-connection", {
+      app: "codex",
+      direct: false,
+      providerId: active.provider.id,
+    });
+    // Switching twice uses local state. Only opening the page needs the
+    // network-backed list of groups and keys.
+    expect(
+      mocks.dispatch.mock.calls.filter(([cmd]) => cmd === "tool-cards"),
+    ).toHaveLength(1);
+    expect(screen.getByRole("combobox", { name: "生图模型" })).toBeVisible();
+    expect(mocks.dispatch).not.toHaveBeenCalledWith(
+      "start-tool-card",
+      expect.anything(),
+    );
+  });
+
+  it.each([false, true])(
+    "reconnects only the bound local route without remote lookups, rejected=%s",
+    async (rejected) => {
+      let attached = false;
+      vi.spyOn(proxyApi, "getAppMode").mockImplementation(async () => ({
+        mode: "route",
+        attached,
+        routeProviderId: active.provider.id,
+        directProviderId: official.provider.id,
+      }));
+      vi.spyOn(proxyApi, "getProxyStatus").mockImplementation(
+        async () => ({ running: attached }) as ProxyStatus,
+      );
+      const bound = {
+        ...service,
+        configured: !rejected,
+        verificationPending: true,
+        selectedKeyId: 10,
+      };
+      mocks.dispatch.mockImplementation(async (command) => {
+        if (command === "tool-cards")
+          return {
+            cards: [other, bound],
+            currentProviderId: bound.provider.id,
+            codexDirect: false,
+          };
+        if (command === "set-codex-connection") {
+          if (rejected) throw "当前分组的 API Key 不可用，请先重新设置";
+          attached = true;
+          return { restartRequired: true };
+        }
+        throw new Error("Unexpected command");
+      });
+      wrap(<ToolPage app="codex" simple />);
+      const retry = await screen.findByRole("button", { name: "重新连接" });
+      expect(local()).toHaveAttribute("aria-pressed", "true");
+      mocks.dispatch.mockClear();
+      fireEvent.click(retry);
+      if (rejected) {
+        expect(await screen.findByRole("alert")).toHaveTextContent(
+          "当前分组的 API Key 不可用",
+        );
+        await waitFor(() => expect(retry).toBeEnabled());
+        expect(screen.getByText("连接异常")).toBeVisible();
+        expect(screen.queryByText(/请重启 Codex/)).toBeNull();
+      } else {
+        await screen.findByText("路由已接通");
+        await screen.findByText("请重启 Codex，使新的连接模式生效。");
+      }
+      expect(mocks.dispatch.mock.calls).toEqual([
+        [
+          "set-codex-connection",
+          { app: "codex", direct: false, providerId: bound.provider.id },
+        ],
+      ]);
+    },
+  );
+
+  it.each([
+    ["route", false, true],
+    ["route", true, false],
+    ["stack", true, true],
+    ["direct", true, true],
+  ] as const)(
+    "keeps normal activation for %s with configured=%s and matching route=%s",
+    async (mode, configured, matches) => {
+      vi.spyOn(proxyApi, "getAppMode").mockResolvedValue({
+        mode,
+        attached: false,
+        routeProviderId: matches ? active.provider.id : other.provider.id,
+        directProviderId: official.provider.id,
+      });
+      vi.spyOn(proxyApi, "getProxyStatus").mockResolvedValue({
+        running: false,
+      } as ProxyStatus);
+      mocks.dispatch.mockResolvedValue({
+        cards: [{ ...service, configured }],
+        currentProviderId: service.provider.id,
+      });
+      wrap(<ToolPage app="codex" simple />);
+      fireEvent.click(await screen.findByRole("button", { name: "重新连接" }));
+      await screen.findByText(/请重启 Codex，使配置生效/);
+      expect(mocks.dispatch).toHaveBeenCalledWith("start-tool-card", {
+        app: "codex",
+        providerId: service.provider.id,
+      });
+      expect(mocks.dispatch).not.toHaveBeenCalledWith(
+        "set-codex-connection",
+        expect.anything(),
+      );
+    },
+  );
+
+  it("defaults legacy data to local and saves a preference without activating any group", async () => {
+    let finish!: () => void;
+    const pending = new Promise<void>((resolve) => (finish = resolve));
+    let codexDirect: boolean | undefined;
+    mocks.dispatch.mockImplementation(async (command) => {
+      if (command === "tool-cards")
+        return { cards: [service], currentProviderId: null, codexDirect };
+      if (command === "set-codex-connection") {
+        await pending;
+        codexDirect = true;
+        return { restartRequired: false };
+      }
+      return {};
+    });
+    wrap(<ToolPage app="codex" simple />);
+    const activate = await screen.findByRole("button", {
+      name: "切换到 AIHubMix · OpenAI",
+    });
+    expect(local()).toHaveAttribute("aria-pressed", "true");
+    fireEvent.click(local());
+    fireEvent.click(direct());
+    expect(direct()).toBeDisabled();
+    expect(activate).toBeDisabled();
+    fireEvent.click(direct());
+    expect(
+      mocks.dispatch.mock.calls.filter(
+        ([cmd]) => cmd === "set-codex-connection",
+      ),
+    ).toEqual([
+      [
+        "set-codex-connection",
+        { app: "codex", direct: true, providerId: null },
+      ],
+    ]);
+    await act(async () => finish());
+    await screen.findByText(/下次启用分组时生效/);
+    expect(direct()).toHaveAttribute("aria-pressed", "true");
+    expect(screen.queryByText(/请重启 Codex/)).toBeNull();
+    expect(mocks.dispatch).not.toHaveBeenCalledWith(
+      "start-tool-card",
+      expect.anything(),
+    );
+    fireEvent.click(activate);
+    expect(mocks.dispatch).toHaveBeenCalledWith("start-tool-card", {
+      app: "codex",
+      providerId: service.provider.id,
+    });
+    await screen.findByText(/请重启 Codex/);
+  });
+
+  it.each([
+    ["route", "当前分组需要协议转换，无法直连。", "路由已接通"],
+    ["stack", "请先退出聚合模式。", "聚合已接通"],
+    [
+      "route",
+      "tunnel error 10061 https://example.invalid/private",
+      "路由已接通",
+    ],
+  ] as const)(
+    "retains %s on rejection and never reports success",
+    async (mode, reason, label) => {
+      vi.spyOn(proxyApi, "getAppMode").mockResolvedValue({
+        mode,
+        attached: true,
+        routeProviderId: active.provider.id,
+        directProviderId: official.provider.id,
+      });
+      vi.spyOn(proxyApi, "getProxyStatus").mockResolvedValue({
+        running: true,
+      } as ProxyStatus);
+      mocks.dispatch.mockImplementation(async (command) => {
+        if (command === "set-codex-connection") throw reason;
+        return {
+          cards: [active],
+          currentProviderId: active.provider.id,
+          codexDirect: true,
+        };
+      });
+      wrap(<ToolPage app="codex" simple />);
+      await screen.findByText(label);
+      expect(local()).toHaveAttribute("aria-pressed", "true");
+      expect(screen.queryByText("已配置直连")).toBeNull();
+      fireEvent.click(direct());
+      expect(await screen.findByRole("alert")).toHaveTextContent(
+        reason.startsWith("tunnel") ? "未能更改 Codex 连接方式" : reason,
+      );
+      expect(screen.queryByText(/example.invalid/)).toBeNull();
+      await waitFor(() => expect(direct()).toBeEnabled());
+      expect(screen.getByText(label)).toBeVisible();
+      expect(screen.queryByText(/请重启 Codex|连接偏好已保存/)).toBeNull();
+    },
+  );
+});
+
 describe("dedicated service cards", () => {
   it.each([
     {

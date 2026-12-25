@@ -6030,6 +6030,17 @@
     "restoreClaude": "Özgün sürümü geri yükle",
     "chooseTool": "Yapay zekâ aracı seçin. Şu anda {{name}} seçili",
     "groups": "Model grupları",
+    "codexConnection": {
+      "label": "Codex bağlantısı",
+      "local": "Yerel hızlandırma",
+      "direct": "Doğrudan Codex",
+      "localHint": "Yerel hızlandırma için AIHub Switch arka planda çalışmalıdır. Sıkıştırma ve parçalamanın devam etmesi için pencereyi küçültün veya “Kapatıldığında tepsiye küçült” seçeneğini açın. Tamamen çıkmadan önce doğrudan bağlantıya geçin ve Codex’i yeniden başlatın.",
+      "directHint": "Doğrudan bağlantıya geçip Codex’i yeniden başlattıktan sonra AIHub Switch’ten tamamen çıkabilirsiniz. Codex kendi ağ ayarlarını kullanır. AIHub sıkıştırma, parçalama ve özel görsel üretim modelleri kullanılamaz. Grubun API anahtarı yerel Codex yapılandırma dosyasına yazılır. Bu dosyayı paylaşmayın.",
+      "restart": "Yeni bağlantı modunun geçerli olması için Codex’i yeniden başlatın.",
+      "active": "Doğrudan bağlantı ayarlandı",
+      "saved": "Bağlantı tercihi kaydedildi. Bir grubu bir sonraki etkinleştirişinizde uygulanır.",
+      "failed": "Codex bağlantısı değiştirilemedi. Geçerli grubu kontrol edip yeniden deneyin."
+    },
     "more": "{{name}} için diğer işlemler",
     "reapplyNamed": "{{name}} grubunu yeniden uygula",
     "reapply": "Yeniden uygula",

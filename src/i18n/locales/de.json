@@ -6030,6 +6030,17 @@
     "restoreClaude": "Original wiederherstellen",
     "chooseTool": "KI-Tool auswählen, aktuell {{name}}",
     "groups": "Modellgruppen",
+    "codexConnection": {
+      "label": "Codex-Verbindung",
+      "local": "Lokale Beschleunigung",
+      "direct": "Codex direkt",
+      "localHint": "Für die lokale Beschleunigung muss AIHub Switch im Hintergrund laufen. Minimieren Sie das Fenster oder aktivieren Sie „Beim Schließen in den Tray minimieren“, damit Daten weiter komprimiert und aufgeteilt werden. Wechseln Sie vor dem Beenden zur Direktverbindung und starten Sie Codex neu.",
+      "directHint": "Nach dem Wechsel zur Direktverbindung und einem Neustart von Codex können Sie AIHub Switch beenden. Codex nutzt seine eigenen Netzwerkeinstellungen. Komprimierung und Aufteilung durch AIHub sowie eigene Bildmodelle sind nicht verfügbar. Die lokale Codex-Konfigurationsdatei enthält den API-Schlüssel der Gruppe. Geben Sie die Datei nicht weiter.",
+      "restart": "Starten Sie Codex neu, damit der neue Verbindungsmodus wirksam wird.",
+      "active": "Direktverbindung eingerichtet",
+      "saved": "Die Verbindungseinstellung gilt ab der nächsten Gruppenaktivierung.",
+      "failed": "Die Codex-Verbindung konnte nicht geändert werden. Prüfen Sie die aktuelle Gruppe und versuchen Sie es erneut."
+    },
     "more": "Weitere Aktionen für {{name}}",
     "reapplyNamed": "{{name}} erneut anwenden",
     "reapply": "Erneut anwenden",

@@ -6030,6 +6030,17 @@
     "restoreClaude": "원본 복원",
     "chooseTool": "AI 도구 선택, 현재 {{name}}",
     "groups": "모델 그룹",
+    "codexConnection": {
+      "label": "Codex 연결 방식",
+      "local": "로컬 가속",
+      "direct": "Codex 직접 연결",
+      "localHint": "로컬 가속을 사용하려면 AIHub Switch가 백그라운드에서 실행 중이어야 합니다. 압축과 분할을 유지하려면 창을 최소화하거나 ‘닫을 때 트레이로 최소화’를 켜세요. 완전히 종료하기 전에 직접 연결로 전환하고 Codex를 다시 시작하세요.",
+      "directHint": "직접 연결로 전환하고 Codex를 다시 시작하면 AIHub Switch를 완전히 종료할 수 있습니다. Codex 자체 네트워크 설정이 적용되며 AIHub 압축, 분할 및 사용자 지정 이미지 생성 모델은 사용할 수 없습니다. 그룹 API 키가 로컬 Codex 설정 파일에 저장됩니다. 이 파일을 공유하지 마세요.",
+      "restart": "새 연결 모드를 적용하려면 Codex를 다시 시작하세요.",
+      "active": "직접 연결 설정됨",
+      "saved": "연결 방식을 저장했습니다. 다음에 그룹을 활성화할 때 적용됩니다.",
+      "failed": "Codex 연결 방식을 변경하지 못했습니다. 현재 그룹을 확인한 후 다시 시도하세요."
+    },
     "more": "{{name}} 추가 작업",
     "reapplyNamed": "{{name}} 다시 적용",
     "reapply": "다시 적용",

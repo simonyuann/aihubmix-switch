@@ -6030,6 +6030,17 @@
     "restoreClaude": "還原原版",
     "chooseTool": "選擇 AI 工具，目前為 {{name}}",
     "groups": "模型群組",
+    "codexConnection": {
+      "label": "Codex 連線方式",
+      "local": "本機加速",
+      "direct": "Codex 直連",
+      "localHint": "本機加速需要 AIHub Switch 在背景執行。請將視窗最小化，或啟用「關閉時最小化至系統匣」，以保留壓縮和分片功能。完全結束程式前，請先切換為直連並重新啟動 Codex。",
+      "directHint": "切換為直連並重新啟動 Codex 後，即可完全結束 AIHub Switch。連線取決於 Codex 本身的網路設定，無法使用 AIHub 壓縮、分片和自訂生圖模型。群組 API Key 會寫入本機 Codex 設定檔，請勿分享該檔案。",
+      "restart": "請重新啟動 Codex，讓新的連線模式生效。",
+      "active": "已設定直連",
+      "saved": "已儲存連線偏好設定，下次啟用群組時生效。",
+      "failed": "無法變更 Codex 連線方式，請檢查目前的群組後重試。"
+    },
     "more": "{{name}} 更多操作",
     "reapplyNamed": "重新啟用 {{name}}",
     "reapply": "重新啟用",

@@ -6030,6 +6030,17 @@
     "restoreClaude": "Restore original",
     "chooseTool": "Choose an AI tool. Current tool is {{name}}",
     "groups": "Model groups",
+    "codexConnection": {
+      "label": "Codex connection",
+      "local": "Local acceleration",
+      "direct": "Codex direct",
+      "localHint": "Local acceleration requires AIHub Switch to run in the background. Minimize the window or enable “Minimize to tray on close” to keep compression and chunking active. Before quitting, switch to direct mode and restart Codex.",
+      "directHint": "After switching to direct mode and restarting Codex, you can quit AIHub Switch. Codex uses its own network settings. AIHub compression, chunking and custom image models are unavailable. The local Codex config file stores the group’s API key. Do not share this file.",
+      "restart": "Restart Codex for the new connection mode to take effect.",
+      "active": "Direct mode configured",
+      "saved": "Connection preference saved for the next group you activate.",
+      "failed": "Could not change the Codex connection. Check the current group and try again."
+    },
     "more": "More actions for {{name}}",
     "reapplyNamed": "Reapply {{name}}",
     "reapply": "Reapply",

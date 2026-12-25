@@ -6030,6 +6030,17 @@
     "restoreClaude": "恢复原版",
     "chooseTool": "选择 AI 工具，当前为 {{name}}",
     "groups": "模型分组",
+    "codexConnection": {
+      "label": "Codex 连接方式",
+      "local": "本地加速",
+      "direct": "Codex 直连",
+      "localHint": "本地加速需要 AIHub Switch 在后台运行。请最小化窗口，或启用「关闭时最小化到托盘」，以保留压缩和分片。完全退出前请先切换直连并重启 Codex。",
+      "directHint": "切换到直连并重启 Codex 后，可完全退出 AIHub Switch。连接取决于 Codex 自身网络，无法使用 AIHub 压缩、分片和自定义生图模型。分组 API Key 会写入本机 Codex 配置，请勿分享配置文件。",
+      "restart": "请重启 Codex，使新的连接模式生效。",
+      "active": "已配置直连",
+      "saved": "连接偏好已保存，下次启用分组时生效。",
+      "failed": "未能更改 Codex 连接方式，请检查当前分组后重试。"
+    },
     "more": "{{name}} 更多操作",
     "reapplyNamed": "重新启用 {{name}}",
     "reapply": "重新启用",

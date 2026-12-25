@@ -14,7 +14,7 @@ interface HomeGroupRowProps {
   name: string;
   icon: ReactNode;
   activeLabel?: string;
-  connection?: "connected" | "disconnected" | "unknown";
+  connection?: "connected" | "direct" | "disconnected" | "unknown";
   status: string;
   needsVerification?: boolean;
   modelSettings?: ComponentProps<typeof HomeImageModelSelect>;

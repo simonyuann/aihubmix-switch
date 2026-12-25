@@ -12,6 +12,7 @@ import { APP_DISPLAY_NAME, AppGlyph } from "@/components/shell/AppGlyph";
 import { ProviderCard } from "@/components/providers/ProviderCard";
 import { ProviderIconBox } from "@/components/ProviderIconBox";
 import { Button } from "@/components/ui/button";
+import { SegmentedControl } from "@/components/ui/segmented-control";
 import {
   Dialog,
   DialogContent,
@@ -46,6 +47,7 @@ interface ToolCards {
   cards: ToolCard[];
   groups: GroupInfo[];
   currentProviderId: string | null;
+  codexDirect?: boolean;
   warning?: string;
 }
 export function ToolPage({
@@ -81,8 +83,8 @@ export function ToolPage({
     refetchOnReconnect: "always",
     queryFn: () => dispatch<ToolCards>("tool-cards", { app }),
   });
-  // Mirror needs_local_route in aihubmix/tools.rs. Other tools use direct
-  // configuration or can have multiple live groups, without a local route.
+  const codexHome = simple && app === "codex";
+  // Check the live mode even when the saved Codex preference is direct.
   const routed =
     simple && (app === "codex" || app === "claude" || app === "claude-desktop");
   const mode = useAppMode(app, routed);
@@ -95,7 +97,33 @@ export function ToolPage({
     proxy.data?.running &&
     modeView?.attached &&
     (modeView.mode === "route" || modeView.mode === "stack");
-  const interrupted = routed && startupFailure?.appType === app && !attached;
+  const prefersDirect = codexHome && data?.codexDirect === true;
+  const currentCodexGroup = codexHome
+    ? data?.cards.find(
+        (card) =>
+          card.groupId != null && card.provider.id === data.currentProviderId,
+      )
+    : undefined;
+  // The local server can be running for another tool. Only Codex takeover
+  // conflicts with a direct Codex configuration.
+  const codexTakenOver =
+    modeView?.attached ||
+    (proxy.data?.running &&
+      proxy.data.active_targets?.some((target) => target.app_type === "codex"));
+  const directActive = !!(
+    prefersDirect &&
+    currentCodexGroup &&
+    statusKnown &&
+    !loadError &&
+    !codexTakenOver &&
+    modeView.mode === "direct" &&
+    modeView.directProviderId === currentCodexGroup.provider.id
+  );
+  const directSelected = currentCodexGroup
+    ? directActive
+    : prefersDirect && !codexTakenOver;
+  const interrupted =
+    routed && startupFailure?.appType === app && !attached && !directActive;
   const rememberedGroup = data?.cards.find(
     (card) =>
       card.groupId != null && card.provider.id === modeView?.routeProviderId,
@@ -160,13 +188,71 @@ export function ToolPage({
   );
   const groupAdded = (id: number) =>
     data?.cards.some((card) => card.groupId === id);
-  async function refreshConnection() {
+  async function refreshConnection({ refreshCards = true } = {}) {
     await Promise.all([
-      refetch(),
+      refreshCards && refetch(),
       client.invalidateQueries({ queryKey: ["providers", app] }),
       client.invalidateQueries({ queryKey: proxyKeys.status }),
       client.invalidateQueries({ queryKey: proxyKeys.takeoverStatus }),
     ]);
+  }
+
+  async function changeCodexConnection(direct: boolean, reconnect = false) {
+    if (
+      !codexHome ||
+      !data ||
+      loadError ||
+      gate.current ||
+      (!reconnect && direct === directSelected && direct === prefersDirect)
+    )
+      return;
+    gate.current = true;
+    setBusy(true);
+    setError("");
+    setNotice("");
+    setImagegenNote("");
+    try {
+      const { restartRequired } = await dispatch<{ restartRequired: boolean }>(
+        "set-codex-connection",
+        { app: "codex", direct, providerId: data.currentProviderId ?? null },
+      );
+      // This command preserves the selected group and its binding. Do not
+      // wait for a network round trip to show a completed local change.
+      const queryKey = ["tool-cards", app] as const;
+      await client.cancelQueries({ queryKey, exact: true });
+      client.setQueryData<ToolCards>(queryKey, (current) =>
+        current && current.currentProviderId === data.currentProviderId
+          ? { ...current, codexDirect: direct }
+          : current,
+      );
+      await refreshConnection({ refreshCards: false });
+      if (restartRequired && startupFailure) onDismissStartupFailure?.();
+      setNotice(
+        restartRequired
+          ? t("simple.codexConnection.restart")
+          : t("simple.codexConnection.saved"),
+      );
+    } catch (cause) {
+      setError(friendlyError(cause, t("simple.codexConnection.failed")));
+      if (!reconnect) void refetch();
+      await refreshConnection({ refreshCards: false });
+    } finally {
+      gate.current = false;
+      setBusy(false);
+    }
+  }
+
+  function reconnectGroup(card: ToolCard) {
+    if (modeView?.mode === "stack" && otherProviders) return reconnectRoute();
+    if (
+      !startupFailure &&
+      modeView?.mode === "route" &&
+      modeView.routeProviderId === card.provider.id &&
+      card === currentCodexGroup &&
+      (card.configured || (card.selectedKeyId ?? 0) > 0)
+    )
+      return changeCodexConnection(false, true);
+    return operate(card, true);
   }
 
   // Startup may already have fallen back to a different direct or official
@@ -381,6 +467,23 @@ export function ToolPage({
       setBusy(false);
     }
   }
+  const feedback = (
+    <>
+      {error && !editing && !adding && !removing && (
+        <p
+          role="alert"
+          className="basis-full break-words text-body text-destructive"
+        >
+          {error}
+        </p>
+      )}
+      {notice && (
+        <p role="status" className="basis-full text-body text-fg-2">
+          {notice}
+        </p>
+      )}
+    </>
+  );
   return (
     <>
       <AppPageHeader
@@ -450,6 +553,36 @@ export function ToolPage({
             {app === "codex" && <CodexDesktopControls />}
             {app === "claude-desktop" && <ClaudeDesktopControls />}
           </section>
+        )}
+        {codexHome && (
+          <div className="mb-5 flex flex-wrap items-center gap-x-4 gap-y-2">
+            <SegmentedControl<"local" | "direct">
+              aria-label={t("simple.codexConnection.label")}
+              size="sm"
+              value={directSelected ? "direct" : "local"}
+              onValueChange={(value) =>
+                void changeCodexConnection(value === "direct")
+              }
+              items={[
+                {
+                  value: "local",
+                  label: t("simple.codexConnection.local"),
+                  disabled: busy || !data || !!loadError,
+                },
+                {
+                  value: "direct",
+                  label: t("simple.codexConnection.direct"),
+                  disabled: busy || !data || !!loadError,
+                },
+              ]}
+            />
+            <p className="min-w-0 flex-1 basis-64 text-caption text-fg-2">
+              {directSelected
+                ? t("simple.codexConnection.directHint")
+                : t("simple.codexConnection.localHint")}
+            </p>
+            {feedback}
+          </div>
         )}
         {simple && (
           <div className="mb-2 flex flex-wrap items-center justify-between gap-3">
@@ -564,6 +697,7 @@ export function ToolPage({
                 const hasImageSettings =
                   current &&
                   app === "codex" &&
+                  (!prefersDirect || attached) &&
                   groupId != null &&
                   imageModel !== undefined;
                 const name = card.provider.name;
@@ -572,23 +706,27 @@ export function ToolPage({
                     ? undefined
                     : !statusKnown || !!loadError
                       ? "unknown"
-                      : attached &&
-                          modeView?.routeProviderId === card.provider.id
-                        ? "connected"
-                        : "disconnected";
+                      : directActive
+                        ? "direct"
+                        : attached &&
+                            modeView?.routeProviderId === card.provider.id
+                          ? "connected"
+                          : "disconnected";
                 const activeLabel = enabled
                   ? t("simple.enabled")
                   : !current
                     ? undefined
-                    : connection === "connected"
-                      ? t(
-                          modeView?.mode === "stack"
-                            ? "simple.stackConnected"
-                            : "simple.connected",
-                        )
-                      : connection === "disconnected"
-                        ? t("simple.disconnected")
-                        : t("simple.selected");
+                    : connection === "direct"
+                      ? t("simple.codexConnection.active")
+                      : connection === "connected"
+                        ? t(
+                            modeView?.mode === "stack"
+                              ? "simple.stackConnected"
+                              : "simple.connected",
+                          )
+                        : connection === "disconnected"
+                          ? t("simple.disconnected")
+                          : t("simple.selected");
                 return (
                   <HomeGroupRow
                     key={`${card.provider.id}:${hasImageSettings}`}
@@ -641,11 +779,7 @@ export function ToolPage({
                         variant="outline"
                         size="compact"
                         disabled={busy}
-                        onClick={() =>
-                          modeView?.mode === "stack" && otherProviders
-                            ? void reconnectRoute()
-                            : void operate(card, true)
-                        }
+                        onClick={() => void reconnectGroup(card)}
                       >
                         {t("simple.reconnect")}
                       </Button>
@@ -822,16 +956,7 @@ export function ToolPage({
               )}
             </div>
           )}
-          {error && !editing && !adding && !removing && (
-            <p role="alert" className="break-words text-body text-destructive">
-              {error}
-            </p>
-          )}
-          {notice && (
-            <p role="status" className="text-body text-fg-2">
-              {notice}
-            </p>
-          )}
+          {!codexHome && feedback}
           {imagegenNote && (
             <details className="text-caption text-fg-3">
               <summary className="cursor-pointer">
