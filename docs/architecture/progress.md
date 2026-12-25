@@ -1,0 +1,15 @@
+# Verification and migration log
+
+## Baseline
+
+Isolated branch `codex/aihub-architecture` from `f836271`. The previous transport worktree remains untouched. Local commits are reviewable independently. The source inventory at that commit contained 2,248 tracked files including 843 under `src`, 744 under `src-tauri` and 443 under `tests`.
+
+* The TypeScript AST scan resolved 610 application modules. It found 3,016 distinct eager source-target pairs, 525 type declarations and 24 literal lazy imports. The only eager cycle was the quota component pair. Query modules imported seven runtime edges from hooks and one from a session component.
+* A diagnostic Rust syntax walk of 528 source paths counted 488 non-test candidate modules and 2,745 distinct cross-file references through explicit crate, self or parent paths. The four multi-node strongly connected components had 207, 5, 2 and 2 members. This is a triage estimate. It combines target platforms, omits macro expansion, uses longest module-prefix matches and counts reexports. It does not establish runtime recursion. Follow the [queue](backlog.md) for concrete edges.
+* Initial cross-language inventory found 399 registered Tauri commands, including two Pi command names assembled at runtime. The account dispatcher also has its own command namespace. These are separate compatibility surfaces.
+
+## Reproduction
+
+Use the repository toolchain and locked dependencies. Run `pnpm typecheck`, `pnpm test:unit` and `pnpm build:renderer` for the renderer. Run `node --experimental-vm-modules --test tests/*.test.mjs tests/node/*.test.mjs` for Node contracts. Run Python unittest discovery for `tests` and `deploy/download-station` with the `test_*.py` pattern.
+
+For native work use `cargo fmt --manifest-path src-tauri/Cargo.toml --all --check`, `cargo clippy --manifest-path src-tauri/Cargo.toml --locked --all-targets -- -D warnings` and `cargo test --manifest-path src-tauri/Cargo.toml --locked`. Set `CC_SWITCH_TEST_HOME`, `HOME`, `USERPROFILE` and `CODEX_HOME` to disposable paths after pinning the toolchain and dependency paths. Use fixture endpoints only. Run native and web suites sequentially on small machines. A successful macOS run does not verify OS-specific Windows and Linux behavior.
