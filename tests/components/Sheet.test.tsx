@@ -11,6 +11,15 @@ import {
   SheetTitle,
   SheetTrigger,
 } from "@/components/ui/sheet";
+import { WindowControlsContext } from "@/components/ui/window-chrome";
+
+// Linux only enables page header dragging with custom window controls.
+vi.mock("@/lib/platform", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("@/lib/platform")>()),
+  DRAG_REGION_ENABLED: false,
+  DRAG_REGION_ATTR: {},
+  DRAG_REGION_STYLE: {},
+}));
 
 function renderSheet(props: { dismissOnOutsideClick?: boolean } = {}) {
   const onOpenChange = vi.fn();
@@ -58,6 +67,31 @@ describe("SheetContent", () => {
     const { onOpenChange } = renderSheet({ dismissOnOutsideClick: true });
     await clickOutside();
     expect(onOpenChange).toHaveBeenCalledWith(false);
+  });
+
+  it("lets the heading handle title dragging with custom Linux controls", () => {
+    const page = (controls: boolean) => (
+      <WindowControlsContext.Provider
+        value={controls ? <button>Minimize</button> : null}
+      >
+        <Sheet open modal={false}>
+          <SheetPageContent
+            title="Editor"
+            closeLabel="Go back"
+            aria-describedby={undefined}
+          />
+        </Sheet>
+      </WindowControlsContext.Provider>
+    );
+    const view = render(page(false));
+    const heading = screen.getByRole("heading", { name: "Editor" });
+    expect(heading).not.toHaveAttribute("data-tauri-drag-region");
+    view.rerender(page(true));
+    expect(heading).toHaveAttribute("data-tauri-drag-region");
+    expect(screen.getByText("Editor")).toHaveClass("pointer-events-none");
+    expect(screen.getByRole("button", { name: "Go back" })).not.toHaveAttribute(
+      "data-tauri-drag-region",
+    );
   });
 
   it("portals editor pages into the workspace and respects the Escape guard", async () => {
