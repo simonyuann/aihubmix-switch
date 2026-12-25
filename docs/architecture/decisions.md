@@ -31,3 +31,27 @@ A native log formatter owns path-aware, origin-only and strict credential treatm
 ## 007. Verify both sides of IPC
 
 The platform dispatcher stays one registered Tauri endpoint, with operation names, inputs and results declared as a TypeScript command map. Other desktop adapters call registered commands by literal name so static checks distinguish real calls from translations or dead strings. The registry is the native authority. Do not generate the permission policy from UI usage. A command can be registered, permitted only for a signed-in owner and absent from a given screen.
+
+## 008. Share implementation at the level of the caller
+
+The command layer adapts Tauri state, emits user-facing events and returns stable DTOs. Native services call the same implementation as the command handlers. This keeps discovery, installation, proxy environment setup, the image hook and terminal launch independent of registered command names. The isolated terminal harness compiles the same shell policy as the application. Its path lookups are supplied at the boundary so it does not touch a user profile.
+
+Renderer labels, app capabilities, CLI names, desktop-only apps and the two Qoder editions are related but have distinct semantics. Keep CLI overrides explicit. The installed-tool probe cache and operation queue must outlive the Apps page. Mounting a sidebar or dialog must not launch a second probe or reset the active operation.
+
+## 009. Keep financial records and transport syntax separate
+
+`usage.rs` owns token counts, decimal calculations and the five persisted cost columns. Parsing vendor frames belongs to `proxy/usage`. The database owns pricing lookup, SQL expressions, duplicate elimination, log filtering and invalidation. Changing token semantics in a vendor adapter must not change billing for other sources. The Codex category test and its authentication policy differ when a card carries a custom endpoint. Keep both rules named on the provider.
+
+## 010. Cancellation is not completion
+
+An asynchronous caller can disappear while a blocking write continues. Acquire the applicable gate before dispatch. The worker holds it until its read, mutation and resulting file projection finish. Keep independent operations concurrent. Profile and universal-provider writes use different gates. The MCP path additionally protects the snapshot from database replacement. The local lock does not coordinate another process writing directly to disk.
+
+## 011. Keep recoverable inputs until a transition is known to be complete
+
+Only a missing journal can unconditionally represent a fresh installation. Do not infer a logged-out account from an unreadable profile, a failed provider query or an inaccessible account directory. Defer reconciliation and preserve the evidence if the old or current identity cannot be established. Accept historical optional fields. Avoid logging profile fields or paths.
+
+S3 and WebDAV share the snapshot format, archive policy and bounded transfer. Their authentication and service-specific errors remain separate. Producing a snapshot must respect the same limits as reading it. Publishing an archive known to be unrestorable would displace a good snapshot.
+
+## 012. Treat representation changes as a boundary
+
+Inspect complete decoded data only. An opaque response can be forwarded without mutation if its coding survives removal of hop-by-hop headers. It cannot drive a semantic retry, SSE parsing or a cost calculation. A protocol conversion needs readable data. Limits apply to the full decoded document including all gzip members. Explicitly reject over-budget output. Do not use a second decoding strategy to bypass a size error.

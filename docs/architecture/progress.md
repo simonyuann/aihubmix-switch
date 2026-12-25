@@ -61,3 +61,25 @@ Both normal and failover provider lists fetch endpoint data only once and skip u
 ### Integrated type and call-site review
 
 The unmodified Rust baseline finished with 6,133 unit and 255 integration cases passing and 18 ignored. The initial renderer baseline had six timeouts under concurrent compilation. Both affected files passed all 67 cases on an isolated rerun. The first combined typecheck found missing byte counts in new transcript fixtures. Native compilation exposed three unqualified formatter calls in bootstrap logging macros. Those sites now name the diagnostic owner explicitly. More channel cases caught incomplete reads with premature completion or a mid-send failure. Both now use the same count check and skip fallback for explicit errors or aborts. All 62 focused session tests passed.
+
+### B2, U4 and G1. Type boundaries, identities and themes
+
+The explicit import audit found 18 type imports rejected by TypeScript in verbatim mode. Migrated the full set and type-only clauses that would otherwise leave a side-effect import. The application and tooling tsconfigs passed. A red fixture showed how a local function named like an IPC alias could look like an extra command. The guard now binds imported symbols, catches escaped aliases and exempts unrelated methods. Six architecture cases passed.
+
+Application labels and order moved out of a component file. The 19 app and 17 CLI identities retain different aliases and edition rules. Config, utilities, types and shared UI no longer need view exceptions. Tool state and discovery are owned by `useToolInstallState`. The application can retain its default navigation if local storage rejects reads or writes. The main window, toast renderer and tray use a shared theme policy. Review added cases for a temporarily disabled trigger, a removed replacement target and the first tray layout. Focused UI suites passed, including 30 dialog and 18 tray or appearance cases.
+
+### R2. Native direction and data ownership
+
+Extracted the tool runtime from the mixed command module. Checked all 154 function names and all 21 public handlers against the split. Terminal and account login use shared process rules. The standalone terminal harness ran 21 cases on macOS. The paired domain changes moved cost arithmetic and token records out of proxy parsing and the persistence queries out of usage services. The database no longer resolves skill defaults or Codex classification by importing a service.
+
+The first two native integrations passed formatting and strict all-target Clippy. At `2c9f117`, 6,176 unit and 260 integration tests passed, 18 were ignored, and one WebSocket fixture failed before the status assertion. Running the pre-change binary repeatedly also failed with a reset on attempt 15. A separate invalid-system-proxy fixture failed immediately. The test client now explicitly bypasses machine proxy settings and checks the full fallback JSON on both a pooled and a fresh connection. The production 426 response remains unchanged. Repeat verification is pending.
+
+### D2, R3, N2 and S1. Review follow-ups
+
+Review of MCP imports identified three windows for stale reads. The initial read and the database write now share the native mutation gate for deep links and both provider projection entry points. Database replacement joins that exclusion before obtaining its connection. Tests inspect lock ownership at the first read, commit and replacement. Profile and universal-provider mutations now keep their permits when an IPC waiter is cancelled. Login-switch review extended failure handling from the state file to the database pointer and default profile. All data tests use throwaway files.
+
+The response review added cases for unsupported coding, multiple gzip members, truncated deflate and misleading hop headers. A shared archive module removed the WebDAV to shared-protocol reverse import. A transfer review found a difference between accepted upload and restore sizes. The follow-up rejects oversized output before upload, bounds stream reads and checks file types. Full tests of this integration are pending.
+
+### G1. Native checks
+
+An independent test executable now walks Rust module declarations from `lib.rs` including explicit paths, nested inline modules, grouped imports and aliases. The first run caught a leftover desktop command in the image installation service. Removing the duplicate made the three ownership checks pass. This is a static cross-platform inventory of explicit paths. It does not expand macros or resolve reexports, and should not be interpreted as a runtime call graph.

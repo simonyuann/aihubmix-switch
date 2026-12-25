@@ -23,19 +23,30 @@ Use the owner names in the [map](README.md) to choose non-overlapping work. The 
 | R1 | Native modules | Snapshot recovery and switching call each other. Official account commands and card refresh use one another's state and runners. Check ownership, lock order, transaction and recovery contracts |
 | R2 | Data direction | Database imports service SQL policy, cache and sync hooks. Service code calls command helpers. Remove separable reverse references without changing transactions or lifecycle |
 | E1 | Product settings | Repeated platform URL and configuration authority, command-side settings write policies. Distinguish URL validation from canonical defaults, preserve legacy migrations |
+| B2 | TypeScript | Explicit types, symbol-aware IPC and library, configuration and utility boundaries |
+| U4 | Desktop runtime | Align first-paint scheme, focus and fallback paths. Isolate tool probe ownership and installations from the Apps page |
+| S1 | Synchronization | Give the archive, transfer timeout, object budgets and safe-error policy explicit owners without changing wire format |
+| G1 | Graph and rules | Provide reproducible module and state maps and enforce repaired directions, including child modules |
 
 ## Current verification and follow-ups
 
 | Work | Status | Next evidence |
 | --- | --- | --- |
-| B1, U1, Q1, Q2, C1, C2 | Migrated and focused tests passed | Full combined typecheck, build and suites |
-| U2, U3 | Shared controls and chrome migrated | Recheck disabled or removed focus targets and combined windows |
-| N1, R1, I1, E1, D1, L1 | Native owners migrated | Run integrated native suites and guard repaired edges |
-| N2 | Status and JSON handling migrated | Verify encoded opaque and streamed body behavior, usage accounting and header integrity |
-| D2 | Import transactions migrated | Review native writer lock ordering and partial failures |
-| R2 | In progress | Remove data-to-service SQL and service-to-command tool dependencies |
-| R3 | Queued | Ensure a failed snapshot journal read cannot be mistaken for a new installation |
-| G1 | In progress | Publish reproducible dependency maps and enforce new boundaries in CI |
+| B1, B2, U1, U2, U3, Q1, Q2 | Migrated and focused tests passed | Combined renderer typecheck, build and suites |
+| C1, C2 | 399 named commands and typed platform operation map | Check dispatcher operation drift independently from Tauri registration |
+| U4 | Shared theme and install state migrated | Verify CSP and both production entry points |
+| N1, R1, I1, E1, D1, L1 | Native owners migrated | Rerun integrated native tests after the new guard and policy changes |
+| N2 | Decoded, opaque and rewritten paths migrated | Check pooled WebSocket handshake fixture and compressed response tests |
+| D2 | Import, merge, projection and database replacement gates migrated | Verify contention and lock order under combined suites |
+| R2 | Tooling, serial jobs, terminal, image hook, pricing and classification migrated | Inspect residual DB bootstrap, storage and command references separately |
+| R3 | Journal and account reconciliation cases implemented | Verify inaccessible, missing, incompatible and partially committed cases |
+| S1 | Both storage providers migrated | Check archive bounds, transport errors and backward compatibility |
+| G1 | Renderer and native guards run in the existing test targets | Publish reproducible inventories. Rerun graph scan on the integrated head |
+
+## Open accounting findings
+
+* Inspect a failure during archive backfill when one historical price is invalid. A malformed row must not erase recoverable costs for unrelated models. Test DB errors independently from arithmetic errors.
+* A session and its matching proxy log may fall on different sides of a rollup cutoff. Validate overlap at midnight and after a rebuild. Avoid retroactive changes to totals that lack request-level evidence.
 
 ## Decisions needing explicit evaluation
 
