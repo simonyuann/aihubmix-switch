@@ -31,6 +31,7 @@ pub struct Backend {
     client: Client,
     route: OutboundRoute,
     ephemeral_keys: BTreeMap<i64, String>,
+    pub(super) codex_bindings: super::tools::CodexBindingChecks,
 }
 
 fn needs_client_refresh(
@@ -517,6 +518,7 @@ impl Backend {
             route,
             login_generation: 0,
             ephemeral_keys: BTreeMap::new(),
+            codex_bindings: Default::default(),
         })
     }
     // Resolve at the point of use. A base change or legacy import can change the

@@ -7184,6 +7184,356 @@ fn native_image_card(group: i64) -> Provider {
     own
 }
 
+#[tokio::test(flavor = "multi_thread")]
+#[serial]
+async fn aihub_codex_direct_survives_quit_and_group_changes_until_acceleration_is_selected() {
+    let _home = Home::new();
+    set_preservation(true);
+    let login = chatgpt_login("original");
+    seed_codex(CODEX_USER_LIVE, Some(&login));
+    let app = &AppType::Codex;
+    let [previous, _] = codex_a_b();
+    let first = native_image_card(4);
+    let mut second = native_image_card(18);
+    second.settings_config["auth"]["OPENAI_API_KEY"] = json!("fixture-second");
+    let state = state_with(
+        AppType::Codex,
+        &[previous, first.clone(), second.clone()],
+        "a",
+    )
+    .await;
+    let check_live = |id: &str, base: &str, key: &str| {
+        assert_eq!(in_use(&state, app).as_deref(), Some(id));
+        let doc = codex_doc();
+        assert_eq!(doc["model_provider"].as_str(), Some("custom"));
+        let route = &doc["model_providers"]["custom"];
+        assert_eq!(route["base_url"].as_str(), Some(base));
+        assert_eq!(route["experimental_bearer_token"].as_str(), Some(key));
+        assert_eq!(route["requires_openai_auth"].as_bool(), Some(false));
+        assert_eq!(codex_user_parts(&codex_text()).len(), 6);
+        assert_eq!(
+            doc["mcp_servers"]["fs"]["command"].as_str(),
+            Some("fs-server")
+        );
+        assert_eq!(codex_login_file().as_ref(), Some(&login));
+        assert!(!codex_text().contains("access-original"));
+    };
+
+    // The old direct pointer belongs to another provider. Exiting the route alone
+    // would silently switch the user back to that provider.
+    start_codex_card(&state, 17, &first.id).await.unwrap();
+    assert!(mode(app).attached && mode(app).routes_to(&first.id));
+    assert_eq!(direct(&state, app).as_deref(), Some("a"));
+    let (_, local) = state.proxy_service.build_proxy_urls().await.unwrap();
+    check_live(&first.id, &local, PROXY_TOKEN_PLACEHOLDER);
+    assert!(!codex_text().contains("fixture-own"));
+
+    assert!(
+        set_codex_connection(&state, 17, Some(&first.id), true, Ok(()))
+            .await
+            .unwrap()
+    );
+    let platform = format!("{}/v1", crate::product_policy::ORIGIN);
+    check_live(&first.id, &platform, "fixture-own");
+    assert!(current::aihub_codex_direct().unwrap());
+    assert_eq!(direct(&state, app).as_deref(), Some(first.id.as_str()));
+    assert_eq!(mode(app).mode, Some(Mode::Direct));
+    assert!(!mode(app).attached);
+    assert!(!state.proxy_service.is_running().await);
+    let saved = codex_text();
+    assert!(
+        set_codex_image_choice(&state, &first, Some("gpt-image-2.5-sunburst"))
+            .await
+            .is_err()
+    );
+    detach_all(&state).await;
+    assert_eq!(codex_text(), saved);
+    startup(&state).await;
+    prepare_codex_launch(&state, &crate::aihubmix::Platform::default())
+        .await
+        .unwrap();
+    assert_eq!(codex_text(), saved);
+    assert!(current::aihub_codex_direct().unwrap());
+
+    start_codex_card(&state, 17, &second.id).await.unwrap();
+    check_live(&second.id, &platform, "fixture-second");
+    assert!(!codex_text().contains("fixture-own"));
+    assert_eq!(direct(&state, app).as_deref(), Some(second.id.as_str()));
+    assert!(!state.proxy_service.is_running().await);
+
+    assert!(
+        set_codex_connection(&state, 17, Some(&second.id), false, Ok(()))
+            .await
+            .unwrap()
+    );
+    assert!(!current::aihub_codex_direct().unwrap());
+    assert!(mode(app).attached && mode(app).routes_to(&second.id));
+    let (_, local) = state.proxy_service.build_proxy_urls().await.unwrap();
+    check_live(&second.id, &local, PROXY_TOKEN_PLACEHOLDER);
+    assert!(!codex_text().contains("fixture-second"));
+    detach_all(&state).await;
+    check_live(&second.id, &platform, "fixture-second");
+    assert!(mode(app).is_proxy() && !mode(app).attached);
+    assert!(!current::aihub_codex_direct().unwrap());
+}
+
+#[tokio::test]
+#[serial]
+async fn aihub_codex_resumes_only_the_saved_route_and_an_unchanged_config() {
+    let _home = Home::new();
+    seed_codex("", None);
+    let app = &AppType::Codex;
+    let card = native_image_card(4);
+    let state = state_with(AppType::Codex, std::slice::from_ref(&card), &card.id).await;
+
+    start_codex_card(&state, 17, &card.id).await.unwrap();
+    let first = codex_text();
+    // Simulate a listener disappearing while Codex is still configured to use it.
+    state.proxy_service.stop().await.unwrap();
+    assert!(mode(app).attached);
+    resume_codex_route(&state, 18, |_| Ok(())).await.unwrap();
+    assert!(!state.proxy_service.is_running().await);
+    assert!(resume_codex_route(&state, 17, |id| {
+        assert_eq!(id, card.id);
+        Err("revoked".into())
+    })
+    .await
+    .is_err());
+    assert!(!state.proxy_service.is_running().await);
+    assert_eq!(codex_text(), first);
+    resume_codex_route(&state, 17, |_| Ok(())).await.unwrap();
+    assert!(state.proxy_service.is_running().await);
+    assert_eq!(codex_text(), first);
+    resume_codex_route(&state, 17, |_| Ok(())).await.unwrap();
+    assert_eq!(codex_text(), first);
+
+    detach_all(&state).await;
+    let saved = codex_text();
+    let foreign = "model_provider = 'elsewhere'\n[model_providers.elsewhere]\nbase_url = 'https://unrelated.invalid/v1'\n";
+    for edited in [
+        foreign.to_owned(),
+        saved.replace("fixture-own", "external"),
+        format!("openai_base_url = 'https://other.invalid/v1'\n{saved}"),
+        format!("profile = 'work'\n{saved}\n[profiles.work]\nmodel_provider='other'\n"),
+    ] {
+        seed_codex(&edited, None);
+        resume_codex_route(&state, 17, |_| Ok(())).await.unwrap();
+        assert!(!state.proxy_service.is_running().await);
+        assert_eq!(codex_text(), edited);
+    }
+    seed_codex(&saved, None);
+    resume_codex_route(&state, 17, |_| Ok(())).await.unwrap();
+    assert!(mode(app).attached && state.proxy_service.is_running().await);
+    set_codex_connection(&state, 17, Some(&card.id), true, Ok(()))
+        .await
+        .unwrap();
+    let direct = codex_text();
+    resume_codex_route(&state, 17, |_| Ok(())).await.unwrap();
+    assert!(!state.proxy_service.is_running().await);
+    assert_eq!(codex_text(), direct);
+}
+
+#[tokio::test]
+#[serial]
+async fn aihub_codex_recovers_the_direct_choice_and_group_after_config_publication() {
+    let _home = Home::new();
+    seed_codex(CODEX_USER_LIVE, None);
+    let app = &AppType::Codex;
+    let [previous, _] = codex_a_b();
+    let card = native_image_card(4);
+    let state = state_with(AppType::Codex, &[previous, card.clone()], "a").await;
+    start_codex_card(&state, 17, &card.id).await.unwrap();
+
+    failpoint::crash_at(Some("published:0"));
+    let interrupted = set_codex_connection(&state, 17, Some(&card.id), true, Ok(())).await;
+    failpoint::crash_at(None);
+    assert!(interrupted.is_err());
+    assert!(operation::has_pending("codex"));
+    assert_eq!(direct(&state, app).as_deref(), Some("a"));
+    assert!(!current::aihub_codex_direct().unwrap());
+
+    operation::recover_on_startup(&state.db);
+    assert!(!operation::has_pending("codex"));
+    assert!(current::aihub_codex_direct().unwrap());
+    assert_eq!(direct(&state, app).as_deref(), Some(card.id.as_str()));
+    assert_eq!(mode(app).mode, Some(Mode::Direct));
+    assert!(!mode(app).attached);
+    detach_all(&state).await;
+    let doc = codex_doc();
+    let route = &doc["model_providers"]["custom"];
+    assert_eq!(route["base_url"].as_str(), Some("https://csmy.fun/v1"));
+    assert_eq!(
+        route["experimental_bearer_token"].as_str(),
+        Some("fixture-own")
+    );
+}
+
+#[tokio::test]
+#[serial]
+async fn aihub_codex_without_an_active_group_only_remembers_the_preference() {
+    let official_config = "model = 'gpt-5.5'\n";
+    for (row, config) in [
+        (None, official_config),
+        (Some(codex_official()), official_config),
+        (
+            Some(codex_row("a", "https://a.example/v1", "")),
+            CODEX_USER_LIVE,
+        ),
+    ] {
+        let _home = Home::new();
+        seed_codex(config, Some(&chatgpt_login("untouched")));
+        let auth = fs::read(codex_auth_path()).unwrap();
+        let expected = row.as_ref().map(|p| p.id.as_str());
+        let state = match &row {
+            Some(p) => state_with(AppType::Codex, std::slice::from_ref(p), &p.id).await,
+            None => state_without_providers().await,
+        };
+        let before = mode(&AppType::Codex);
+        for choice in [true, false] {
+            assert!(!set_codex_connection(&state, 17, expected, choice, Ok(()))
+                .await
+                .unwrap());
+            assert_eq!(current::aihub_codex_direct().unwrap(), choice);
+            assert_eq!(mode(&AppType::Codex), before);
+            assert_eq!(direct(&state, &AppType::Codex).as_deref(), expected);
+            assert_eq!(codex_text(), config);
+            assert_eq!(fs::read(codex_auth_path()).unwrap(), auth);
+            assert!(!state.proxy_service.is_running().await);
+        }
+    }
+}
+
+#[tokio::test]
+#[serial]
+async fn aihub_codex_rejects_stale_selection_wrong_owner_and_conversion_without_writes() {
+    let _home = Home::new();
+    seed_codex(CODEX_USER_LIVE, Some(&chatgpt_login("original")));
+    let app = &AppType::Codex;
+    let native = native_image_card(4);
+    let mut converted = native_image_card(7);
+    converted.meta = Some(crate::provider::ProviderMeta {
+        api_format: Some("openai_chat".into()),
+        ..Default::default()
+    });
+    assert!(crate::product_policy::own_provider_for_account(
+        app, &converted, 17
+    ));
+    let state = state_with(
+        AppType::Codex,
+        &[native.clone(), converted.clone()],
+        &native.id,
+    )
+    .await;
+    let snapshot = || {
+        (
+            mode(app),
+            direct(&state, app),
+            current::aihub_codex_direct().unwrap(),
+            codex_text(),
+            codex_login_file(),
+        )
+    };
+    let before = snapshot();
+    // Old clients could leave a native card active without an explicit
+    // preference. A desktop launch must not silently opt it into a route.
+    prepare_codex_launch(&state, &crate::aihubmix::Platform::default())
+        .await
+        .unwrap();
+    assert_eq!(snapshot(), before);
+    assert!(!state.proxy_service.is_running().await);
+    for (user, expected) in [
+        (17, None),
+        (17, Some(converted.id.as_str())),
+        (99, Some(native.id.as_str())),
+    ] {
+        assert!(set_codex_connection(&state, user, expected, true, Ok(()))
+            .await
+            .is_err());
+        assert_eq!(snapshot(), before);
+    }
+    assert!(start_codex_card(&state, 99, &native.id).await.is_err());
+    assert_eq!(snapshot(), before);
+    assert!(!state.proxy_service.is_running().await);
+
+    assert!(
+        set_codex_connection(&state, 17, Some(&native.id), true, Ok(()))
+            .await
+            .unwrap()
+    );
+    let before = snapshot();
+    assert!(start_codex_card(&state, 17, &converted.id).await.is_err());
+    assert_eq!(snapshot(), before);
+    assert!(!state.proxy_service.is_running().await);
+
+    // A revoked direct key cannot be reactivated. The user can still
+    // choose local acceleration for another, conversion-only group.
+    assert!(
+        set_codex_connection(&state, 17, Some(&native.id), true, Err("revoked".into()))
+            .await
+            .is_err()
+    );
+    assert_eq!(snapshot(), before);
+    assert!(
+        !set_codex_connection(&state, 17, Some(&native.id), false, Err("revoked".into()))
+            .await
+            .unwrap()
+    );
+    assert!(!current::aihub_codex_direct().unwrap());
+    assert_eq!(codex_text(), before.3);
+    assert!(!state.proxy_service.is_running().await);
+    start_codex_card(&state, 17, &converted.id).await.unwrap();
+    let before = snapshot();
+    assert!(
+        set_codex_connection(&state, 17, Some(&converted.id), true, Ok(()))
+            .await
+            .is_err()
+    );
+    assert_eq!(snapshot(), before);
+    assert!(mode(app).routes_to(&converted.id) && state.proxy_service.is_running().await);
+    detach_all(&state).await;
+}
+
+#[tokio::test]
+#[serial]
+async fn aihub_codex_connection_picker_cannot_replace_an_active_stack() {
+    let _home = Home::new();
+    seed_codex("", None);
+    let app = &AppType::Codex;
+    let card = native_image_card(4);
+    let state = state_with(AppType::Codex, std::slice::from_ref(&card), &card.id).await;
+    enter(&state, app, true).await.unwrap();
+    let stack = stack_state_of(app);
+    assert!(stack.enabled);
+    let before = (mode(app), codex_text(), codex_catalog());
+    for choice in [true, false] {
+        assert!(
+            set_codex_connection(&state, 17, Some(&card.id), choice, Ok(()))
+                .await
+                .is_err()
+        );
+        assert_eq!(stack_state_of(app), stack);
+        assert_eq!((mode(app), codex_text(), codex_catalog()), before);
+        assert!(!current::aihub_codex_direct().unwrap());
+        assert!(state.proxy_service.is_running().await);
+    }
+    // A restored stack may coexist with an older direct preference. Starting
+    // the card must still leave the live stack and the saved choice intact.
+    commit_state(
+        &state,
+        app,
+        &PendingTarget {
+            aihub_codex_direct: Some(true),
+            ..PendingTarget::default()
+        },
+    )
+    .unwrap();
+    assert!(start_codex_card(&state, 17, &card.id).await.is_err());
+    assert!(current::aihub_codex_direct().unwrap());
+    assert_eq!(stack_state_of(app), stack);
+    assert_eq!((mode(app), codex_text(), codex_catalog()), before);
+    detach_all(&state).await;
+}
+
 #[tokio::test]
 #[serial]
 async fn aihub_openai_menu_survives_bundled_catalog_refresh() {

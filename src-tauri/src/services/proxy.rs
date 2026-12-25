@@ -194,6 +194,12 @@ impl ProxyService {
         })
     }
 
+    pub(crate) async fn clear_active_target(&self, app_type: &AppType) {
+        if let Some(server) = self.server.read().await.as_ref() {
+            server.clear_active_target(app_type.as_str()).await;
+        }
+    }
+
     /// 把代理的上游指向 `provider`（状态面板里的「使用中」）。
     pub(crate) async fn set_active_target(&self, app_type: &AppType, provider: &Provider) {
         if let Some(server) = self.server.read().await.as_ref() {

@@ -154,6 +154,10 @@ impl StackState {
 
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
 pub struct AppLiveState {
+    /// Device-local opt-out from AIHub's automatic Codex upload route.
+    /// A detached route is still a route and must not be mistaken for an opt-out.
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub aihub_codex_direct: bool,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub mode: Option<Mode>,
     #[serde(default, skip_serializing_if = "is_false")]
@@ -175,7 +179,8 @@ pub struct AppLiveState {
 
 impl AppLiveState {
     fn is_empty(&self) -> bool {
-        self.pending.is_none()
+        !self.aihub_codex_direct
+            && self.pending.is_none()
             && self.written.is_none()
             && self.stack.is_empty()
             && self.mode_state() == ModeState::default()
@@ -251,6 +256,9 @@ pub struct PendingFile {
 /// 文件都写完之后要落定的状态。
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
 pub struct PendingTarget {
+    /// Commit the user's choice with the native Codex files, including crash recovery.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub aihub_codex_direct: Option<bool>,
     /// 直连指针：切换成功后当前供应商是谁。
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub pointer: Option<String>,
@@ -289,7 +297,8 @@ impl PendingTarget {
     }
 
     pub fn is_empty(&self) -> bool {
-        self.pointer.is_none()
+        self.aihub_codex_direct.is_none()
+            && self.pointer.is_none()
             && !self.clear_pointer
             && self.state.is_none()
             && self.written.is_none()
@@ -380,6 +389,14 @@ pub fn mode_states<const N: usize>(
             .map(AppLiveState::mode_state)
             .unwrap_or_default()
     }))
+}
+
+pub(crate) fn aihub_codex_direct(store: &DeviceStore) -> Result<bool, AppError> {
+    let _guard = state_lock().lock_recover();
+    Ok(load(store)?
+        .apps
+        .get("codex")
+        .is_some_and(|entry| entry.aihub_codex_direct))
 }
 
 pub fn mode_state(store: &DeviceStore, app: &str) -> Result<ModeState, AppError> {

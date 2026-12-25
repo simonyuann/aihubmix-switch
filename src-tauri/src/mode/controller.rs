@@ -41,6 +41,9 @@ use crate::services::provider::codex_official_models;
 use crate::services::provider::{agy_direct, claude_direct, gemini_direct, grok_direct};
 use crate::store::AppState;
 
+mod aihub_codex;
+pub(crate) use aihub_codex::{resume_codex_route, set_codex_connection, start_codex_card};
+
 use super::contract;
 use super::current::{self, Purpose};
 use super::operation;
@@ -507,6 +510,11 @@ async fn write_proxy(
     };
     // 各应用把 `contract` 填进 `target` 之后，模式状态和新名单一起落定。
     let pending = |target: ModeState| PendingTarget {
+        aihub_codex_direct: (*app == AppType::Codex
+            && op_name == op::ENTER
+            && crate::product_policy::own_provider(app, route)
+            && !stack.enabled)
+            .then_some(false),
         state: Some(target),
         stack: next_stack.clone(),
         ..PendingTarget::default()
@@ -900,33 +908,47 @@ pub async fn enter(state: &AppState, app: &AppType, stack_mode: bool) -> Result<
     enter_with_route(state, app, stack_mode, None).await
 }
 
-/// Activate the selected platform card on a normal desktop launch, including
-/// an upgrade from a version that left the card in direct mode.
-#[cfg(target_os = "windows")]
-pub(crate) async fn attach_codex_upload_route(state: &AppState) -> Result<(), String> {
+/// A platform route has to wait for its owning account, even in advanced
+/// mode. Stacks and other providers retain the generic startup path.
+fn platform_codex_route(mode: &ModeState) -> Result<bool, String> {
+    Ok(mode.is_proxy()
+        && mode
+            .proxy_route
+            .as_deref()
+            .is_some_and(crate::product_policy::reserved_platform_id)
+        && !settled_stack(&AppType::Codex)?.enabled)
+}
+
+/// Called only after the desktop launcher has checked for an existing process.
+/// A launch should never turn a direct provider into a local route.
+pub(crate) async fn prepare_codex_launch(
+    state: &AppState,
+    platform: &crate::aihubmix::Platform,
+) -> Result<(), String> {
     let app = &AppType::Codex;
+    let mode = current::mode_state(app);
+    if !mode.is_proxy() || (mode.attached && state.proxy_service.is_running().await) {
+        return Ok(());
+    }
+    if platform_codex_route(&mode)? {
+        return platform.restore_codex(state, false).await;
+    }
+    // Advanced mode has its own startup reconciliation. Keep the Windows
+    // launcher's early reattach for explicitly saved routes and stacks.
+    if crate::product_policy::restricted() || !cfg!(target_os = "windows") {
+        return Ok(());
+    }
     let guard = lock_settled(state, app).await.map_err(err)?;
     let mode = current::mode_state(app);
-    if mode.is_proxy() {
-        // A saved route or stack remains the user's choice. Reattach it if
-        // AIHub hasn't yet completed its startup reconciliation.
-        if mode.attached && state.proxy_service.is_running().await {
-            return Ok(());
-        }
-    } else {
-        let Some(card) =
-            direct_provider(state, app)?.filter(crate::aihubmix::native_imagegen::supported)
-        else {
-            return Ok(());
-        };
-        let result = enter_locked(state, app, op::ENTER, Some(false), Some(card)).await;
-        drop(guard);
-        if result.is_err() {
-            stop_server_if_unused(state).await;
-        }
-        return result;
+    if !mode.is_proxy()
+        || mode.proxy_route.is_none()
+        || platform_codex_route(&mode)?
+        || current::aihub_codex_direct().map_err(err)?
+        || (mode.attached && state.proxy_service.is_running().await)
+    {
+        return Ok(());
     }
-    let result = enter_locked(state, app, op::ENTER, None, None).await;
+    let result = enter_locked(state, app, op::ATTACH, None, None).await;
     drop(guard);
     if result.is_err() {
         stop_server_if_unused(state).await;
@@ -967,6 +989,9 @@ pub(crate) async fn set_codex_image_choice(
 
     let app = &AppType::Codex;
     let guard = lock_settled(state, app).await.map_err(err)?;
+    if model.is_some() && current::aihub_codex_direct().map_err(err)? {
+        return Err("自定义生图模型需要本地加速，请先切换 Codex 连接方式".into());
+    }
     let active = current::provider_in_use(&state.db, app)
         .map_err(err)?
         .filter(|p| {
@@ -2159,6 +2184,15 @@ async fn startup_app(state: &AppState, app: &AppType) -> Result<(), String> {
     // 新版自己接上时写的占位符不算遗留物（比如重启更新时没来得及分离）。
     let placeholder = !mode.attached && state.proxy_service.live_has_proxy_placeholder(app);
     let legacy = had_backup || placeholder;
+    if !legacy
+        && *app == AppType::Codex
+        && crate::product_policy::active()
+        && platform_codex_route(&mode)?
+    {
+        // The account dispatcher checks the saved user, key and live file
+        // before reattaching. Do not fall back to another provider here.
+        return Ok(());
+    }
     let enabled = if *app == AppType::ClaudeDesktop {
         // 旧版按卡片决定 Desktop 走不走路由：直连指针是模型映射卡就是在用路由。只在第一次
         // （模式还没有值）时看。

@@ -987,6 +987,8 @@ fn resolve_plugin_runtime<T>(
 
 #[cfg(target_os = "macos")]
 async fn launch_macos(
+    state: &crate::store::AppState,
+    platform: &crate::aihubmix::Platform,
     language: &str,
     plugins: bool,
     restart: bool,
@@ -1013,6 +1015,7 @@ async fn launch_macos(
     if let Some(result) = installation.check(restart).await? {
         return Ok(result);
     }
+    crate::mode::controller::prepare_codex_launch(state, platform).await?;
     installation.launch(language, plugins, restart).await
 }
 
@@ -1047,13 +1050,12 @@ pub async fn copy_codex_desktop_installation(
 #[tauri::command]
 pub async fn launch_codex_desktop(
     state: tauri::State<'_, crate::store::AppState>,
+    platform: tauri::State<'_, crate::aihubmix::Platform>,
     language: String,
     plugins: bool,
     executable_path: Option<String>,
     restart: Option<bool>,
 ) -> Result<LaunchOutcome, String> {
-    #[cfg(not(target_os = "windows"))]
-    let _ = &state;
     #[cfg(not(any(target_os = "macos", target_os = "windows")))]
     let _ = restart;
     let _guard = gate()
@@ -1065,11 +1067,18 @@ pub async fn launch_codex_desktop(
         return Err("不支持的语言设置".into());
     }
     #[cfg(target_os = "macos")]
-    let result = launch_macos(&language, plugins, restart.unwrap_or(false)).await?;
+    let result = launch_macos(
+        state.inner(),
+        platform.inner(),
+        &language,
+        plugins,
+        restart.unwrap_or(false),
+    )
+    .await?;
     #[cfg(any(target_os = "windows", target_os = "linux"))]
     let result = crate::codex_desktop_platform::launch(
-        #[cfg(target_os = "windows")]
         state.inner(),
+        platform.inner(),
         &language,
         plugins,
         executable_path.as_deref(),

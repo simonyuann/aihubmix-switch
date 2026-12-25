@@ -30,12 +30,9 @@ fn compatible(app: &AppType, platform: &str) -> bool {
         _ => matches!(platform, "openai" | "openai_chat" | "anthropic"),
     }
 }
-fn needs_local_route(app: &AppType, official: bool) -> bool {
-    !official
-        && matches!(
-            app,
-            AppType::Claude | AppType::Codex | AppType::ClaudeDesktop
-        )
+// Platform Codex cards have a separate user-selectable connection mode.
+fn requires_local_route(app: &AppType, official: bool) -> bool {
+    !official && matches!(app, AppType::Claude | AppType::ClaudeDesktop)
 }
 
 fn service_id(app: &str, user: i64, group: i64) -> String {
@@ -115,6 +112,65 @@ fn eligible_key(key: &Value, group_id: i64, key_id: i64) -> bool {
             chrono::DateTime::parse_from_rfc3339(expiry).is_ok_and(|t| t.timestamp() > now() as i64)
         })
 }
+/// Switching transport must work while the network is down. Keep only the
+/// latest verified status of the local bindings, never a second copy of a key.
+#[derive(Default)]
+pub(super) struct CodexBindingChecks {
+    // (account-scoped provider ID, key ID) -> valid-until timestamp, or zero for revoked.
+    until: std::collections::BTreeMap<(String, i64), i64>,
+}
+
+impl CodexBindingChecks {
+    fn refresh(&mut self, settings: &Settings, user: i64, groups: &[Value], keys: &Value) {
+        self.until.clear();
+        let prefix = format!(
+            "{}-service-",
+            crate::product_policy::provider_id("codex", user)
+        );
+        for (id, &key_id) in &settings.service_key_ids {
+            let Some(group) = id.strip_prefix(&prefix).and_then(|v| v.parse::<i64>().ok()) else {
+                continue;
+            };
+            let eligible = keys
+                .as_array()
+                .into_iter()
+                .flatten()
+                .find(|k| eligible_key(k, group, key_id))
+                .filter(|_| groups.iter().any(|g| g["id"].as_i64() == Some(group)));
+            let until = eligible.map_or(0, |key| {
+                key["expiresAt"]
+                    .as_str()
+                    .and_then(|v| chrono::DateTime::parse_from_rfc3339(v).ok())
+                    .map_or(i64::MAX, |expiry| expiry.timestamp())
+            });
+            self.until.insert((id.clone(), key_id), until);
+        }
+    }
+
+    pub(super) fn check(&self, settings: &Settings, user: i64, id: &str) -> Result<()> {
+        let prefix = format!(
+            "{}-service-",
+            crate::product_policy::provider_id("codex", user)
+        );
+        if !id.starts_with(&prefix) {
+            return Ok(());
+        }
+        let key = settings
+            .service_key_ids
+            .get(id)
+            .filter(|&&key| key > 0)
+            .ok_or("当前分组已解绑，请先重新设置 API Key")?;
+        if self
+            .until
+            .get(&(id.to_owned(), *key))
+            .is_some_and(|&expiry| expiry <= now() as i64)
+        {
+            return Err("当前分组的 API Key 不可用，请先重新设置".into());
+        }
+        Ok(())
+    }
+}
+
 fn has_group_key(keys: &Value, group: i64) -> bool {
     keys.as_array()
         .into_iter()
@@ -354,6 +410,26 @@ pub(super) async fn dispatch(
         .account
         .user_id
         .ok_or("请先登录账号")?;
+    if command == "set-codex-connection" {
+        if app != AppType::Codex {
+            return Err("请先选择 Codex".into());
+        }
+        let direct = input["direct"].as_bool().ok_or("请选择 Codex 连接方式")?;
+        let expected = match input.get("providerId") {
+            Some(Value::String(id)) => Some(id.as_str()),
+            Some(Value::Null) => None,
+            _ => return Err("请刷新当前 Codex 分组".into()),
+        };
+        let binding = expected.map_or(Ok(()), |id| {
+            backend
+                .codex_bindings
+                .check(&backend.store.settings, user, id)
+        });
+        let changed =
+            crate::mode::controller::set_codex_connection(state, user, expected, direct, binding)
+                .await?;
+        return Ok(json!({"restartRequired":changed}));
+    }
     if matches!(command, "tool-image-models" | "set-tool-image-model") {
         let group = input["groupId"]
             .as_i64()
@@ -413,6 +489,11 @@ pub(super) async fn dispatch(
                 }
             }
         };
+        if app == AppType::Codex && !keys_unavailable {
+            backend
+                .codex_bindings
+                .refresh(&backend.store.settings, user, &groups, &keys);
+        }
         if command == "create-tool-card" {
             let group_id = input["groupId"].as_i64().ok_or("请选择平台分组")?;
             if !groups.iter().any(|g| g["id"].as_i64() == Some(group_id)) {
@@ -593,9 +674,13 @@ pub(super) async fn dispatch(
             crate::mode::current::Purpose::InUse,
         )
         .map_err(|e| e.to_string())?;
-        return Ok(
-            json!({"cards":cards,"groups":groups,"currentProviderId":current,"warning":warning}),
-        );
+        let mut result =
+            json!({"cards":cards,"groups":groups,"currentProviderId":current,"warning":warning});
+        if app == AppType::Codex {
+            result["codexDirect"] =
+                json!(crate::mode::current::aihub_codex_direct().map_err(|e| e.to_string())?);
+        }
+        return Ok(result);
     }
     let requested_id = string(&input, "providerId");
     let mut id = requested_id.clone();
@@ -799,7 +884,9 @@ pub(super) async fn dispatch(
         save_bound_provider(state, &app, &mut backend.store, provider.clone(), key_id).await?;
     }
     if command == "start-tool-card" {
-        if needs_local_route(&app, official) {
+        if app == AppType::Codex && !official {
+            crate::mode::controller::start_codex_card(state, user, &id).await?;
+        } else if requires_local_route(&app, official) {
             crate::mode::controller::enter_with_route(state, &app, false, Some(&id)).await?;
         } else {
             if crate::mode::current::is_proxy(&app) {
@@ -851,10 +938,39 @@ mod tests {
     use super::*;
 
     #[test]
-    fn platform_codex_routes_uploads_but_official_stays_direct() {
-        assert!(needs_local_route(&AppType::Codex, false));
-        assert!(!needs_local_route(&AppType::Codex, true));
-        assert!(!needs_local_route(&AppType::Gemini, false));
+    fn only_platform_claude_cards_unconditionally_require_the_local_route() {
+        assert!(requires_local_route(&AppType::Claude, false));
+        assert!(requires_local_route(&AppType::ClaudeDesktop, false));
+        assert!(!requires_local_route(&AppType::Claude, true));
+        assert!(!requires_local_route(&AppType::Codex, false));
+        assert!(!requires_local_route(&AppType::Codex, true));
+        assert!(!requires_local_route(&AppType::Gemini, false));
+    }
+
+    #[test]
+    fn codex_connection_never_reactivates_a_known_invalid_or_unbound_key() {
+        let id = service_id("codex", 7, 9);
+        let groups = [json!({"id":9})];
+        let mut settings = Settings::default();
+        let mut checks = CodexBindingChecks::default();
+        assert!(checks.check(&settings, 7, &id).is_err());
+        settings.service_key_ids.insert(id.clone(), 42);
+        assert!(checks.check(&settings, 7, &id).is_ok()); // Existing offline binding.
+        let keys = json!([{"id":42, "groupId":9, "local":false, "status":"active"}]);
+        checks.refresh(&settings, 7, &groups, &keys);
+        assert!(checks.check(&settings, 7, &id).is_ok());
+        for inactive in [
+            json!([]),
+            json!([{"id":42, "groupId":9, "local":false, "status":"disabled"}]),
+        ] {
+            checks.refresh(&settings, 7, &groups, &inactive);
+            assert!(checks.check(&settings, 7, &id).is_err());
+        }
+        checks.refresh(&settings, 7, &[], &keys);
+        assert!(checks.check(&settings, 7, &id).is_err());
+        checks.refresh(&settings, 7, &groups, &keys);
+        settings.service_key_ids.remove(&id);
+        assert!(checks.check(&settings, 7, &id).is_err());
     }
 
     #[tokio::test]

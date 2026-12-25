@@ -35,6 +35,45 @@ fn ensure_backend(slot: &mut Option<service::Backend>) -> Result<&mut service::B
     slot.as_mut().ok_or("平台服务未初始化".into())
 }
 
+async fn resume_bound_codex(
+    state: &crate::store::AppState,
+    backend: &service::Backend,
+) -> Result<(), String> {
+    let settings = &backend.store.settings;
+    let Some(user) = settings
+        .account
+        .user_id
+        .filter(|&id| settings.account.logged_in && crate::product_policy::signed_in_as(id))
+    else {
+        return Ok(());
+    };
+    crate::mode::controller::resume_codex_route(state, user, |id| {
+        backend.codex_bindings.check(settings, user, id)
+    })
+    .await
+}
+
+impl Platform {
+    /// A lightweight startup destroys the webview, so it cannot rely on the
+    /// frontend to verify its session. Normal launches reuse the account lock
+    /// and the existing session without making another network request.
+    pub(crate) async fn restore_codex(
+        &self,
+        state: &crate::store::AppState,
+        tray_startup: bool,
+    ) -> Result<(), String> {
+        let mut guard = self.backend.lock().await;
+        let backend = ensure_backend(&mut guard)?;
+        if tray_startup && !crate::product_policy::authenticated() {
+            if !backend.store.settings.account.logged_in {
+                return Ok(());
+            }
+            backend.dispatch("session", Value::Null).await?;
+        }
+        resume_bound_codex(state, backend).await
+    }
+}
+
 pub fn legacy_dir() -> std::path::PathBuf {
     dirs::data_dir()
         .unwrap_or_else(crate::config::get_app_config_dir)
@@ -135,6 +174,7 @@ pub async fn aihubmix_dispatch(
     if matches!(
         command.as_str(),
         "tool-cards"
+            | "set-codex-connection"
             | "tool-image-models"
             | "set-tool-image-model"
             | "create-tool-card"
@@ -283,6 +323,11 @@ pub async fn aihubmix_dispatch(
                 } else {
                     None
                 };
+                // A platform route must wait for account verification in both
+                // modes. Keep the account lock through the local write.
+                if let Err(error) = resume_bound_codex(app_state.inner(), backend).await {
+                    log::warn!("Codex 路由恢复失败: {}", crate::error_for_log(&error));
+                }
                 migrate_codex_for_user(app_state.inner().clone(), user, client);
             }
         }

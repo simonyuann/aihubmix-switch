@@ -424,10 +424,17 @@ pub fn commit_target(
         crate::settings::set_current_provider(&app_type, None)?;
     }
     // 模式、写入记录和 Stack 模型在同一次状态文件写入里落定。
-    if target.state.is_some() || target.written.is_some() || target.stack.is_some() {
+    if target.state.is_some()
+        || target.written.is_some()
+        || target.stack.is_some()
+        || target.aihub_codex_direct.is_some()
+    {
         let mut route_changed = false;
         state::update(store, |live| {
             let entry = live.apps.entry(app.to_string()).or_default();
+            if let Some(direct) = target.aihub_codex_direct.filter(|_| app == "codex") {
+                entry.aihub_codex_direct = direct;
+            }
             if let Some(mode) = &target.state {
                 route_changed |= entry.mode != mode.mode
                     || entry.attached != mode.attached

@@ -1489,6 +1489,7 @@ pub fn run() {
             crate::app_update::spawn_background_loop(app.handle().clone());
 
             // 异常退出恢复 + 代理状态自动恢复
+            let tray_only_start = crate::settings::get_settings().lightweight_mode && !startup_deeplink;
             let app_handle = app.handle().clone();
             tauri::async_runtime::spawn(async move {
                 let state = app_handle.state::<AppState>();
@@ -1516,8 +1517,6 @@ pub fn run() {
                 {
                     log::warn!("清理旧版 agy 启动器失败: {e}");
                 }
-                // 启动流程走完：托盘这时才开始报「路由服务没在运行」，并记下退回直连的应用。
-                crate::tray::mark_startup_settled(&app_handle);
                 // Windows 上 AGY 扫描 skills 目录会跳过目录联接/符号链接，后台把存量链接修复为真实目录。
                 #[cfg(windows)]
                 {
@@ -1548,6 +1547,18 @@ pub fn run() {
                 });
 
                 }
+                // In lightweight mode the webview is destroyed. Verify the
+                // saved session here only if a platform route needs restoring.
+                if tray_only_start {
+                    let mode = crate::mode::current::mode_state(&crate::app_config::AppType::Codex);
+                    if mode.is_proxy() && mode.proxy_route.as_deref().is_some_and(product_policy::reserved_platform_id) {
+                        let platform = app_handle.state::<aihubmix::Platform>();
+                        if let Err(error) = platform.restore_codex(&state, true).await {
+                            log::warn!("托盘启动恢复 Codex 路由失败: {}", crate::error_for_log(&error));
+                        }
+                    }
+                }
+                crate::tray::mark_startup_settled(&app_handle);
                 // Backup and log maintenance can hold the database lock for a
                 // long time. Keep disk work off both the UI and async workers.
                 // The first interval tick runs startup maintenance; later ticks
@@ -1649,7 +1660,7 @@ pub fn run() {
                 // 上次退出时在轻量模式 / 开了静默启动：照旧只留托盘。由深链接冷启动的要给用户看
                 // 导入对话框，两种都按正常启动处理：上面 get_current 已经显示过窗口，在 Windows /
                 // Linux 上是同步显示的，这里再 hide 就会把导入对话框藏起来。
-                if settings.lightweight_mode && !startup_deeplink {
+                if tray_only_start {
                     if let Err(e) = crate::lightweight::enter_lightweight_mode(app.handle()) {
                         log::error!("启动时恢复轻量模式失败: {e}");
                     } else {

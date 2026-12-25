@@ -32,6 +32,10 @@ pub fn mode_state(app: &AppType) -> ModeState {
     })
 }
 
+pub(crate) fn aihub_codex_direct() -> Result<bool, AppError> {
+    state::aihub_codex_direct(&DeviceStore::for_device())
+}
+
 pub fn is_proxy(app: &AppType) -> bool {
     mode_state(app).is_proxy()
 }

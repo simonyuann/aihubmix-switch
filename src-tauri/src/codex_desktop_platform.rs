@@ -221,6 +221,8 @@ pub(crate) fn listener_owned_by(port: u16, pid: u32) -> bool {
 
 #[cfg(target_os = "linux")]
 pub(crate) async fn launch(
+    state: &crate::store::AppState,
+    platform: &crate::aihubmix::Platform,
     language: &str,
     plugins: bool,
     executable_path: Option<&str>,
@@ -253,6 +255,7 @@ pub(crate) async fn launch(
     }
     let exe = std::path::Path::new(&desktop.executable_path);
     let root = exe.parent().ok_or("无法启动 Codex Desktop")?;
+    crate::mode::controller::prepare_codex_launch(state, platform).await?;
     let mut command = tokio::process::Command::new(exe);
     crate::codex_desktop::add_codex_proxy_exceptions(&mut command);
     command
@@ -817,6 +820,7 @@ fn windows_desktop_profile(install: &WindowsInstall) -> Result<PathBuf, String> 
 #[cfg(target_os = "windows")]
 pub(crate) async fn launch(
     state: &crate::store::AppState,
+    platform: &crate::aihubmix::Platform,
     language: &str,
     plugins: bool,
     executable_path: Option<&str>,
@@ -858,7 +862,7 @@ pub(crate) async fn launch(
         (plugins, None)
     };
     installation.plugin_path = plugin_path;
-    crate::mode::controller::attach_codex_upload_route(state)
+    crate::mode::controller::prepare_codex_launch(state, platform)
         .await
         .map_err(|_| "无法准备 Codex 上传代理，请检查代理设置后重试。")?;
     installation.launch(language, plugins, restart).await
