@@ -16,7 +16,7 @@ interface RawTrayNavigation {
   app?: string;
   section?: string;
   intent?: string;
-  providerId?: string;
+  providerId?: unknown;
 }
 
 export function parseTrayNavigation(
@@ -31,7 +31,9 @@ export function parseTrayNavigation(
     raw.intent === "needsRoute" || raw.intent === "add"
       ? raw.intent
       : undefined;
-  if (intent === "needsRoute" && !raw.providerId) return { app };
+  if (typeof raw.providerId !== "string" || !raw.providerId.trim()) {
+    return intent === "needsRoute" ? { app } : { app, intent };
+  }
   return { app, intent, providerId: raw.providerId };
 }
 

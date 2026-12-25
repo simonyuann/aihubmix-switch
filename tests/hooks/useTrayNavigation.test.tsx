@@ -53,6 +53,25 @@ describe("parseTrayNavigation", () => {
       { app: "codex" },
     );
   });
+
+  it("drops invalid provider IDs without redirecting other tray intents", () => {
+    for (const providerId of [null, "", "  ", 42, true, {}, ["id"]]) {
+      const raw = { app: "codex", intent: "needsRoute", providerId };
+      expect(parseTrayNavigation(raw)).toStrictEqual({ app: "codex" });
+      expect(parseTrayNavigation({ ...raw, intent: "add" })).toEqual({
+        app: "codex",
+        intent: "add",
+      });
+      expect(parseTrayNavigation({ ...raw, section: "routing" })).toStrictEqual({
+        section: "routing",
+      });
+    }
+  });
+
+  it("keeps a nonblank provider ID intact", () => {
+    const raw = { app: "codex", intent: "needsRoute", providerId: "team:a b" };
+    expect(parseTrayNavigation(raw)).toStrictEqual(raw);
+  });
 });
 
 describe("useTrayNavigation", () => {
