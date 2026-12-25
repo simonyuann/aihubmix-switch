@@ -92,11 +92,11 @@ impl HttpTransfer {
     }
 
     fn too_large_error(&self, max_bytes: usize) -> AppError {
-        let max_mb = max_bytes / 1024 / 1024;
+        let limit = super::size_label(max_bytes as u64);
         AppError::localized(
             self.too_large,
-            format!("{} 响应体超过上限（{max_mb} MB）", self.service),
-            format!("{} response body exceeds limit ({max_mb} MB)", self.service),
+            format!("{} 响应体超过上限（{limit}）", self.service),
+            format!("{} response body exceeds limit ({limit})", self.service),
         )
     }
 
@@ -210,6 +210,7 @@ mod tests {
     #[test]
     fn transfer_timeout_grows_with_payload_size() {
         assert_eq!(transfer_timeout(0), Duration::from_secs(300));
+        assert_eq!(TRANSFER_IDLE_TIMEOUT, Duration::from_secs(120));
         // #8428: a ~90 MiB skills.zip took ~927 s at ~99 KiB/s; the budget must
         // cover it with room to spare instead of cutting off at 300 s.
         let skills_zip = transfer_timeout(94_218_061);
@@ -233,6 +234,35 @@ mod tests {
             Ok::<_, io::Error>(Bytes::from_static(b"ab")),
             Ok(Bytes::from_static(b"cd")),
         ]))
+    }
+
+    #[tokio::test]
+    async fn manifest_wire_limit_bounds_unannounced_bytes_and_reports_small_limits() {
+        let meta = super::super::ArtifactMeta {
+            sha256: String::new(),
+            size: 3,
+        };
+        let limit = meta.download_limit("db.sql").unwrap();
+        let response = |length| {
+            let stream = stream::iter([Ok::<_, io::Error>(Bytes::from(vec![0; length]))]);
+            Response::from(http::Response::new(Body::wrap_stream(stream)))
+        };
+        let (data, _) = TRANSFER
+            .read_response(response(limit), limit, status_error)
+            .await
+            .unwrap()
+            .unwrap();
+        assert_eq!(data.len(), limit);
+        let err = TRANSFER
+            .read_response(response(limit + 1), limit, status_error)
+            .await
+            .unwrap_err();
+        let AppError::Localized { key, zh, en } = err else {
+            panic!("expected a localized size error")
+        };
+        assert_eq!(key, "test.response_too_large");
+        let exact = format!("{limit} B");
+        assert!(zh.contains(&exact) && en.contains(&exact));
     }
 
     #[tokio::test]

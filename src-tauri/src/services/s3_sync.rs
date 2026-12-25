@@ -15,11 +15,10 @@ use crate::settings::{update_s3_sync_status, S3SyncSettings, WebDavSyncStatus};
 use super::sync_protocol::{
     apply_snapshot, build_local_snapshot, decrypt_artifact_from_download,
     encrypt_artifact_for_upload, inspect_remote_encryption, localized,
-    persist_sync_success_best_effort, sha256_hex, validate_artifact_size_limit,
-    validate_download_against_remote_encryption, validate_manifest_compat,
-    validate_upload_against_remote_encryption, verify_artifact, ArtifactMeta, RemoteLayout,
-    SyncManifest, DB_COMPAT_VERSION, MAX_MANIFEST_BYTES, MAX_SYNC_DOWNLOAD_BYTES, PROTOCOL_VERSION,
-    REMOTE_DB_SQL, REMOTE_MANIFEST, REMOTE_SKILLS_ZIP,
+    persist_sync_success_best_effort, sha256_hex, validate_download_against_remote_encryption,
+    validate_manifest_compat, validate_upload_against_remote_encryption, verify_artifact,
+    ArtifactMeta, RemoteLayout, SyncManifest, DB_COMPAT_VERSION, MAX_MANIFEST_BYTES,
+    PROTOCOL_VERSION, REMOTE_DB_SQL, REMOTE_MANIFEST, REMOTE_SKILLS_ZIP,
 };
 
 // ─── Public API ──────────────────────────────────────────────
@@ -215,10 +214,10 @@ async fn download_and_verify(
             format!("Manifest missing artifact: {artifact_name}"),
         )
     })?;
-    validate_artifact_size_limit(artifact_name, meta.size)?;
+    let max_bytes = meta.download_limit(artifact_name)?;
 
     let key = s3_key(settings, artifact_name);
-    let (bytes, _) = s3::get_object(creds, &key, MAX_SYNC_DOWNLOAD_BYTES)
+    let (bytes, _) = s3::get_object(creds, &key, max_bytes)
         .await?
         .ok_or_else(|| {
             localized(

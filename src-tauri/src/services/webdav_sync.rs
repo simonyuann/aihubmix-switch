@@ -18,11 +18,10 @@ use crate::settings::{update_webdav_sync_status, WebDavSyncSettings, WebDavSyncS
 use super::sync_protocol::{
     apply_snapshot, build_local_snapshot, decrypt_artifact_from_download,
     effective_db_compat_version, encrypt_artifact_for_upload, inspect_remote_encryption, localized,
-    persist_sync_success_best_effort, sha256_hex, validate_artifact_size_limit,
-    validate_download_against_remote_encryption, validate_manifest_compat,
-    validate_upload_against_remote_encryption, verify_artifact, ArtifactMeta, RemoteLayout,
-    SyncManifest, DB_COMPAT_VERSION, MAX_MANIFEST_BYTES, MAX_SYNC_DOWNLOAD_BYTES, PROTOCOL_VERSION,
-    REMOTE_DB_SQL, REMOTE_MANIFEST, REMOTE_SKILLS_ZIP,
+    persist_sync_success_best_effort, sha256_hex, validate_download_against_remote_encryption,
+    validate_manifest_compat, validate_upload_against_remote_encryption, verify_artifact,
+    ArtifactMeta, RemoteLayout, SyncManifest, DB_COMPAT_VERSION, MAX_MANIFEST_BYTES,
+    PROTOCOL_VERSION, REMOTE_DB_SQL, REMOTE_MANIFEST, REMOTE_SKILLS_ZIP,
 };
 
 /// Content type for the manifest PUT. Some WebDAV servers (e.g. CSTCloud
@@ -272,18 +271,16 @@ async fn download_and_verify(
             format!("Manifest missing artifact: {artifact_name}"),
         )
     })?;
-    validate_artifact_size_limit(artifact_name, meta.size)?;
+    let max_bytes = meta.download_limit(artifact_name)?;
 
     let url = remote_file_url(settings, layout, artifact_name)?;
-    let (bytes, _) = get_bytes(&url, auth, MAX_SYNC_DOWNLOAD_BYTES)
-        .await?
-        .ok_or_else(|| {
-            localized(
-                "webdav.sync.remote_missing_artifact",
-                format!("远端缺少 artifact 文件: {artifact_name}"),
-                format!("Remote artifact file missing: {artifact_name}"),
-            )
-        })?;
+    let (bytes, _) = get_bytes(&url, auth, max_bytes).await?.ok_or_else(|| {
+        localized(
+            "webdav.sync.remote_missing_artifact",
+            format!("远端缺少 artifact 文件: {artifact_name}"),
+            format!("Remote artifact file missing: {artifact_name}"),
+        )
+    })?;
 
     // Decrypt if encrypted and key is configured
     let bytes =

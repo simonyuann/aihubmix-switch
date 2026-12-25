@@ -34,9 +34,6 @@ pub(crate) const REMOTE_MANIFEST: &str = "manifest.json";
 pub(crate) const MAX_DEVICE_NAME_LEN: usize = 64;
 pub(crate) const MAX_MANIFEST_BYTES: usize = 1024 * 1024;
 pub(crate) const MAX_SYNC_ARTIFACT_BYTES: u64 = 512 * 1024 * 1024;
-/// Download size cap allowing for encryption framing overhead on top of [`MAX_SYNC_ARTIFACT_BYTES`].
-pub(crate) const MAX_SYNC_DOWNLOAD_BYTES: usize =
-    MAX_SYNC_ARTIFACT_BYTES as usize + sync_crypto::ENCRYPTION_OVERHEAD;
 
 // ─── Sync operation lock ────────────────────────────────────
 
@@ -311,6 +308,15 @@ pub(crate) struct ArtifactMeta {
     pub size: u64,
 }
 
+impl ArtifactMeta {
+    /// All supported layouts verify the exact plaintext size after opening the body.
+    /// Even without manifest encryption metadata, allow the full framing overhead.
+    pub(crate) fn download_limit(&self, name: &str) -> Result<usize, AppError> {
+        validate_snapshot_size(name, self.size, MAX_SYNC_ARTIFACT_BYTES)?;
+        Ok(self.size as usize + sync_crypto::ENCRYPTION_OVERHEAD)
+    }
+}
+
 pub(crate) struct LocalSnapshot {
     pub db_sql: Vec<u8>,
     pub skills_zip: Vec<u8>,
@@ -500,16 +506,22 @@ pub(crate) fn validate_manifest_compat(
 
 // ─── Artifact verification ───────────────────────────────────
 
-pub(crate) fn validate_artifact_size_limit(artifact_name: &str, size: u64) -> Result<(), AppError> {
-    if size > MAX_SYNC_ARTIFACT_BYTES {
-        let max_mb = MAX_SYNC_ARTIFACT_BYTES / 1024 / 1024;
+fn size_label(bytes: u64) -> String {
+    const MIB: u64 = 1024 * 1024;
+    if bytes % MIB == 0 {
+        format!("{} MB", bytes / MIB)
+    } else {
+        format!("{bytes} B")
+    }
+}
+
+fn validate_snapshot_size(artifact_name: &str, size: u64, max_bytes: u64) -> Result<(), AppError> {
+    if size > max_bytes {
+        let limit = size_label(max_bytes);
         return Err(localized(
             "sync.artifact_too_large",
-            format!("artifact {artifact_name} 超过下载上限（{} MB）", max_mb),
-            format!(
-                "Artifact {artifact_name} exceeds download limit ({} MB)",
-                max_mb
-            ),
+            format!("artifact {artifact_name} 超过下载上限（{limit}）"),
+            format!("Artifact {artifact_name} exceeds download limit ({limit})"),
         ));
     }
     Ok(())
@@ -892,18 +904,66 @@ mod tests {
     }
 
     #[test]
-    fn validate_artifact_size_limit_rejects_oversized_artifacts() {
-        let err = validate_artifact_size_limit("skills.zip", MAX_SYNC_ARTIFACT_BYTES + 1)
-            .expect_err("artifact larger than limit should be rejected");
-        assert!(
-            err.to_string().contains("too large") || err.to_string().contains("超过"),
-            "unexpected error: {err}"
-        );
+    fn download_limit_rejects_oversized_artifacts_before_adding_framing() {
+        for size in [MAX_SYNC_ARTIFACT_BYTES + 1, u64::MAX] {
+            assert!(matches!(
+                artifact("hash", size).download_limit(REMOTE_SKILLS_ZIP),
+                Err(AppError::Localized {
+                    key: "sync.artifact_too_large",
+                    ..
+                })
+            ));
+        }
     }
 
     #[test]
-    fn validate_artifact_size_limit_accepts_limit_boundary() {
-        assert!(validate_artifact_size_limit("skills.zip", MAX_SYNC_ARTIFACT_BYTES).is_ok());
+    fn download_limit_uses_plaintext_size_and_fixed_framing_for_all_layouts() {
+        for (layout, version) in [
+            (RemoteLayout::Current, Some(DB_COMPAT_VERSION)),
+            (RemoteLayout::Legacy, None),
+            (RemoteLayout::Legacy, Some(LEGACY_DB_COMPAT_VERSION)),
+            (RemoteLayout::Legacy, Some(DB_COMPAT_VERSION)),
+        ] {
+            let mut manifest = manifest_with(PROTOCOL_FORMAT, PROTOCOL_VERSION, version);
+            validate_manifest_compat(&manifest, layout).unwrap();
+            for size in [0, 7, MAX_SYNC_ARTIFACT_BYTES] {
+                manifest.artifacts.get_mut(REMOTE_DB_SQL).unwrap().size = size;
+                let budget = manifest.artifacts[REMOTE_DB_SQL]
+                    .download_limit(REMOTE_DB_SQL)
+                    .unwrap();
+                assert_eq!(budget, size as usize + sync_crypto::ENCRYPTION_OVERHEAD);
+            }
+        }
+    }
+
+    #[test]
+    fn legacy_artifact_size_is_required_even_without_version_or_encryption_metadata() {
+        let legacy = manifest_with(PROTOCOL_FORMAT, PROTOCOL_VERSION, None);
+        let mut json = serde_json::to_value(&legacy).unwrap();
+        assert!(json.get("dbCompatVersion").is_none() && json.get("encryption").is_none());
+        let parsed: SyncManifest = serde_json::from_value(json.clone()).unwrap();
+        validate_manifest_compat(&parsed, RemoteLayout::Legacy).unwrap();
+        json["artifacts"][REMOTE_DB_SQL]
+            .as_object_mut()
+            .unwrap()
+            .remove("size");
+        assert!(serde_json::from_value::<SyncManifest>(json).is_err());
+    }
+
+    #[test]
+    fn download_timeout_tracks_the_wire_budget_at_the_throughput_boundary() {
+        let boundary = 16 * 1024 - sync_crypto::ENCRYPTION_OVERHEAD as u64;
+        for (size, secs) in [
+            (0, 300),
+            (boundary - 1, 300),
+            (boundary, 301),
+            (boundary + 1, 301),
+        ] {
+            let budget = artifact("hash", size)
+                .download_limit(REMOTE_DB_SQL)
+                .unwrap();
+            assert_eq!(transfer::transfer_timeout(budget as u64).as_secs(), secs);
+        }
     }
 
     #[test]
@@ -949,8 +1009,13 @@ mod tests {
             encrypt_artifact_for_upload(b"plain sql".to_vec(), "application/sql", "   ").unwrap();
         assert_eq!(bytes, b"plain sql");
         assert_eq!(mime, "application/sql");
-        let opened = decrypt_artifact_from_download(bytes, "", "db.sql").unwrap();
-        assert_eq!(opened, b"plain sql");
+        let meta = artifact(&sha256_hex(&bytes), bytes.len() as u64);
+        assert!(bytes.len() <= meta.download_limit(REMOTE_DB_SQL).unwrap());
+        for key in ["", "configured-later"] {
+            let opened = decrypt_artifact_from_download(bytes.clone(), key, "db.sql").unwrap();
+            verify_artifact(&opened, REMOTE_DB_SQL, &meta).unwrap();
+            assert_eq!(opened, b"plain sql");
+        }
     }
 
     #[test]
@@ -962,7 +1027,18 @@ mod tests {
         assert!(sync_crypto::is_encrypted(&bytes));
         assert_ne!(bytes, b"secret sql");
 
+        // Legacy manifests can lack encryption metadata. Detection uses the body.
+        let mut legacy = manifest_with(PROTOCOL_FORMAT, PROTOCOL_VERSION, None);
+        legacy.artifacts.insert(
+            REMOTE_DB_SQL.to_string(),
+            artifact(&sha256_hex(b"secret sql"), b"secret sql".len() as u64),
+        );
+        validate_manifest_compat(&legacy, RemoteLayout::Legacy).unwrap();
+        validate_download_against_remote_encryption(&legacy, "my-key").unwrap();
+        let meta = &legacy.artifacts[REMOTE_DB_SQL];
+        assert_eq!(bytes.len(), meta.download_limit(REMOTE_DB_SQL).unwrap());
         let opened = decrypt_artifact_from_download(bytes, "my-key", "db.sql").unwrap();
+        verify_artifact(&opened, REMOTE_DB_SQL, meta).unwrap();
         assert_eq!(opened, b"secret sql");
     }
 
