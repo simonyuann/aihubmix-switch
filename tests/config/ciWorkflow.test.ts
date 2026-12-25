@@ -1,4 +1,4 @@
-import { readFileSync } from "node:fs";
+import { readdirSync, readFileSync } from "node:fs";
 import path from "node:path";
 import { describe, expect, it } from "vitest";
 import { parse } from "yaml";
@@ -44,6 +44,20 @@ const command = (job: Job, text: string) => {
 };
 
 describe("AIHub Switch continuous integration", () => {
+  it("checks the same single config that each renderer tool discovers", () => {
+    const files = readdirSync(path.resolve(__dirname, "../.."));
+    const { include } = JSON.parse(read("tsconfig.node.json"));
+    for (const tool of ["vite", "vitest"]) {
+      const configs = files.filter((file) =>
+        new RegExp(`^${tool}\\.config\\.[cm]?[jt]s$`).test(file),
+      );
+      expect(configs, tool).toHaveLength(1);
+      expect(include).toContain(configs[0]);
+    }
+    const { scripts } = JSON.parse(read("package.json"));
+    expect(scripts.typecheck).toContain("tsconfig.node.json");
+  });
+
   it("checks pull requests, main and version tags without path filters", () => {
     expect(workflow.on).toHaveProperty("pull_request");
     expect(workflow.on).toHaveProperty("workflow_dispatch");

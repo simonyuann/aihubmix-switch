@@ -13,3 +13,7 @@ Isolated branch `codex/aihub-architecture` from `f836271`. The previous transpor
 Use the repository toolchain and locked dependencies. Run `pnpm typecheck`, `pnpm test:unit` and `pnpm build:renderer` for the renderer. Run `node --experimental-vm-modules --test tests/*.test.mjs tests/node/*.test.mjs` for Node contracts. Run Python unittest discovery for `tests` and `deploy/download-station` with the `test_*.py` pattern.
 
 For native work use `cargo fmt --manifest-path src-tauri/Cargo.toml --all --check`, `cargo clippy --manifest-path src-tauri/Cargo.toml --locked --all-targets -- -D warnings` and `cargo test --manifest-path src-tauri/Cargo.toml --locked`. Set `CC_SWITCH_TEST_HOME`, `HOME`, `USERPROFILE` and `CODEX_HOME` to disposable paths after pinning the toolchain and dependency paths. Use fixture endpoints only. Run native and web suites sequentially on small machines. A successful macOS run does not verify OS-specific Windows and Linux behavior.
+
+### B1. Renderer tooling
+
+The ordinary typecheck passed but checking `tsconfig.node.json` exposed TS2769 in `vitest.config.ts`. Removed three dead configs, enabled checking the real two, and verified the testing runtime with 62 passing Vitest cases across CI and three quota suites. The unmodified Vite build produced the main and tray HTML files. Kept documented `build:desktop` and `dev:web` aliases.

@@ -11,3 +11,7 @@ A package split would touch the whole native application before its shared types
 ## 003. Make boundaries executable
 
 Use the installed TypeScript parser to check local value imports and cross-language registration. Distinguish type-only declarations, dynamic loading and application entrypoints. Check native edges with narrowly scoped contract tests. A static import graph cannot infer macro expansion, emitted Tauri events, dynamic dispatch or all runtime behavior. Pair it with real serializers, fixtures and the existing native suites. Compare runtime dependency cycles at module granularity. Do not grant a permanent blanket exception to historical cycles.
+
+## 004. One discoverable config per renderer tool
+
+The files introduced in `478355f` still referenced `src/renderer` and `src/shared` after the CC-based UI replaced both. No script or project references the former entrypoints. Delete the stale configs instead of pinning the CLI to a second config. Keep Vite's React plugin for the development server and use Vitest's built-in automatic JSX transform. This avoids sharing a Vite 7 plugin instance with Vitest 2's Vite 5 config type. The test and application both use the automatic React runtime. Check both config types in the existing CI typecheck job.
