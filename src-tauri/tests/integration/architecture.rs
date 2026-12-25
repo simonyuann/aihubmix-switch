@@ -194,6 +194,28 @@ fn within(path: &str, owner: &str) -> bool {
             .is_some_and(|s| s.starts_with("::"))
 }
 
+fn reversed_dependencies(files: &Inventory, owner: &str, forbidden: &[&str]) -> Vec<String> {
+    assert!(files.contains_key(owner), "update the rule for {owner}");
+    let mut violations = Vec::new();
+    for (module, (_, paths)) in files.iter().filter(|(m, _)| within(m, owner)) {
+        for path in paths {
+            if !forbidden.iter().any(|target| within(path, target)) {
+                continue;
+            }
+            // Only the tool handlers depend on the desktop framework. Account
+            // synchronization shares state without invoking command handlers.
+            if (within(module, "tooling::ipc") && within(path, "tauri"))
+                || (owner == "commands::official_cards_sync"
+                    && within(path, "commands::account_state"))
+            {
+                continue;
+            }
+            violations.push(format!("{module} -> {path}"));
+        }
+    }
+    violations
+}
+
 #[test]
 fn native_ownership() {
     let files = inventory(&Path::new(env!("CARGO_MANIFEST_DIR")).join("src"));
@@ -213,28 +235,43 @@ fn native_ownership() {
         ),
         ("services::provider::codex_direct", &["commands"]),
         ("services::codex_imagegen", &["commands", "tauri"]),
+        (
+            "proxy::response_representation",
+            &[
+                "proxy::forwarder",
+                "proxy::handlers",
+                "proxy::response_processor",
+            ],
+        ),
+        (
+            "services::sync_protocol",
+            &[
+                "services::s3",
+                "services::s3_sync",
+                "services::webdav",
+                "services::webdav_sync",
+            ],
+        ),
+        ("session_manager::terminal", &["commands", "tauri"]),
+        ("commands::official_cards_sync", &["commands"]),
         ("commands::account_state", &["commands"]),
         ("commands::managed_account", &["commands"]),
-        ("database::usage", &["services", "commands", "tauri"]),
-        ("tooling", &["commands", "services::claude_account"]),
+        (
+            "database::usage",
+            &["services", "commands", "tauri", "proxy"],
+        ),
+        (
+            "usage",
+            &["database", "proxy", "services", "commands", "tauri"],
+        ),
+        (
+            "tooling",
+            &["commands", "tauri", "services::claude_account"],
+        ),
         ("log_safety", &["commands", "services", "proxy", "tauri"]),
         ("network_error", &["commands", "services", "proxy", "tauri"]),
     ] {
-        assert!(files.contains_key(owner), "update the rule for {owner}");
-        for (module, (_, paths)) in files.iter().filter(|(m, _)| within(m, owner)) {
-            for path in paths {
-                let ipc_leak =
-                    owner == "tooling" && !within(module, "tooling::ipc") && within(path, "tauri");
-                if ipc_leak || forbidden.iter().any(|target| within(path, target)) {
-                    violations.push(format!("{module} -> {path}"));
-                }
-            }
-        }
-    }
-    for path in &files["commands::official_cards_sync"].1 {
-        if within(path, "commands") && !within(path, "commands::account_state") {
-            violations.push(format!("commands::official_cards_sync -> {path}"));
-        }
+        violations.extend(reversed_dependencies(&files, owner, forbidden));
     }
     assert!(
         violations.is_empty(),
@@ -274,4 +311,23 @@ fn imports_respect_groups_aliases_and_nested_modules() {
         "commands::account_state_test",
         "commands::account_state"
     ));
+}
+
+#[test]
+fn child_modules_inherit_their_owners_boundaries() {
+    let owner = "commands::official_cards_sync";
+    let submodule = format!("{owner}::sync");
+    let paths = [
+        "commands::account_state::CodexOAuthState",
+        "commands::codex_oauth::login",
+    ]
+    .map(String::from);
+    let files = Inventory::from([
+        (owner.to_string(), Default::default()),
+        (submodule.clone(), (String::new(), paths.into())),
+    ]);
+    assert_eq!(
+        reversed_dependencies(&files, owner, &["commands"]),
+        [format!("{submodule} -> commands::codex_oauth::login")]
+    );
 }
