@@ -614,13 +614,27 @@ fn wallet_fields(user: &Value, owner_id: i64) -> Result<Value> {
     if user["id"].as_i64() != Some(owner_id) {
         return Err("充值账号不匹配，请重新登录".into());
     }
-    // Preserve negative balances. Missing or malformed amounts mean unavailable.
-    let balance = user.get("balance").filter(|amount| amount.is_number());
     Ok(json!({
         "email": string(user, "email"),
-        "balance": balance,
+        "balance": wallet_balance(&user["balance"]),
         "currency": wallet_currency(user),
     }))
+}
+
+fn wallet_balance(value: &Value) -> Option<serde_json::Number> {
+    if let Value::Number(amount) = value {
+        return Some(amount.clone());
+    }
+    // Accept signed decimal text only. Rust validates the sign and decimal point,
+    // and from_f64 rejects overflow. Wallet balances can be negative.
+    let text = value.as_str()?.trim();
+    if !text
+        .bytes()
+        .all(|b| b.is_ascii_digit() || matches!(b, b'.' | b'+' | b'-'))
+    {
+        return None;
+    }
+    serde_json::Number::from_f64(text.parse().ok()?)
 }
 
 // Wallet denomination is independent of the currently supported CNY checkout.
@@ -1230,11 +1244,55 @@ mod wallet_tests {
     }
 
     #[test]
+    fn wallet_converts_plain_decimal_text_to_finite_numbers() {
+        for (raw, expected) in [
+            ("12.30", 12.3),
+            (" -0.125 ", -0.125),
+            ("+0042", 42.0),
+            ("0", 0.0),
+            (".50", 0.5),
+            ("12.", 12.0),
+        ] {
+            let user = json!({"id":42, "balance":raw, "currency":"USD"});
+            let wallet = wallet_fields(&user, 42).unwrap();
+            assert_eq!(wallet["balance"].as_f64(), Some(expected));
+            assert_eq!(wallet["currency"], "USD");
+        }
+    }
+
+    #[test]
+    fn wallet_rejects_non_decimal_text_and_overflow() {
+        let overflow = "9".repeat(400);
+        for raw in [
+            "",
+            " ",
+            ".",
+            "-",
+            "+.",
+            "--2",
+            "1.2.3",
+            "1 2",
+            "1,000",
+            "1e2",
+            "0x10",
+            "0b11",
+            "1_000",
+            "NaN",
+            "inf",
+            "-Infinity",
+            "12 USD",
+            overflow.as_str(),
+        ] {
+            let user = json!({"id":42, "balance":raw});
+            assert_eq!(wallet_fields(&user, 42).unwrap()["balance"], Value::Null);
+        }
+    }
+
+    #[test]
     fn wallet_reports_missing_null_and_malformed_balances_as_unavailable() {
         for user in [
             json!({"id":42}),
             json!({"id":42,"balance":null}),
-            json!({"id":42,"balance":"12.30"}),
             json!({"id":42,"balance":{"amount":12},"email":{}}),
             json!({"id":42,"balance":[]}),
             json!({"id":42,"balance":false}),
