@@ -6,10 +6,9 @@
 //! - Skills 使用统一的 id 主键，支持四应用启用标志
 //! - 实际文件存储在 ~/.aihubmix-switch/skills/，同步到各应用目录
 
-use crate::app_config::{InstalledSkill, SkillApps};
+use crate::app_config::{default_skill_repos, InstalledSkill, SkillApps, SkillRepo};
 use crate::database::{lock_conn, Database};
 use crate::error::AppError;
-use crate::services::skill::SkillRepo;
 use indexmap::IndexMap;
 use rusqlite::params;
 
@@ -306,17 +305,14 @@ impl Database {
             return Ok(0);
         }
 
-        let default_store = crate::services::skill::SkillStore::default();
-        let mut count = 0;
-
-        for repo in &default_store.repos {
+        let repos = default_skill_repos();
+        for repo in &repos {
             self.save_skill_repo(repo)?;
-            count += 1;
             log::info!("初始化默认 Skill 仓库: {}/{}", repo.owner, repo.name);
         }
 
         self.set_setting(INITIALIZED_KEY, "true")?;
-        Ok(count)
+        Ok(repos.len())
     }
 }
 

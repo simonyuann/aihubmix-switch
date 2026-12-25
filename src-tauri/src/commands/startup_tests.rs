@@ -313,7 +313,7 @@ fn remaining_database_commands_yield_during_session_sync_contention() {
     assert!(skill_query!(get_installed_skills).is_empty());
     skill_query!(scan_unmanaged_skills);
     assert!(skill_query!(get_skill_repos).is_empty());
-    let repo = crate::services::skill::SkillRepo {
+    let repo = crate::app_config::SkillRepo {
         host: "github.com".into(),
         owner: "octocat".into(),
         name: "skills".into(),

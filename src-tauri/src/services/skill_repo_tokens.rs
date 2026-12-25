@@ -15,8 +15,9 @@ use std::sync::Mutex;
 use anyhow::{anyhow, Result};
 use serde::{Deserialize, Serialize};
 
+use crate::app_config::GITHUB_HOST;
 use crate::error::format_skill_error;
-use crate::services::skill::{SkillService, GITHUB_HOST};
+use crate::services::skill::SkillService;
 use crate::sync_utils::MutexExt;
 
 const INDEX_FILE: &str = "skill-repo-tokens.json";

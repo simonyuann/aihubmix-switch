@@ -152,6 +152,43 @@ fn normalize_default(default: &Option<String>) -> Option<String> {
 }
 
 #[test]
+fn default_skill_repositories_match_config_and_database_order() {
+    let store = MultiAppConfig::default().skills;
+    assert!(store.skills.is_empty());
+    let coordinates = store
+        .repos
+        .iter()
+        .map(|repo| {
+            assert!(repo.enabled);
+            assert_eq!(repo.host, "github.com");
+            (
+                repo.owner.as_str(),
+                repo.name.as_str(),
+                repo.branch.as_str(),
+            )
+        })
+        .collect::<Vec<_>>();
+    assert_eq!(
+        coordinates,
+        [
+            ("anthropics", "skills", "main"),
+            ("ComposioHQ", "awesome-claude-skills", "master"),
+            ("cexll", "myclaude", "master"),
+            ("JimLiu", "baoyu-skills", "main"),
+        ]
+    );
+
+    let db = Database::memory().unwrap();
+    assert_eq!(db.init_default_skill_repos().unwrap(), 4);
+    let mut expected = store.repos;
+    expected.sort_by(|a, b| (&a.owner, &a.name).cmp(&(&b.owner, &b.name)));
+    assert_eq!(
+        serde_json::to_value(db.get_skill_repos().unwrap()).unwrap(),
+        serde_json::to_value(expected).unwrap()
+    );
+}
+
+#[test]
 fn deleted_default_skill_repo_is_not_restored() {
     let db = Database::memory().expect("create memory db");
 
@@ -172,7 +209,7 @@ fn deleted_default_skill_repo_is_not_restored() {
 #[test]
 fn existing_skill_repo_selection_is_not_supplemented() {
     let db = Database::memory().expect("create memory db");
-    let default_store = crate::services::skill::SkillStore::default();
+    let default_store = crate::app_config::SkillStore::default();
     db.save_skill_repo(&default_store.repos[0])
         .expect("save existing repo");
 

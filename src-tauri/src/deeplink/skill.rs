@@ -3,8 +3,8 @@
 //! Handles importing skill repository configurations via ccswitch:// URLs.
 
 use super::DeepLinkImportRequest;
+use crate::app_config::{default_repo_host, SkillRepo};
 use crate::error::AppError;
-use crate::services::skill::SkillRepo;
 use crate::store::AppState;
 
 /// Import a skill from deep link request
@@ -49,7 +49,7 @@ pub fn import_skill_from_deeplink(
 
     // Create SkillRepo
     let repo = SkillRepo {
-        host: crate::services::skill::GITHUB_HOST.to_string(),
+        host: default_repo_host(),
         owner: owner.clone(),
         name: name.clone(),
         branch,

@@ -1,8 +1,7 @@
+use chrono::{DateTime, Utc};
 use serde::{Deserialize, Serialize};
 use std::collections::HashMap;
 use std::str::FromStr;
-
-use crate::services::skill::SkillStore;
 
 /// 「启用到了哪些应用」的一组开关（Claude Desktop、OpenClaw 不参与）。
 ///
@@ -138,6 +137,85 @@ app_flags!(
     /// Skill 应用启用状态（标记 Skill 应用到哪些客户端）
     SkillApps
 );
+
+/// 仓库配置
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct SkillRepo {
+    /// 仓库主机可以是 `github.com` 或者 GitLab、Gitea、Forgejo 实例
+    /// （可带端口），服务层在下载前探测托管平台。
+    ///
+    /// 主机不参与仓库身份。`skill_repos` 的主键仍是 (owner, name)，
+    /// 所以同一个 owner/name 不能同时存在于两个主机上，后加的会替换先加的。
+    #[serde(default = "default_repo_host")]
+    pub host: String,
+    /// GitHub 用户或组织名。GitLab 分组路径可含 `/`（`group/subgroup`）
+    pub owner: String,
+    /// 仓库名称
+    pub name: String,
+    /// 分支 (默认 "main")
+    pub branch: String,
+    /// 是否启用
+    pub enabled: bool,
+}
+
+/// GitHub 的主机名，也是 `host` 缺省时的取值
+pub(crate) const GITHUB_HOST: &str = "github.com";
+
+pub(crate) fn default_repo_host() -> String {
+    GITHUB_HOST.to_string()
+}
+
+impl SkillRepo {
+    pub fn is_github(&self) -> bool {
+        self.host == GITHUB_HOST
+    }
+}
+
+/// 技能安装状态（旧版兼容）
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct SkillState {
+    /// 是否已安装
+    pub installed: bool,
+    /// 安装时间
+    #[serde(rename = "installedAt")]
+    pub installed_at: DateTime<Utc>,
+}
+
+/// 持久化存储结构（仓库配置）
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct SkillStore {
+    /// directory -> 安装状态（旧版兼容，新版不使用）
+    pub skills: HashMap<String, SkillState>,
+    /// 仓库列表
+    pub repos: Vec<SkillRepo>,
+}
+
+pub(crate) fn default_skill_repos() -> Vec<SkillRepo> {
+    [
+        ("anthropics", "skills", "main"),
+        ("ComposioHQ", "awesome-claude-skills", "master"),
+        ("cexll", "myclaude", "master"),
+        ("JimLiu", "baoyu-skills", "main"),
+    ]
+    .into_iter()
+    .map(|(owner, name, branch)| SkillRepo {
+        host: default_repo_host(),
+        owner: owner.to_string(),
+        name: name.to_string(),
+        branch: branch.to_string(),
+        enabled: true,
+    })
+    .collect()
+}
+
+impl Default for SkillStore {
+    fn default() -> Self {
+        Self {
+            skills: HashMap::new(),
+            repos: default_skill_repos(),
+        }
+    }
+}
 
 /// 已安装的 Skill（v3.10.0+ 统一结构）
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -1157,6 +1235,29 @@ mod tests {
     use serial_test::serial;
     use std::env;
     use std::fs;
+
+    #[test]
+    fn skill_store_preserves_legacy_state_and_only_defaults_missing_hosts() {
+        let mut value = serde_json::json!({
+            "skills": {"demo": {"installed": true, "installedAt": "2025-01-02T03:04:05Z"}},
+            "repos": [
+                {"owner": "one", "name": "demo", "branch": "", "enabled": false},
+                {"host": "git.example.org:8443", "owner": "group/sub", "name": "tools",
+                 "branch": "HEAD", "enabled": true}
+            ]
+        });
+        let store: SkillStore = serde_json::from_value(value.clone()).unwrap();
+        assert!(store.repos[0].is_github());
+        assert!(!store.repos[1].is_github());
+        value["repos"][0]["host"] = serde_json::json!("github.com");
+        assert_eq!(serde_json::to_value(store).unwrap(), value);
+
+        value["repos"][0]["host"] = serde_json::Value::Null;
+        assert!(serde_json::from_value::<SkillStore>(value.clone()).is_err());
+        value["repos"][0].as_object_mut().unwrap().remove("host");
+        value["repos"][0].as_object_mut().unwrap().remove("branch");
+        assert!(serde_json::from_value::<SkillStore>(value).is_err());
+    }
 
     #[test]
     fn app_type_parses_claude_desktop_aliases() {

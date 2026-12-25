@@ -7,7 +7,7 @@
 
 use crate::sync_utils::MutexExt;
 use anyhow::{anyhow, Context, Result};
-use chrono::{DateTime, Utc};
+use chrono::Utc;
 use serde::{Deserialize, Serialize};
 use std::collections::{HashMap, HashSet};
 use std::fs;
@@ -17,7 +17,9 @@ use std::sync::{Arc, Mutex, OnceLock, RwLock, RwLockReadGuard, RwLockWriteGuard}
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 use tokio::time::timeout;
 
-use crate::app_config::{AppType, InstalledSkill, SkillApps, UnmanagedSkill};
+use crate::app_config::{
+    default_repo_host, AppType, InstalledSkill, SkillApps, SkillRepo, UnmanagedSkill, GITHUB_HOST,
+};
 use crate::config::get_app_config_dir;
 use crate::database::Database;
 use crate::error::format_skill_error;
@@ -112,39 +114,6 @@ pub struct DiscoverableSkill {
     pub repo_branch: String,
 }
 
-/// 仓库配置
-#[derive(Debug, Clone, Serialize, Deserialize)]
-pub struct SkillRepo {
-    /// 仓库所在主机：`github.com` 走 GitHub，其余是 GitLab 或 Gitea / Forgejo 实例
-    /// （可带端口），具体是哪种下载前探测一次，见 [`RepoPlatform`]。
-    ///
-    /// 只是仓库的一个属性，不参与身份：`skill_repos` 的主键仍是 (owner, name)，
-    /// 所以同一个 owner/name 不能同时存在于两个主机上，后加的会替换先加的。
-    #[serde(default = "default_repo_host")]
-    pub host: String,
-    /// GitHub 用户/组织名；GitLab 是分组路径，可含 `/`（`group/subgroup`）
-    pub owner: String,
-    /// 仓库名称
-    pub name: String,
-    /// 分支 (默认 "main")
-    pub branch: String,
-    /// 是否启用
-    pub enabled: bool,
-}
-
-/// GitHub 的主机名，也是 `host` 缺省时的取值
-pub const GITHUB_HOST: &str = "github.com";
-
-pub(crate) fn default_repo_host() -> String {
-    GITHUB_HOST.to_string()
-}
-
-impl SkillRepo {
-    pub fn is_github(&self) -> bool {
-        self.host == GITHUB_HOST
-    }
-}
-
 /// 仓库主机跑的是哪种代码托管平台，决定归档下载地址和文档链接的格式。
 ///
 /// 不入库：它是主机的属性，不是仓库的属性，下载前向主机探测一次、按主机记在内存里
@@ -154,63 +123,6 @@ pub(crate) enum RepoPlatform {
     GitHub,
     GitLab,
     Gitea,
-}
-
-/// 技能安装状态（旧版兼容）
-#[derive(Debug, Clone, Serialize, Deserialize)]
-pub struct SkillState {
-    /// 是否已安装
-    pub installed: bool,
-    /// 安装时间
-    #[serde(rename = "installedAt")]
-    pub installed_at: DateTime<Utc>,
-}
-
-/// 持久化存储结构（仓库配置）
-#[derive(Debug, Clone, Serialize, Deserialize)]
-pub struct SkillStore {
-    /// directory -> 安装状态（旧版兼容，新版不使用）
-    pub skills: HashMap<String, SkillState>,
-    /// 仓库列表
-    pub repos: Vec<SkillRepo>,
-}
-
-impl Default for SkillStore {
-    fn default() -> Self {
-        SkillStore {
-            skills: HashMap::new(),
-            repos: vec![
-                SkillRepo {
-                    host: default_repo_host(),
-                    owner: "anthropics".to_string(),
-                    name: "skills".to_string(),
-                    branch: "main".to_string(),
-                    enabled: true,
-                },
-                SkillRepo {
-                    host: default_repo_host(),
-                    owner: "ComposioHQ".to_string(),
-                    name: "awesome-claude-skills".to_string(),
-                    branch: "master".to_string(),
-                    enabled: true,
-                },
-                SkillRepo {
-                    host: default_repo_host(),
-                    owner: "cexll".to_string(),
-                    name: "myclaude".to_string(),
-                    branch: "master".to_string(),
-                    enabled: true,
-                },
-                SkillRepo {
-                    host: default_repo_host(),
-                    owner: "JimLiu".to_string(),
-                    name: "baoyu-skills".to_string(),
-                    branch: "main".to_string(),
-                    enabled: true,
-                },
-            ],
-        }
-    }
 }
 
 /// Skill 卸载结果
