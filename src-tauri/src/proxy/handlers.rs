@@ -12,7 +12,7 @@ use super::{
         decompress_body_with_limit, get_content_encoding, is_supported_content_encoding,
         DecompressError,
     },
-    error_mapper::{get_error_message, map_proxy_error_to_status},
+    error_mapper::get_error_message,
     forwarder::{ActiveConnectionGuard, CodexUpstreamFormat},
     handler_config::{
         claude_stream_usage_event_filter, codex_stream_usage_event_filter, CLAUDE_PARSER_CONFIG,
@@ -2552,8 +2552,8 @@ async fn handle_codex_chat_error_response(
 /// 把转发层（非上游响应）的失败构造成富化的 Codex 错误响应。
 ///
 /// 与 `handle_codex_chat_error_response`（处理上游真实错误响应、复制上游头）不同，
-/// 这里没有上游响应可参照，只产出一个 `application/json` 错误体。状态码走
-/// `map_proxy_error_to_status`，该函数已与 `ProxyError::into_response` 对齐。
+/// 这里没有上游响应可参照，默认产出 `application/json` 错误体。无效状态码在此
+/// 回退到 500，普通 `ProxyError::into_response` 回退到 502。日志始终保留原始值。
 /// 输入超限的 Responses 流式请求通过 `response.failed` 交给 Codex 的压缩恢复逻辑。
 ///
 /// 注意：`endpoint` 经 `endpoint_with_query` 可能携带 query（如 `?beta=true`）并被
@@ -2565,8 +2565,8 @@ fn build_codex_proxy_error_response(
     error: &ProxyError,
     is_stream: bool,
 ) -> Result<axum::response::Response, ProxyError> {
-    let status = axum::http::StatusCode::from_u16(map_proxy_error_to_status(error))
-        .unwrap_or(axum::http::StatusCode::INTERNAL_SERVER_ERROR);
+    let status =
+        StatusCode::from_u16(error.raw_status()).unwrap_or(StatusCode::INTERNAL_SERVER_ERROR);
     let body = codex_proxy_error_json(&ctx.provider.name, &ctx.request_model, endpoint, error);
     let responses_endpoint = matches!(
         endpoint.split('?').next(),
@@ -3822,7 +3822,7 @@ async fn log_forward_error(
 ) {
     use super::usage::logger::UsageLogger;
 
-    let status_code = map_proxy_error_to_status(error);
+    let status_code = error.raw_status();
     let error_message = get_error_message(error);
     let request_id = uuid::Uuid::new_v4().to_string();
 
@@ -4656,13 +4656,10 @@ data: [DONE]\n\n";
         assert_eq!(anthropic["stop_reason"], "end_turn");
     }
 
-    #[tokio::test]
-    async fn reasoning_only_chat_error_records_nonstreaming_usage_once() {
+    async fn codex_test_context() -> (super::ProxyState, super::RequestContext) {
         use crate::mode::stack::StackTarget;
         use crate::provider::Provider;
-        use crate::proxy::{
-            handler_context::RequestContext, hyper_client::ProxyResponse, server::ProxyState,
-        };
+        use crate::proxy::{handler_context::RequestContext, server::ProxyState};
         use serde_json::json;
 
         let state = ProxyState::for_test(Arc::new(Database::memory().unwrap()));
@@ -4682,6 +4679,94 @@ data: [DONE]\n\n";
         )
         .await
         .unwrap();
+        (state, ctx)
+    }
+
+    #[tokio::test]
+    async fn test_map_status_matches_into_response_for_every_variant() {
+        let (_state, ctx) = codex_test_context().await;
+        let cases = [
+            (ProxyError::RequestBodyTooLarge(1024), 413),
+            (ProxyError::DeliveryUnknown, 502),
+            (ProxyError::ResponseBodyTooLarge(1024), 502),
+            (ProxyError::AlreadyRunning, 409),
+            (ProxyError::NotRunning, 503),
+            (ProxyError::BindFailed("bind".into()), 500),
+            (ProxyError::StopTimeout, 500),
+            (ProxyError::StopFailed("stop".into()), 500),
+            (ProxyError::ForwardFailed("forward".into()), 502),
+            (ProxyError::NoAvailableProvider, 503),
+            (ProxyError::AllProvidersCircuitOpen, 503),
+            (ProxyError::NoProvidersConfigured, 503),
+            (ProxyError::MaxRetriesExceeded, 503),
+            (ProxyError::DatabaseError("db".into()), 500),
+            (ProxyError::ConfigError("config".into()), 400),
+            (ProxyError::TransformError("transform".into()), 422),
+            (ProxyError::InvalidRequest("request".into()), 400),
+            (ProxyError::Timeout("timeout".into()), 504),
+            (ProxyError::AuthError("auth".into()), 401),
+            (ProxyError::CodexQuotaProtection("quota".into()), 403),
+            (ProxyError::CodexOfficialLoginPaused, 403),
+            (ProxyError::Internal("internal".into()), 500),
+        ];
+        let upstream = [100, 401, 429, 599, 999]
+            .map(|status| (ProxyError::UpstreamError { status, body: None }, status));
+        for (error, expected) in cases.into_iter().chain(upstream) {
+            assert_eq!(error.raw_status(), expected, "{error:?}");
+            let codex =
+                super::build_codex_proxy_error_response(&ctx, "/responses", &error, false).unwrap();
+            assert_eq!(codex.status().as_u16(), expected, "{error:?}");
+            let label = format!("{error:?}");
+            assert_eq!(error.into_response().status().as_u16(), expected, "{label}");
+        }
+    }
+
+    #[tokio::test]
+    async fn invalid_upstream_status_keeps_raw_log_and_distinct_http_fallbacks() {
+        let (state, ctx) = codex_test_context().await;
+        let upstream = serde_json::json!({"error": {"message": "fixture"}});
+        for status in [0, 99, 1000, u16::MAX] {
+            let error = ProxyError::UpstreamError {
+                status,
+                body: Some(upstream.to_string()),
+            };
+            super::log_forward_error(&state, &ctx, false, &error).await;
+            let rows: i64 = state
+                .db
+                .conn
+                .lock()
+                .unwrap()
+                .query_row(
+                    "SELECT COUNT(*) FROM proxy_request_logs WHERE status_code = ?1",
+                    [i64::from(status)],
+                    |row| row.get(0),
+                )
+                .unwrap();
+            assert_eq!(rows, 1, "raw status {status}");
+
+            let codex =
+                super::build_codex_proxy_error_response(&ctx, "/responses", &error, false).unwrap();
+            assert_eq!(codex.status(), StatusCode::INTERNAL_SERVER_ERROR);
+            let bytes = codex.into_body().collect().await.unwrap().to_bytes();
+            let body: serde_json::Value = serde_json::from_slice(&bytes).unwrap();
+            assert_eq!(body["error"]["upstream_status"], status);
+
+            let generic = error.into_response();
+            assert_eq!(generic.status(), StatusCode::BAD_GATEWAY);
+            let bytes = generic.into_body().collect().await.unwrap().to_bytes();
+            assert_eq!(
+                serde_json::from_slice::<serde_json::Value>(&bytes).unwrap(),
+                upstream
+            );
+        }
+    }
+
+    #[tokio::test]
+    async fn reasoning_only_chat_error_records_nonstreaming_usage_once() {
+        use crate::proxy::hyper_client::ProxyResponse;
+        use serde_json::json;
+
+        let (state, ctx) = codex_test_context().await;
         let chat = json!({"data":{
             "id":"chatcmpl_123", "model":"gpt-test",
             "choices":[{"message":{"role":"assistant","reasoning_content":"thinking","content":"\n"},"finish_reason":"stop"}],

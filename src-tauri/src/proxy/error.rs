@@ -80,103 +80,49 @@ pub enum ProxyError {
     Internal(String),
 }
 
+impl ProxyError {
+    /// 日志保留上游原始值，包括无效状态码。各响应入口单独选择 HTTP 回退值。
+    pub(super) fn raw_status(&self) -> u16 {
+        match self {
+            Self::UpstreamError { status, .. } => *status,
+            Self::ConfigError(_) | Self::InvalidRequest(_) => 400,
+            Self::AuthError(_) => 401,
+            Self::CodexQuotaProtection(_) | Self::CodexOfficialLoginPaused => 403,
+            Self::AlreadyRunning => 409,
+            Self::RequestBodyTooLarge(_) => 413,
+            Self::TransformError(_) => 422,
+            Self::BindFailed(_)
+            | Self::StopTimeout
+            | Self::StopFailed(_)
+            | Self::DatabaseError(_)
+            | Self::Internal(_) => 500,
+            Self::DeliveryUnknown | Self::ForwardFailed(_) | Self::ResponseBodyTooLarge(_) => 502,
+            Self::NotRunning
+            | Self::NoAvailableProvider
+            | Self::AllProvidersCircuitOpen
+            | Self::NoProvidersConfigured
+            | Self::MaxRetriesExceeded => 503,
+            Self::Timeout(_) => 504,
+        }
+    }
+}
+
 impl IntoResponse for ProxyError {
     fn into_response(self) -> Response {
-        let (status, body) = match &self {
-            ProxyError::UpstreamError {
-                status: upstream_status,
-                body: upstream_body,
-            } => {
-                let http_status =
-                    StatusCode::from_u16(*upstream_status).unwrap_or(StatusCode::BAD_GATEWAY);
-
-                // 尝试解析上游响应体为 JSON，如果失败则包装为字符串
-                let error_body = if let Some(body_str) = upstream_body {
-                    if let Ok(json_body) = serde_json::from_str::<serde_json::Value>(body_str) {
-                        // 上游返回的是 JSON，直接透传
-                        json_body
-                    } else {
-                        // 上游返回的不是 JSON，包装为错误消息
-                        json!({
-                            "error": {
-                                "message": body_str,
-                                "type": "upstream_error",
-                            }
-                        })
-                    }
-                } else {
-                    json!({
-                        "error": {
-                            "message": format!("Upstream error (status {})", upstream_status),
-                            "type": "upstream_error",
-                        }
-                    })
-                };
-
-                (http_status, error_body)
-            }
-            _ => {
-                let (http_status, message) = match &self {
-                    ProxyError::AlreadyRunning => (StatusCode::CONFLICT, self.to_string()),
-                    ProxyError::NotRunning => (StatusCode::SERVICE_UNAVAILABLE, self.to_string()),
-                    ProxyError::BindFailed(_) => {
-                        (StatusCode::INTERNAL_SERVER_ERROR, self.to_string())
-                    }
-                    ProxyError::StopTimeout => {
-                        (StatusCode::INTERNAL_SERVER_ERROR, self.to_string())
-                    }
-                    ProxyError::StopFailed(_) => {
-                        (StatusCode::INTERNAL_SERVER_ERROR, self.to_string())
-                    }
-                    ProxyError::DeliveryUnknown | ProxyError::ForwardFailed(_) => {
-                        (StatusCode::BAD_GATEWAY, self.to_string())
-                    }
-                    ProxyError::NoAvailableProvider => {
-                        (StatusCode::SERVICE_UNAVAILABLE, self.to_string())
-                    }
-                    ProxyError::AllProvidersCircuitOpen => {
-                        (StatusCode::SERVICE_UNAVAILABLE, self.to_string())
-                    }
-                    ProxyError::NoProvidersConfigured => {
-                        (StatusCode::SERVICE_UNAVAILABLE, self.to_string())
-                    }
-                    ProxyError::MaxRetriesExceeded => {
-                        (StatusCode::SERVICE_UNAVAILABLE, self.to_string())
-                    }
-                    ProxyError::DatabaseError(_) => {
-                        (StatusCode::INTERNAL_SERVER_ERROR, self.to_string())
-                    }
-                    ProxyError::ConfigError(_) => (StatusCode::BAD_REQUEST, self.to_string()),
-                    ProxyError::TransformError(_) => {
-                        (StatusCode::UNPROCESSABLE_ENTITY, self.to_string())
-                    }
-                    ProxyError::InvalidRequest(_) => (StatusCode::BAD_REQUEST, self.to_string()),
-                    ProxyError::Timeout(_) => (StatusCode::GATEWAY_TIMEOUT, self.to_string()),
-                    ProxyError::AuthError(_) => (StatusCode::UNAUTHORIZED, self.to_string()),
-                    ProxyError::CodexQuotaProtection(_) | ProxyError::CodexOfficialLoginPaused => {
-                        (StatusCode::FORBIDDEN, self.to_string())
-                    }
-                    ProxyError::Internal(_) => {
-                        (StatusCode::INTERNAL_SERVER_ERROR, self.to_string())
-                    }
-                    ProxyError::RequestBodyTooLarge(_) => {
-                        (StatusCode::PAYLOAD_TOO_LARGE, self.to_string())
-                    }
-                    ProxyError::ResponseBodyTooLarge(_) => {
-                        (StatusCode::BAD_GATEWAY, self.to_string())
-                    }
-                    ProxyError::UpstreamError { .. } => unreachable!(),
-                };
-
-                let error_body = json!({
-                    "error": {
-                        "message": message,
-                        "type": "proxy_error",
-                    }
-                });
-
-                (http_status, error_body)
-            }
+        // 普通响应对无效上游状态码返回 502，Codex 转发错误入口保留 500。
+        let status = StatusCode::from_u16(self.raw_status()).unwrap_or(StatusCode::BAD_GATEWAY);
+        let body = match &self {
+            Self::UpstreamError {
+                body: Some(body), ..
+            } => serde_json::from_str::<serde_json::Value>(body)
+                .unwrap_or_else(|_| json!({"error": {"message": body, "type": "upstream_error"}})),
+            Self::UpstreamError { status, body: None } => json!({
+                "error": {
+                    "message": format!("Upstream error (status {status})"),
+                    "type": "upstream_error",
+                }
+            }),
+            _ => json!({"error": {"message": self.to_string(), "type": "proxy_error"}}),
         };
 
         (status, Json(body)).into_response()
@@ -282,6 +228,46 @@ pub fn classify_reqwest_error(error: &reqwest::Error) -> NetworkErrorKind {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[tokio::test]
+    async fn proxy_error_response_preserves_body_contracts() {
+        use http_body_util::BodyExt;
+
+        let local = ProxyError::Timeout("slow".into());
+        let message = local.to_string();
+        let cases = [
+            (
+                local,
+                json!({"error": {"type": "proxy_error", "message": message}}),
+            ),
+            (
+                ProxyError::UpstreamError {
+                    status: 503,
+                    body: Some("busy".into()),
+                },
+                json!({"error": {"type": "upstream_error", "message": "busy"}}),
+            ),
+            (
+                ProxyError::UpstreamError {
+                    status: 0,
+                    body: None,
+                },
+                json!({"error": {"type": "upstream_error", "message": "Upstream error (status 0)"}}),
+            ),
+            (
+                ProxyError::UpstreamError {
+                    status: 429,
+                    body: Some("null".into()),
+                },
+                json!(null),
+            ),
+        ];
+        for (error, expected) in cases {
+            let body = error.into_response().into_body().collect().await.unwrap();
+            let actual: serde_json::Value = serde_json::from_slice(&body.to_bytes()).unwrap();
+            assert_eq!(actual, expected);
+        }
+    }
 
     #[derive(Debug)]
     struct Outer(std::io::Error);
