@@ -34,7 +34,7 @@ import {
   languageFromLocale,
   syncDocumentLanguage,
 } from "@/i18n/languages";
-import { subscribeMediaChange } from "@/lib/theme";
+import { subscribeMediaChange } from "@/lib/themeEffects";
 import { cn } from "@/lib/utils";
 import type { AppMode } from "@/types/proxy";
 import {

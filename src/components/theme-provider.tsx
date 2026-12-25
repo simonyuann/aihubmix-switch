@@ -7,12 +7,11 @@ import React, {
 } from "react";
 import { hostApi } from "@/lib/api/host";
 import {
-  observeTheme,
   readTheme,
-  setThemeClasses,
   THEME_STORAGE_KEY,
   type WindowTheme as Theme,
 } from "@/lib/theme";
+import { observeTheme, setThemeClasses } from "@/lib/themeEffects";
 
 interface ThemeProviderProps {
   children: React.ReactNode;

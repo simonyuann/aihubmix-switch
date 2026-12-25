@@ -2,11 +2,10 @@ import { useEffect, useLayoutEffect, useMemo, useReducer, useState } from "react
 import {
   readTheme,
   resolveTheme,
-  setThemeClasses,
-  subscribeMediaChange,
   systemDarkQuery,
   THEME_STORAGE_KEY,
 } from "@/lib/theme";
+import { setThemeClasses, subscribeMediaChange } from "@/lib/themeEffects";
 
 export interface PanelTheme {
   dark: boolean;

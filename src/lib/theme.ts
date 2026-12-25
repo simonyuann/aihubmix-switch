@@ -1,3 +1,5 @@
+// Vite also compiles this module into the first-paint script. Keep it free of
+// imports and side effects so the inline policy works before modules load.
 export const THEME_STORAGE_KEY = "cc-switch-theme";
 export type ColorScheme = "light" | "dark";
 export type WindowTheme = ColorScheme | "system";
@@ -20,7 +22,11 @@ export function readTheme(
 
 export function systemDarkQuery() {
   if (typeof window === "undefined") return undefined;
-  return window.matchMedia?.("(prefers-color-scheme: dark)");
+  try {
+    return window.matchMedia?.("(prefers-color-scheme: dark)");
+  } catch {
+    return undefined;
+  }
 }
 
 export function resolveTheme(
@@ -30,35 +36,4 @@ export function resolveTheme(
   const dark =
     choice === "system" ? (media?.matches ?? false) : choice === "dark";
   return { choice, dark };
-}
-
-/** Older WebKit exposes only the MediaQueryList listener API. */
-export function subscribeMediaChange(
-  media: MediaQueryList | undefined,
-  update: () => void,
-) {
-  if (typeof media?.addEventListener === "function") {
-    media.addEventListener("change", update);
-    return () => media.removeEventListener("change", update);
-  }
-  if (typeof media?.addListener === "function") {
-    media.addListener(update);
-    return () => media.removeListener(update);
-  }
-  return undefined;
-}
-
-export function observeTheme(
-  choice: WindowTheme,
-  apply: (theme: ReturnType<typeof resolveTheme>) => void,
-) {
-  const media = choice === "system" ? systemDarkQuery() : undefined;
-  const update = () => apply(resolveTheme(choice, media));
-  update();
-  return subscribeMediaChange(media, update);
-}
-
-export function setThemeClasses(root: HTMLElement, dark: boolean) {
-  root.classList.toggle("dark", dark);
-  root.classList.toggle("light", !dark);
 }
