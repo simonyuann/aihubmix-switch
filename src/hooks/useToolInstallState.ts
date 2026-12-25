@@ -50,8 +50,9 @@ let toolVersionRequestSequence = 0;
 // 全量安装清单扫描的在途请求：快速重挂与启动后台检查共用一次，强制重查另起一次。
 // 单工具重扫由 appliedToolInstallationRequests 按工具排序，迟到的旧报告不能覆盖新报告。
 let inflightInstallations: Promise<void> | null = null;
-// 是否已写入过一次覆盖全部工具的全量清单：单工具重扫只补一条，不能当成「已加载」。
-let installReportsComplete = false;
+// The sidebar loads only paths. Apps also needs the full per-copy reports.
+let installationOverviewsLoaded = false;
+let installationDetailsLoaded = false;
 let inflightInstallationDetails: Promise<void> | null = null;
 const latestToolVersionRequests = new Map<string, number>();
 let toolInstallationRequestSequence = 0;
@@ -309,13 +310,16 @@ function commitToolOverviews(
 function commitInstallReports(
   reports: Array<ToolInstallationOverview | ToolInstallationReport>,
   requestId: number,
+  seedOnly = false,
 ) {
   const next = { ...toolManagementState.installReports };
   let changed = false;
   for (const report of reports) {
+    // An overview retry may fill missing rows without displacing details.
+    if (seedOnly && next[report.tool as ToolName]) continue;
     // 独立排序且仅在提交时登记，避免迟到扫描覆盖新报告或失败请求阻断有效旧报告。
     if (requestId > (appliedToolInstallationRequests.get(report.tool) ?? 0)) {
-      appliedToolInstallationRequests.set(report.tool, requestId);
+      if (!seedOnly) appliedToolInstallationRequests.set(report.tool, requestId);
       next[report.tool as ToolName] = normalizeOverviewReport(report);
       changed = true;
     }
@@ -427,17 +431,22 @@ function commitToolVersionResults(
 
 // 安装分布：路径、来源（npm / 原生 / Homebrew…）、有没有多处安装。只在本机定位，不跑命令、
 // 不联网。快速重挂、启动时的后台检查和页面共用在途请求；「检查更新」强制重查。
-function loadInstallReports(options?: { force?: boolean }): Promise<void> {
-  if (!options?.force && installReportsComplete) return Promise.resolve();
+function loadInstallationOverviews(options?: {
+  force?: boolean;
+}): Promise<void> {
+  if (!options?.force && installationOverviewsLoaded) return Promise.resolve();
   if (!options?.force && inflightInstallations) return inflightInstallations;
+  const seedOnly =
+    !options?.force &&
+    (installationDetailsLoaded || inflightInstallationDetails !== null);
   const requestId = ++toolInstallationRequestSequence;
   let load!: Promise<void>;
   load = (async () => {
     try {
       const reports = await settingsApi.listToolInstallations([...TOOL_NAMES]);
       commitToolOverviews(reports, requestId);
-      commitInstallReports(reports, requestId);
-      installReportsComplete = true;
+      commitInstallReports(reports, requestId, seedOnly);
+      installationOverviewsLoaded = true;
     } catch (error) {
       console.error("[useToolManagement] listToolInstallations failed", error);
     } finally {
@@ -558,7 +567,7 @@ export function ensureInstallReportsLoaded(): Promise<void> {
   if (typeof settingsApi.listToolInstallations !== "function") {
     return Promise.resolve();
   }
-  return loadInstallReports();
+  return loadInstallationOverviews();
 }
 
 /** 已检查过的命令行应用里有没有可升级的（不触发检查，只读缓存）。 */
@@ -739,18 +748,24 @@ export function useToolVersionProbes({
 
   const loadInstallations = useCallback(
     async (options?: { force?: boolean }) => {
-      const overview = loadInstallReports(options);
+      const overview = loadInstallationOverviews(options);
       if (
         typeof settingsApi.getToolInstallationReports === "function" &&
         (options?.force ||
-          (!installReportsComplete && !inflightInstallationDetails))
+          (!installationDetailsLoaded && !inflightInstallationDetails))
       ) {
         const commit = beginInstallationScan();
+        installationDetailsLoaded = false;
         updateToolManagementState({ installationReportsPending: true });
         let details!: Promise<void>;
         details = settingsApi
           .getToolInstallationReports([...TOOL_NAMES])
-          .then(commit)
+          .then((reports) => {
+            commit(reports);
+            if (inflightInstallationDetails === details) {
+              installationDetailsLoaded = true;
+            }
+          })
           .catch((error) =>
             console.error(
               "[useToolManagement] getToolInstallationReports failed",

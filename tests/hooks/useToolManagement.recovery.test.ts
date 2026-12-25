@@ -9,6 +9,7 @@ import { createTestQueryClient } from "../utils/testQueryClient";
 const api = vi.hoisted(() => ({
   getToolVersions: vi.fn(),
   listToolInstallations: vi.fn(),
+  getToolInstallationReports: vi.fn(),
   probeToolInstallations: vi.fn(),
   runToolLifecycleAction: vi.fn(),
 }));
@@ -41,11 +42,12 @@ function version(name: string, found = true): ToolVersion {
 function installationReport(
   overrides: Partial<ToolInstallationReport> = {},
 ): ToolInstallationReport {
+  const tool = overrides.tool ?? "grok";
   return {
-    tool: "grok",
+    tool,
     installs: [
       {
-        path: "E:/tools/grok.exe",
+        path: `E:/tools/${tool}.exe`,
         version: "1.0.0",
         runnable: true,
         error: null,
@@ -55,7 +57,7 @@ function installationReport(
     ],
     is_conflict: false,
     needs_confirmation: false,
-    command: "grok update",
+    command: overrides.unmanaged ? "" : `${tool} update`,
     anchored: true,
     unmanaged: false,
     ...overrides,
@@ -91,6 +93,7 @@ describe("tool detection recovery", () => {
         names.map((name) => version(name, name !== "grok")),
       );
     api.listToolInstallations.mockReset().mockResolvedValue([]);
+    api.getToolInstallationReports.mockReset().mockResolvedValue([]);
     api.probeToolInstallations.mockReset().mockResolvedValue([]);
     api.runToolLifecycleAction.mockReset().mockResolvedValue(undefined);
   });
@@ -128,6 +131,75 @@ describe("tool detection recovery", () => {
     expect(api.listToolInstallations).toHaveBeenCalledTimes(1);
     expect(api.getToolVersions).toHaveBeenCalledTimes(toolCount);
   });
+
+  it("loads real installation details once after a completed sidebar overview", async () => {
+    const { ensureInstallReportsLoaded } = await import(
+      "@/hooks/useToolInstallState"
+    );
+    const report = installationReport({ tool: "claude", unmanaged: true });
+    const { path, source, is_path_default } = report.installs[0];
+    api.listToolInstallations.mockResolvedValue([
+      { tool: report.tool, installs: [{ path, source, is_path_default }] },
+    ]);
+    await ensureInstallReportsLoaded();
+    expect(api.getToolInstallationReports).not.toHaveBeenCalled();
+
+    const details = deferred<ToolInstallationReport[]>();
+    api.getToolInstallationReports.mockReturnValueOnce(details.promise);
+    const first = await mountTools();
+    first.unmount();
+    const second = await mountTools();
+    await act(async () => details.resolve([report]));
+    expect(second.result.current.installReports?.claude).toEqual(report);
+    second.unmount();
+    const reopened = await mountTools();
+    expect(reopened.result.current.installReports?.claude).toEqual(report);
+    expect(api.listToolInstallations).toHaveBeenCalledTimes(1);
+    expect(api.getToolInstallationReports).toHaveBeenCalledTimes(1);
+
+    const changed = installationReport({ tool: "claude" });
+    api.getToolInstallationReports.mockResolvedValueOnce([changed]);
+    await act(async () => reopened.result.current.checkForUpdates());
+    expect(api.getToolInstallationReports).toHaveBeenCalledTimes(2);
+    expect(reopened.result.current.installReports?.claude).toEqual(changed);
+  });
+
+  it("retries failed details on remount without repeating a successful overview", async () => {
+    const log = vi.spyOn(console, "error").mockImplementation(() => {});
+    const report = installationReport({ tool: "claude", unmanaged: true });
+    api.getToolInstallationReports
+      .mockRejectedValueOnce(new Error("details unavailable"))
+      .mockResolvedValueOnce([report]);
+    const first = await mountTools();
+    expect(log).toHaveBeenCalled();
+    first.unmount();
+    const second = await mountTools();
+    expect(api.listToolInstallations).toHaveBeenCalledTimes(1);
+    expect(api.getToolInstallationReports).toHaveBeenCalledTimes(2);
+    expect(second.result.current.installReports?.claude).toEqual(report);
+  });
+
+  it.each(["pending", "ready"])(
+    "retains %s details when retrying a failed overview",
+    async (status) => {
+      vi.spyOn(console, "error").mockImplementation(() => {});
+      const report = installationReport({ tool: "claude", unmanaged: true });
+      const details = deferred<ToolInstallationReport[]>();
+      api.getToolInstallationReports.mockReturnValueOnce(details.promise);
+      api.listToolInstallations
+        .mockRejectedValueOnce(new Error("overview unavailable"))
+        .mockResolvedValueOnce([{ tool: "claude", installs: [] }]);
+      const first = await mountTools();
+      if (status === "ready") await act(async () => details.resolve([report]));
+      first.unmount();
+      const reopened = await mountTools();
+      if (status === "pending")
+        await act(async () => details.resolve([report]));
+      expect(api.listToolInstallations).toHaveBeenCalledTimes(2);
+      expect(api.getToolInstallationReports).toHaveBeenCalledTimes(1);
+      expect(reopened.result.current.installReports?.claude).toEqual(report);
+    },
+  );
 
   it("retries once, then rechecks only the expired failure when focused", async () => {
     await mountTools();
