@@ -126,18 +126,26 @@ fn pending_published() -> Result<bool, AppError> {
 ///
 /// 登录换过去以后、卡片指针更新之前崩溃的话，指针还停在原来的卡上：这时把登录换回切换前
 /// 的号，和指针一致。
-pub fn recover_login_switch(db: &Database) {
+pub(crate) fn recover_login_switch(state: &AppState) {
+    // 只在启动后台线程运行。与切卡一样先拿应用锁，再读快照，直到指针判定和回滚结束。
+    // 登录写完到卡片发布之间不持有快照锁，单靠日志相同无法排除正在进行的切卡。
+    let guard = futures::executor::block_on(
+        state
+            .proxy_service
+            .lock_switch_for_app(AppType::Claude.as_str()),
+    );
     let data_dir = crate::config::get_app_config_dir();
     let result = with_snapshot_ctx(&data_dir, |ctx| {
         snapshot::reconcile(
             ctx,
             || {
-                let direct = crate::mode::current::direct_provider(db, &AppType::Claude)?;
+                let direct = crate::mode::current::direct_provider(&state.db, &AppType::Claude)?;
                 Ok(direct.as_ref().and_then(bound_account))
             },
             pending_published,
         )
     });
+    drop(guard);
     if let Err(error) = result {
         log::warn!("[ClaudeAccount] 补完上次的登录切换失败: {error}");
     }
@@ -204,7 +212,7 @@ pub async fn refresh_live_after_account_change(
     _accounts: &ClaudeAccountManager,
 ) -> Result<(), String> {
     let app = AppType::Claude;
-    let _guard = crate::mode::controller::lock_settled(state, &app)
+    let guard = crate::mode::controller::lock_settled(state, &app)
         .await
         .map_err(|error| error.to_string())?;
     if crate::mode::current::is_proxy(&app) {
@@ -229,6 +237,7 @@ pub async fn refresh_live_after_account_change(
     // 可能要等 Claude Code 的锁、访问钥匙串：别占着异步线程
     let db = state.db.clone();
     tokio::task::spawn_blocking(move || {
+        let _guard = guard;
         super::claude_direct::reapply(db.as_ref(), Some(&provider), &provider).map(|_| ())
     })
     .await
@@ -301,6 +310,61 @@ mod tests {
             });
         }
         provider
+    }
+
+    #[test]
+    #[serial_test::serial]
+    fn startup_reads_the_pointer_under_the_live_claude_switch_lock() {
+        use futures::FutureExt;
+        use rusqlite::hooks::{AuthAction, AuthContext, Authorization};
+        use std::sync::{mpsc, Arc};
+
+        let home = crate::test_support::TestHome::new();
+        let data = crate::config::get_app_config_dir();
+        assert!(data.starts_with(home.path()));
+        let state = AppState::new(Arc::new(Database::memory().unwrap()));
+        let journal: snapshot::Journal = serde_json::from_value(json!({
+            "target": "work:team", "targetDir": data.join("target"),
+            "targetAccount": "fixture", "step": "done"
+        }))
+        .unwrap();
+        snapshot::update_state(&data, |s| s.journal = Some(journal.clone())).unwrap();
+
+        // Observe the lock at the pointer read, then inject a database failure.
+        // A completed journal and a failed lookup need no credential access.
+        let service = state.proxy_service.clone();
+        let (probe, observed) = mpsc::channel();
+        let conn = &state.db.conn;
+        conn.lock()
+            .unwrap()
+            .authorizer(Some(move |ctx: AuthContext<'_>| {
+                if matches!(
+                    ctx.action,
+                    AuthAction::Read {
+                        table_name: "providers",
+                        ..
+                    }
+                ) {
+                    let locked = service
+                        .lock_switch_for_app("claude")
+                        .now_or_never()
+                        .is_none();
+                    let _ = probe.send(locked);
+                    return Authorization::Deny;
+                }
+                Authorization::Allow
+            }));
+        recover_login_switch(&state);
+        conn.lock()
+            .unwrap()
+            .authorizer(None::<fn(AuthContext<'_>) -> Authorization>);
+        assert!(observed.try_recv().unwrap());
+        assert_eq!(snapshot::load_state(&data).unwrap().journal, Some(journal));
+        assert!(state
+            .proxy_service
+            .lock_switch_for_app("claude")
+            .now_or_never()
+            .is_some());
     }
 
     #[test]

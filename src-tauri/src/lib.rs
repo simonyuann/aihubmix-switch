@@ -1302,13 +1302,14 @@ pub fn run() {
                 let data_dir = crate::config::get_app_config_dir();
                 let manager = ClaudeAccountManager::new(data_dir.clone());
                 app.manage(ClaudeAccountState(Arc::new(manager)));
-                let db = app.state::<AppState>().db.clone();
-                if !product_policy::restricted() { std::thread::spawn(move || {
-                    // 上次切换登录时崩溃、断电：先补完（配置操作在前面已补完，指针已落定）
-                    crate::services::provider::claude_official::recover_login_switch(&db);
-                    // 默认目录的设置、MCP 可能在 AIHubMix Switch 没运行时改过
-                    crate::services::claude_account::sync_all_shared(&data_dir)
-                }); }
+                if !product_policy::restricted() {
+                    let state = app.state::<AppState>().inner().clone();
+                    std::thread::spawn(move || {
+                        // 配置操作已补完。用同一份应用状态串行处理恢复和正常切卡。
+                        crate::services::provider::claude_official::recover_login_switch(&state);
+                        crate::services::claude_account::sync_all_shared(&data_dir)
+                    });
+                }
             }
 
             services::global_proxy::initialize(&app.state::<AppState>().db);
