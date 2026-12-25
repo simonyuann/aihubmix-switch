@@ -10,15 +10,13 @@
 //!
 //! 日志只追加：按字节偏移增量读，只处理以换行结尾的完整行；文件变短说明被重写，从头再读，
 //! `session_usage_dedup` 里的永久回执保证同一请求不会重复入库。
+use crate::database::usage::pricing::find_model_pricing;
 use crate::database::usage::tokens::INPUT_TOKEN_SEMANTICS_FRESH;
 use crate::database::{lock_conn, Database};
 use crate::error::AppError;
 use crate::proxy::usage::parser::TokenUsage;
-use crate::services::{
-    session_usage::{
-        cost_columns, metadata_modified_nanos, update_sync_state_on_conn, SessionSyncResult,
-    },
-    usage_stats::find_model_pricing,
+use crate::services::session_usage::{
+    cost_columns, metadata_modified_nanos, update_sync_state_on_conn, SessionSyncResult,
 };
 use crate::session_manager::providers::workbuddy;
 use rust_decimal::Decimal;

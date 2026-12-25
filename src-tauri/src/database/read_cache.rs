@@ -2,6 +2,7 @@
 //! SQLite update hooks invalidate affected tables, and the backup API invalidates
 //! hook-backed caches. The disk-backed failover reader checks SQLite commits directly.
 
+use super::usage::pricing::{parse_pricing_row, PricingLookup};
 use super::{dao::failover::FailoverReader, Database};
 use crate::{
     error::AppError,
@@ -115,12 +116,10 @@ impl Database {
     ) -> Result<Option<ModelPricing>, AppError> {
         self.read_cache.pricing.get_or_load(model, || {
             let conn = super::lock_conn!(self.conn);
-            crate::services::usage_stats::find_model_pricing_row(&conn, model)?
-                .map(|(input, output, cache_read, cache_creation)| {
-                    ModelPricing::from_strings(&input, &output, &cache_read, &cache_creation)
-                        .map_err(|e| AppError::Database(format!("解析定价数据失败: {e}")))
-                })
+            conn.find_model_pricing_row(model)?
+                .map(parse_pricing_row)
                 .transpose()
+                .map_err(|e| AppError::Database(format!("解析定价数据失败: {e}")))
         })
     }
 }

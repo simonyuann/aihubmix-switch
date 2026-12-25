@@ -1,12 +1,10 @@
 //! Import MCode's committed token-usage projection without modifying its database.
+use crate::database::usage::pricing::find_model_pricing;
 use crate::database::usage::tokens::INPUT_TOKEN_SEMANTICS_FRESH;
 use crate::database::{lock_conn, Database};
 use crate::error::AppError;
 use crate::proxy::usage::parser::TokenUsage;
-use crate::services::{
-    session_usage::{cost_columns, SessionSyncResult},
-    usage_stats::find_model_pricing,
-};
+use crate::services::session_usage::{cost_columns, SessionSyncResult};
 use crate::session_manager::providers::mcode;
 use rusqlite::{params, OptionalExtension};
 use rust_decimal::Decimal;

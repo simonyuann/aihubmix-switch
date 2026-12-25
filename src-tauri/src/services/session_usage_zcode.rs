@@ -17,6 +17,7 @@
 //! 会在 checkpoint 之前漏掉刚写入的记录。
 
 use crate::database::usage::dedup::proxy_request_id_exists;
+use crate::database::usage::pricing::find_model_pricing;
 use crate::database::usage::tokens::INPUT_TOKEN_SEMANTICS_FRESH;
 use crate::database::{lock_conn, Database};
 use crate::error::AppError;
@@ -26,7 +27,6 @@ use crate::services::session_usage::{
     cost_columns, metadata_modified_nanos, update_sync_state_on_conn, SessionSyncResult,
     SyncCursors,
 };
-use crate::services::usage_stats::find_model_pricing;
 use crate::zcode_config::get_zcode_usage_db_path;
 use rust_decimal::Decimal;
 use std::collections::{HashMap, HashSet};

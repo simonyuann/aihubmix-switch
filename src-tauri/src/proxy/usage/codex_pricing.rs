@@ -50,7 +50,7 @@ pub(crate) fn proxy_multiplier(app: &str, model: &str, fast: bool, provider: Dec
 }
 
 pub(crate) fn supports_tiers(model: &str) -> bool {
-    let normalized = crate::services::usage_stats::codex_pricing_model(model);
+    let normalized = crate::database::usage::pricing::codex_pricing_model(model);
     matches!(
         normalized.as_str(),
         "gpt-6.3-astra"

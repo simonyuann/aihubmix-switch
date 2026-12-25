@@ -7,18 +7,18 @@ use crate::{
     app_config::AppType,
     database::{
         lock_conn,
-        usage::tokens::{INPUT_TOKEN_SEMANTICS_FRESH, INPUT_TOKEN_SEMANTICS_TOTAL},
+        usage::{
+            pricing::find_model_pricing,
+            tokens::{INPUT_TOKEN_SEMANTICS_FRESH, INPUT_TOKEN_SEMANTICS_TOTAL},
+        },
         Database,
     },
     error::AppError,
     proxy::usage::{calculator::CostCalculator, parser::TokenUsage},
     qoder_config::QoderEdition,
-    services::{
-        session_usage::{
-            metadata_modified_nanos, parse_timestamp_millis, update_sync_state_on_conn,
-            SessionSyncResult,
-        },
-        usage_stats::find_model_pricing,
+    services::session_usage::{
+        metadata_modified_nanos, parse_timestamp_millis, update_sync_state_on_conn,
+        SessionSyncResult,
     },
 };
 use rust_decimal::Decimal;

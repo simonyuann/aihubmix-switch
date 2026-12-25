@@ -1,5 +1,5 @@
-//! Codex service-tier evidence and API reference prices. Tier prices stay in
-//! `pricing_model`, so normal cost backfills and rollups use the same basis.
+//! Compatibility with Codex service tiers stored in `pricing_model`.
+//! The live proxy records its own multiplier separately.
 
 use rust_decimal::Decimal;
 #[cfg(test)]
@@ -71,7 +71,7 @@ impl CodexServiceTier {
     }
 }
 
-pub(crate) fn split_tier_pricing_model(model: &str) -> Option<(&str, &str)> {
+pub(super) fn split_tier_pricing_model(model: &str) -> Option<(&str, &str)> {
     let (base, tier) = model.split_once(TIER_MARKER)?;
     (!base.is_empty() && !tier.is_empty()).then_some((base, tier))
 }
@@ -79,7 +79,7 @@ pub(crate) fn split_tier_pricing_model(model: &str) -> Option<(&str, &str)> {
 /// Default Fast estimate follows our gateway's priority fallback. An exact
 /// custom tier price wins in the shared pricing lookup; actual group rates and
 /// server-side overrides remain authoritative on the gateway's bill.
-pub(crate) fn tier_price_multiplier(model: &str, tier: &str) -> Decimal {
+pub(super) fn tier_price_multiplier(model: &str, tier: &str) -> Decimal {
     if tier == "priority" && model == "gpt-5.5" {
         Decimal::new(25, 1)
     } else if tier == "priority" {
@@ -116,8 +116,8 @@ mod tests {
     #[test]
     fn tier_prices_cover_all_components_and_respect_custom_prices(
     ) -> Result<(), crate::error::AppError> {
+        use crate::database::usage::pricing::find_model_pricing;
         use crate::database::{lock_conn, Database};
-        use crate::services::usage_stats::find_model_pricing;
         let db = Database::memory()?;
         let conn = lock_conn!(db.conn);
         for model in [

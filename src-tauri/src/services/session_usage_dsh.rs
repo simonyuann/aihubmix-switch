@@ -37,16 +37,14 @@
 //!   → 去重 → 费用计算 → proxy_request_logs 表
 //! ```
 
+use crate::database::usage::pricing::find_model_pricing;
 use crate::database::usage::tokens::INPUT_TOKEN_SEMANTICS_FRESH;
 use crate::database::{lock_conn, Database};
 use crate::error::AppError;
 use crate::proxy::usage::parser::TokenUsage;
-use crate::services::{
-    session_usage::{
-        cost_columns, estimated_first_token_ms, estimated_latency_ms, metadata_modified_nanos,
-        SessionSyncResult, SyncCursor,
-    },
-    usage_stats::find_model_pricing,
+use crate::services::session_usage::{
+    cost_columns, estimated_first_token_ms, estimated_latency_ms, metadata_modified_nanos,
+    SessionSyncResult, SyncCursor,
 };
 use rust_decimal::Decimal;
 use serde_json::Value;

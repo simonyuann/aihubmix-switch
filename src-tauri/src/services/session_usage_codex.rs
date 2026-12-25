@@ -19,6 +19,7 @@ use crate::codex_rollout_file;
 use crate::database::usage::dedup::{
     has_suspected_codex_session_duplicate, should_skip_session_insert, DedupKey,
 };
+use crate::database::usage::pricing::find_model_pricing;
 use crate::database::usage::tokens::INPUT_TOKEN_SEMANTICS_TOTAL;
 use crate::database::{lock_conn, Database};
 use crate::error::AppError;
@@ -30,7 +31,6 @@ use crate::services::session_usage::{
     parse_timestamp_millis, update_sync_state, update_sync_state_on_conn, EstimatedTiming,
     SessionSyncResult,
 };
-use crate::services::usage_stats::find_model_pricing;
 use crate::sync_utils::MutexExt;
 use chrono::{DateTime, Utc};
 use rust_decimal::Decimal;

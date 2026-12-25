@@ -2,6 +2,7 @@
 //! Amounts are the matching Gemini API prices, like every other session-log import.
 use super::session_usage::{metadata_modified_nanos, SessionSyncResult};
 use crate::app_config::AppType;
+use crate::database::usage::pricing::find_model_pricing;
 use crate::database::usage::tokens::INPUT_TOKEN_SEMANTICS_FRESH;
 use crate::live::engine::DeviceStore;
 use crate::proxy::usage::calculator::{CostCalculator, ModelPricing};
@@ -242,7 +243,7 @@ fn costs(
     };
     let pricing = pricing_cache
         .entry(model.to_string())
-        .or_insert_with(|| crate::services::usage_stats::find_model_pricing(conn, model));
+        .or_insert_with(|| find_model_pricing(conn, model));
     let Some(pricing) = pricing.as_ref() else {
         return std::array::from_fn(|_| "0".to_string());
     };

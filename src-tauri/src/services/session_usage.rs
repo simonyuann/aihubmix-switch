@@ -10,11 +10,11 @@
 
 use crate::config::get_claude_config_dir;
 use crate::database::usage::dedup::{has_matching_proxy_usage_log, DedupKey};
+use crate::database::usage::pricing::find_model_pricing;
 use crate::database::{lock_conn, Database};
 use crate::error::AppError;
 use crate::proxy::usage::calculator::{CostCalculator, ModelPricing};
 use crate::proxy::usage::parser::{claude_cache_creation_1h_tokens, TokenUsage};
-use crate::services::usage_stats::find_model_pricing;
 use rusqlite::OptionalExtension;
 use rust_decimal::Decimal;
 use serde::{Deserialize, Serialize};
@@ -1303,7 +1303,7 @@ impl SessionPricingCache {
                 {
                     *lookup_count += 1;
                 }
-                find_model_pricing_for_session(conn, model)
+                find_model_pricing(conn, model)
             })
             .as_ref()
     }
@@ -1534,14 +1534,6 @@ fn upsert_session_log_entry_on_conn(
     } else {
         SessionRowOutcome::Skipped
     })
-}
-
-/// 从 model_pricing 表查找模型定价（支持模糊匹配）
-fn find_model_pricing_for_session(
-    conn: &rusqlite::Connection,
-    model_id: &str,
-) -> Option<ModelPricing> {
-    find_model_pricing(conn, model_id)
 }
 
 #[cfg(test)]

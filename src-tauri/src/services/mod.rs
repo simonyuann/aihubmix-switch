@@ -6,7 +6,6 @@ pub mod claude_account;
 pub(crate) mod code_assist_plan;
 pub mod codebuddy_account;
 pub mod codex_oauth_models;
-pub(crate) mod codex_pricing;
 pub mod codex_session_compression;
 pub mod coding_plan;
 pub mod config;

@@ -35,6 +35,7 @@
 use crate::database::usage::dedup::{
     has_recent_grokbuild_proxy_activity, SESSION_PROXY_DEDUP_WINDOW_SECONDS,
 };
+use crate::database::usage::pricing::find_model_pricing;
 use crate::database::usage::tokens::INPUT_TOKEN_SEMANTICS_TOTAL;
 use crate::database::{lock_conn, Database};
 use crate::error::AppError;
@@ -43,7 +44,6 @@ use crate::proxy::usage::parser::TokenUsage;
 use crate::services::session_usage::{
     metadata_modified_nanos, update_byte_sync_state, SessionSyncResult,
 };
-use crate::services::usage_stats::find_model_pricing;
 use rust_decimal::Decimal;
 use std::fs;
 use std::io::{self, BufRead, BufReader, Seek, SeekFrom};
