@@ -8,6 +8,7 @@ import {
 } from "@tanstack/react-query";
 import { Profiler } from "react";
 import { DeepLinkImportDialog } from "@/components/DeepLinkImportDialog";
+import { opencodeKeys } from "@/lib/query/opencode";
 import { zcodeKeys } from "@/hooks/useZcode";
 import { http, HttpResponse } from "msw";
 import i18n from "i18next";
@@ -107,11 +108,11 @@ describe("DeepLinkImportDialog", () => {
       );
       function LiveState() {
         const ids = useQuery({
-          queryKey: ["opencodeLiveProviderIds"],
+          queryKey: opencodeKeys.liveProviderIds,
           queryFn: readLiveIds,
         });
         const runtimeModels = useQuery({
-          queryKey: ["opencode", "runtime-models"],
+          queryKey: opencodeKeys.runtimeModels,
           queryFn: readModels,
         });
         return (

@@ -18,12 +18,7 @@ import {
   buildLocalProxyRequestOverrides,
   formatRequestOverrideObject,
 } from "@/lib/requestOverrides";
-import {
-  providersApi,
-  type AppId,
-  type AuthCenterTarget,
-  type ManagedAuthProvider,
-} from "@/lib/api";
+import type { AppId, AuthCenterTarget, ManagedAuthProvider } from "@/lib/api";
 import type { ProviderEditorInactiveField } from "@/lib/api/providers";
 import {
   overlayClaudeProviderFields,
@@ -229,6 +224,7 @@ import { useOpenClawLiveProviderIds } from "@/hooks/useOpenClaw";
 import { useHermesLiveProviderIds } from "@/hooks/useHermes";
 import { useZcodeLiveProviderIds } from "@/hooks/useZcode";
 import { useProvidersQuery } from "@/lib/query/queries";
+import { opencodeLiveProviderIdsQuery } from "@/lib/query/opencode";
 import { resolveCodexOfficialIdentity } from "@/utils/providerCapabilities";
 import { normalizeEnabledCodexChatEffortParam } from "./helpers/codexChatReasoning";
 import { appHas } from "@/config/appSpecs";
@@ -1345,8 +1341,7 @@ function ProviderFormFull({
     isLoading: isOpencodeLiveProviderIdsLoading,
     isSuccess: isOpencodeLiveProviderIdsSuccess,
   } = useQuery({
-    queryKey: ["opencodeLiveProviderIds"],
-    queryFn: () => providersApi.getOpenCodeLiveProviderIds(),
+    ...opencodeLiveProviderIdsQuery,
     enabled: appId === "opencode" && !isAnyOmoCategory,
   });
 

@@ -25,6 +25,10 @@ import type { AppId } from "@/lib/api";
 import { providersApi } from "@/lib/api/providers";
 import { CLAUDE_DESKTOP_STATUS_QUERY_KEY } from "@/lib/query/queries";
 import {
+  opencodeKeys,
+  opencodeLiveProviderIdsQuery,
+} from "@/lib/query/opencode";
+import {
   extractErrorMessage,
   translatePiProviderMutationError,
 } from "@/utils/errorUtils";
@@ -146,12 +150,11 @@ export function ProviderList({
     isPending: isOpencodeLiveIdsPending,
     error: opencodeLiveIdsError,
   } = useQuery({
-    queryKey: ["opencodeLiveProviderIds"],
-    queryFn: () => providersApi.getOpenCodeLiveProviderIds(),
+    ...opencodeLiveProviderIdsQuery,
     enabled: appId === "opencode",
   });
   const { data: opencodeDefaultModel } = useQuery({
-    queryKey: ["opencodeDefaultModel"],
+    queryKey: opencodeKeys.defaultModel,
     queryFn: () => providersApi.getOpenCodeDefaultModel(),
     enabled: appId === "opencode",
   });

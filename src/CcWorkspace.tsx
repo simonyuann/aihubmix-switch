@@ -139,6 +139,7 @@ import {
 } from "@/lib/query/omo";
 import { invalidatePiProviderCaches, usePiCurrentState } from "@/lib/query/pi";
 import { refreshAdditiveLiveState } from "@/lib/query/additiveLiveState";
+import { opencodeLiveProviderIdsQuery } from "@/lib/query/opencode";
 import OpenClawHealthBanner from "@/components/openclaw/OpenClawHealthBanner";
 import { DEFAULT_VISIBLE_APPS, orderAppIds } from "@/config/appConfig";
 import { qoderEdition, qoderToolId } from "@/config/qoder";
@@ -1366,10 +1367,7 @@ function CcWorkspace() {
       try {
         liveProviderIds =
           activeApp === "opencode"
-            ? await queryClient.ensureQueryData({
-                queryKey: ["opencodeLiveProviderIds"],
-                queryFn: () => providersApi.getOpenCodeLiveProviderIds(),
-              })
+            ? await queryClient.ensureQueryData(opencodeLiveProviderIdsQuery)
             : activeApp === "openclaw"
               ? await queryClient.ensureQueryData({
                   queryKey: openclawKeys.liveProviderIds,

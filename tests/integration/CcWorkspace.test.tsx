@@ -11,6 +11,7 @@ import {
 import { describe, it, expect, beforeEach, vi } from "vitest";
 import { http, HttpResponse } from "msw";
 import { providersApi } from "@/lib/api/providers";
+import { opencodeKeys } from "@/lib/query/opencode";
 import {
   resetProviderState,
   setCurrentProviderId,
@@ -504,10 +505,10 @@ describe("App integration with MSW", () => {
       ),
     );
     const keys = [
-      ["opencodeLiveProviderIds"],
-      ["opencodeDefaultModel"],
-      ["omo", "current-provider-id"],
-      ["omo-slim", "current-provider-id"],
+      opencodeKeys.liveProviderIds,
+      opencodeKeys.defaultModel,
+      opencodeKeys.currentProviderId("omo"),
+      opencodeKeys.currentProviderId("omo-slim"),
     ];
     for (const key of keys) client.setQueryData(key, "old-value");
     emitTauriEvent("provider-switched", {

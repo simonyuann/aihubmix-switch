@@ -13,6 +13,7 @@ import {
   translatePiProviderMutationError,
 } from "@/utils/errorUtils";
 import { generateUUID } from "@/utils/uuid";
+import { invalidateOpenCodeProviderCaches, opencodeKeys } from "./opencode";
 import { openclawKeys } from "@/hooks/useOpenClaw";
 import { invalidateHermesProviderCaches } from "@/hooks/useHermes";
 import { invalidateZcodeProviderCaches } from "@/hooks/useZcode";
@@ -116,18 +117,7 @@ export const useAddProviderMutation = (appId: AppId) => {
       await queryClient.invalidateQueries({ queryKey: ["providers", appId] });
 
       if (appId === "opencode") {
-        await queryClient.invalidateQueries({
-          queryKey: ["omo", "current-provider-id"],
-        });
-        await queryClient.invalidateQueries({
-          queryKey: ["omo", "provider-count"],
-        });
-        await queryClient.invalidateQueries({
-          queryKey: ["omo-slim", "current-provider-id"],
-        });
-        await queryClient.invalidateQueries({
-          queryKey: ["omo-slim", "provider-count"],
-        });
+        await invalidateOpenCodeProviderCaches(queryClient, "addOrDelete");
       }
 
       if (appId === "openclaw") {
@@ -319,18 +309,7 @@ export const useDeleteProviderMutation = (appId: AppId) => {
       await queryClient.invalidateQueries({ queryKey: ["providers", appId] });
 
       if (appId === "opencode") {
-        await queryClient.invalidateQueries({
-          queryKey: ["omo", "current-provider-id"],
-        });
-        await queryClient.invalidateQueries({
-          queryKey: ["omo", "provider-count"],
-        });
-        await queryClient.invalidateQueries({
-          queryKey: ["omo-slim", "current-provider-id"],
-        });
-        await queryClient.invalidateQueries({
-          queryKey: ["omo-slim", "provider-count"],
-        });
+        await invalidateOpenCodeProviderCaches(queryClient, "addOrDelete");
       }
 
       if (appId === "openclaw") {
@@ -416,18 +395,7 @@ export const useSwitchProviderMutation = (appId: AppId) => {
 
       // OpenCode/OpenClaw: also invalidate live provider IDs cache to update button state
       if (appId === "opencode") {
-        await queryClient.invalidateQueries({
-          queryKey: ["opencodeLiveProviderIds"],
-        });
-        await queryClient.invalidateQueries({
-          queryKey: ["opencode", "runtime-models"],
-        });
-        await queryClient.invalidateQueries({
-          queryKey: ["omo", "current-provider-id"],
-        });
-        await queryClient.invalidateQueries({
-          queryKey: ["omo-slim", "current-provider-id"],
-        });
+        await invalidateOpenCodeProviderCaches(queryClient, "switch");
       }
       if (appId === "openclaw") {
         await queryClient.invalidateQueries({
@@ -547,7 +515,7 @@ export const useSaveSettingsMutation = () => {
       await queryClient.invalidateQueries({ queryKey: ["settings"] });
       await queryClient.invalidateQueries({ queryKey: ["providers"] });
       await queryClient.invalidateQueries({
-        queryKey: ["opencode", "runtime-models"],
+        queryKey: opencodeKeys.runtimeModels,
       });
       // 供应商列表的键不带版本：换了版本不重读，就还显示上一个版本的「已添加 / 默认」
       if (qoderEditionChanged) {

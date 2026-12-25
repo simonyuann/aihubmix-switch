@@ -1,29 +1,21 @@
 import { useQuery, useMutation, useQueryClient } from "@tanstack/react-query";
 import { omoApi, omoSlimApi } from "@/lib/api/omo";
-
-// ── Factory ────────────────────────────────────────────────────
-
-function createOmoQueryKeys(prefix: string) {
-  return {
-    all: [prefix] as const,
-    currentProviderId: () => [prefix, "current-provider-id"] as const,
-  };
-}
+import { opencodeKeys } from "./opencode";
 
 function createOmoQueryHooks(
   variant: "omo" | "omo-slim",
   api: typeof omoApi | typeof omoSlimApi,
 ) {
-  const keys = createOmoQueryKeys(variant);
+  const currentProviderId = opencodeKeys.currentProviderId(variant);
 
   function invalidateAll(queryClient: ReturnType<typeof useQueryClient>) {
     queryClient.invalidateQueries({ queryKey: ["providers"] });
-    queryClient.invalidateQueries({ queryKey: keys.currentProviderId() });
+    queryClient.invalidateQueries({ queryKey: currentProviderId });
   }
 
   function useCurrentProviderId(enabled = true) {
     return useQuery({
-      queryKey: keys.currentProviderId(),
+      queryKey: currentProviderId,
       queryFn:
         "getCurrentOmoProviderId" in api
           ? (api as typeof omoApi).getCurrentOmoProviderId
@@ -50,7 +42,6 @@ function createOmoQueryHooks(
   }
 
   return {
-    keys,
     useCurrentProviderId,
     useReadLocalFile,
     useDisableCurrent,

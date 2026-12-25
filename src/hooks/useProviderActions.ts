@@ -30,6 +30,7 @@ import {
   useSwitchProviderMutation,
 } from "@/lib/query";
 import { usageKeys } from "@/lib/query/usage";
+import { opencodeKeys } from "@/lib/query/opencode";
 import { routeSwitchNotification } from "@/utils/routeSwitchNotification";
 import { extractErrorMessage } from "@/utils/errorUtils";
 import { openclawKeys } from "@/hooks/useOpenClaw";
@@ -441,7 +442,7 @@ export function useProviderActions(
           `${provider.id}/${selected}`,
         );
         await queryClient.invalidateQueries({
-          queryKey: ["opencodeDefaultModel"],
+          queryKey: opencodeKeys.defaultModel,
         });
         toast.success(
           t("notifications.openclawDefaultModelSet", {

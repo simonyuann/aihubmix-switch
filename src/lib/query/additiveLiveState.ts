@@ -4,6 +4,7 @@ import { hermesKeys } from "@/hooks/useHermes";
 import { invalidateZcodeProviderCaches } from "@/hooks/useZcode";
 import { appHas } from "@/config/appSpecs";
 import type { AppId } from "@/lib/api/types";
+import { invalidateOpenCodeProviderCaches } from "./opencode";
 import { invalidatePiProviderCaches } from "./pi";
 
 /**
@@ -17,18 +18,7 @@ export async function refreshAdditiveLiveState(
   if (appHas(app, "piFamily")) {
     await invalidatePiProviderCaches(queryClient, app);
   } else if (app === "opencode") {
-    await Promise.all([
-      queryClient.invalidateQueries({
-        queryKey: ["opencodeLiveProviderIds"],
-      }),
-      queryClient.invalidateQueries({ queryKey: ["opencodeDefaultModel"] }),
-      queryClient.invalidateQueries({
-        queryKey: ["omo", "current-provider-id"],
-      }),
-      queryClient.invalidateQueries({
-        queryKey: ["omo-slim", "current-provider-id"],
-      }),
-    ]);
+    await invalidateOpenCodeProviderCaches(queryClient, "live");
   } else if (app === "openclaw") {
     await Promise.all([
       queryClient.invalidateQueries({

@@ -44,6 +44,7 @@ import {
 } from "@/config/codingPlanProviders";
 import { appHas } from "@/config/appSpecs";
 import { refreshAdditiveLiveState } from "@/lib/query/additiveLiveState";
+import { opencodeKeys } from "@/lib/query/opencode";
 
 const API_FORMAT_LABELS: Record<
   NonNullable<DeepLinkImportRequest["apiFormat"]>,
@@ -260,7 +261,7 @@ export function DeepLinkImportDialog() {
         }
         if (request.app === "opencode") {
           await queryClient.invalidateQueries({
-            queryKey: ["opencode", "runtime-models"],
+            queryKey: opencodeKeys.runtimeModels,
           });
         }
         await refreshTrayMenu();

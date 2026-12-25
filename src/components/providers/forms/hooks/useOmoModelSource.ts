@@ -2,8 +2,11 @@ import { useQuery } from "@tanstack/react-query";
 import { useEffect, useMemo, useRef, useState } from "react";
 import { useTranslation } from "react-i18next";
 import { toast } from "@/lib/toast";
-import { providersApi } from "@/lib/api";
 import { getOpenCodeModels } from "@/lib/api/model-fetch";
+import {
+  opencodeKeys,
+  opencodeLiveProviderIdsQuery,
+} from "@/lib/query/opencode";
 import { useProvidersQuery } from "@/lib/query/queries";
 import type { OpenCodeProviderConfig } from "@/types";
 import { OPENCODE_PRESET_MODEL_VARIANTS } from "@/config/opencodeProviderPresets";
@@ -70,7 +73,7 @@ export function useOmoModelSource({
     isError: runtimeModelsFailed,
     error: runtimeModelsError,
   } = useQuery({
-    queryKey: ["opencode", "runtime-models"],
+    queryKey: opencodeKeys.runtimeModels,
     queryFn: getOpenCodeModels,
     enabled: isOmoCategory,
     staleTime: 5 * 60 * 1000,
@@ -108,7 +111,9 @@ export function useOmoModelSource({
 
     (async () => {
       try {
-        const ids = await providersApi.getOpenCodeLiveProviderIds();
+        // Each entry into the OMO editor needs a fresh snapshot, even if the
+        // provider list already populated the cache.
+        const ids = await opencodeLiveProviderIdsQuery.queryFn();
         if (active) {
           setEnabledOpencodeProviderIds(ids);
         }

@@ -30,7 +30,7 @@ const mocks = vi.hoisted(() => ({
 vi.mock("@/lib/query/queries", () => ({
   useProvidersQuery: () => ({ data: { providers: mocks.providers } }),
 }));
-vi.mock("@/lib/api", () => ({
+vi.mock("@/lib/api/providers", () => ({
   providersApi: { getOpenCodeLiveProviderIds: mocks.getLiveIds },
 }));
 vi.mock("@/lib/api/model-fetch", () => ({
@@ -139,6 +139,8 @@ describe("useOmoModelSource variants", () => {
   );
 
   it("recomputes variants after config updates and leaving/reentering OMO", async () => {
+    mocks.getLiveIds.mockClear();
+    mocks.getModels.mockClear();
     setModel({ variants: { low: {}, medium: {} } });
     const { result, rerender } = renderSource();
     await waitForConfiguredModel(result);
@@ -155,6 +157,8 @@ describe("useOmoModelSource variants", () => {
     expect(result.current.omoModelVariantsMap).toEqual({});
     rerender({ enabled: true });
     await waitForConfiguredModel(result);
+    expect(mocks.getLiveIds).toHaveBeenCalledTimes(2);
+    expect(mocks.getModels).toHaveBeenCalledTimes(1);
     expect(result.current.omoModelVariantsMap["provider/model"]).toEqual([
       "low",
     ]);
