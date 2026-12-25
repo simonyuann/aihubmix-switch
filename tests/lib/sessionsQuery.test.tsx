@@ -189,19 +189,67 @@ describe("loadTranscript", () => {
     expect(state.messages).toHaveLength(1);
   });
 
-  it("命令返回后迟迟没有 Done：宽限期后按已收到的内容结束", async () => {
+  it("accepts a missing Done after the grace period when all messages arrived", async () => {
     vi.useFakeTimers();
     try {
-      api.streamMessages.mockImplementation(streamOf([header]));
+      const empty = { ...header, total: 0 };
+      api.streamMessages.mockImplementation(streamOf([empty]));
       const progress = vi.fn();
       const pending = loadTranscript("claude", "/a", progress);
       await vi.advanceTimersByTimeAsync(TRANSCRIPT_DONE_GRACE_MS);
-      await expect(pending).resolves.toMatchObject({ header, done: true });
+      await expect(pending).resolves.toMatchObject({
+        header: empty,
+        done: true,
+      });
+      expect(api.getMessages).not.toHaveBeenCalled();
       api.streamMessages.mock.calls[0][2]({ type: "done" });
       expect(progress).toHaveBeenCalledTimes(1);
     } finally {
       vi.useRealTimers();
     }
+  });
+
+  it("reads the full transcript if the grace timer expires with missing chunks", async () => {
+    vi.useFakeTimers();
+    try {
+      const complete = [message("first"), message("second")];
+      api.streamMessages.mockImplementation(
+        streamOf([
+          header,
+          { type: "messages", start: 0, messages: [complete[0]] },
+        ]),
+      );
+      api.getMessages.mockResolvedValueOnce(complete);
+      const progress = vi.fn();
+      const pending = loadTranscript("claude", "/a", progress);
+      await vi.advanceTimersByTimeAsync(TRANSCRIPT_DONE_GRACE_MS);
+      await expect(pending).resolves.toMatchObject({
+        messages: complete,
+        done: true,
+      });
+      expect(api.getMessages).toHaveBeenCalledTimes(1);
+      api.streamMessages.mock.calls[0][2]({
+        type: "messages",
+        start: 0,
+        messages: [],
+      });
+      expect(progress).toHaveBeenCalledTimes(2);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it("does not start a fallback if the reader was closed before the first chunk", async () => {
+    const controller = new AbortController();
+    api.streamMessages.mockImplementation(async () => {
+      controller.abort();
+      throw new Error("cancelled stream");
+    });
+    api.getMessages.mockResolvedValueOnce([]);
+    await expect(
+      loadTranscript("claude", "/a", undefined, controller.signal),
+    ).rejects.toThrow();
+    expect(api.getMessages).not.toHaveBeenCalled();
   });
 
   it("ignores native callbacks after a terminal chunk or fallback", async () => {

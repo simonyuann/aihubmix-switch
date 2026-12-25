@@ -79,12 +79,13 @@ const loadTranscriptOnce = async (
 
 /**
  * 读取整份会话：每收到一个 chunk 回调一次累积状态，Done 后 resolve。
- * 一个 chunk 都没收到就失败时回退到 get_session_messages。
+ * 旧后端不支持流式读取，或宽限期结束时仍缺消息，则通过整份读取恢复。
  */
 export const loadTranscript = async (
   providerId: string,
   sourcePath: string,
   onProgress?: (state: TranscriptState) => void,
+  signal?: AbortSignal,
 ): Promise<TranscriptState> => {
   let state = EMPTY_TRANSCRIPT;
   let received = false;
@@ -97,9 +98,11 @@ export const loadTranscript = async (
   });
 
   try {
+    signal?.throwIfAborted();
+    signal?.addEventListener("abort", settle, { once: true });
     await sessionsApi.streamMessages(providerId, sourcePath, (chunk) => {
       // A native channel can keep sending after Done, fallback or timeout.
-      if (closed || state.done || failure) return;
+      if (closed || state.done || failure || signal?.aborted) return;
       received = true;
       try {
         state = applyTranscriptChunk(state, chunk);
@@ -119,13 +122,22 @@ export const loadTranscript = async (
         }),
       ]);
     }
+    signal?.throwIfAborted();
     if (failure) throw failure;
+    // Rust sends the exact message count. Cache a timed-out stream only
+    // when the header confirms that nothing is missing.
+    if (!state.done && state.header?.total !== state.messages.length) {
+      return loadTranscriptOnce(providerId, sourcePath);
+    }
     return { ...state, done: true };
   } catch (error) {
-    if (!received) return loadTranscriptOnce(providerId, sourcePath);
+    if (!received && !signal?.aborted) {
+      return loadTranscriptOnce(providerId, sourcePath);
+    }
     throw error;
   } finally {
     closed = true;
+    signal?.removeEventListener("abort", settle);
     clearTimeout(timer);
   }
 };
@@ -156,12 +168,14 @@ export const useSessionTranscript = (
     queryKey,
     queryFn: async ({ signal }) => {
       const previous = queryClient.getQueryData<TranscriptState>(queryKey);
-      return loadTranscript(providerId!, sourcePath!, (state) => {
-        // A native Channel may outlive a cancellation, refetch or cache removal.
-        if (!previous?.done && !signal.aborted) {
-          queryClient.setQueryData(queryKey, state);
-        }
-      });
+      return loadTranscript(
+        providerId!,
+        sourcePath!,
+        previous?.done
+          ? undefined
+          : (state) => queryClient.setQueryData(queryKey, state),
+        signal,
+      );
     },
     enabled: Boolean(providerId && sourcePath),
     // Reopening an interrupted read must request its missing chunks.

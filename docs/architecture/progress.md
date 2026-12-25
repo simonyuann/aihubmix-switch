@@ -41,3 +41,7 @@ A review of cancellation found that the first partial snapshot could be fresh fo
 ### C1 and C2. Two IPC boundaries
 
 Typed all 44 platform operation names and their payloads. Twelve application, hook and query calls now use host, settings, tray or skill APIs. The startup error query and event share one native payload type with database recovery. A red AST test found the direct bootstrap call and both dynamically generated Pi family operations. An exhaustive switch on `AppIdWith<"piFamily">` makes both commands explicit. The scanner indexes actual calls and verifies all 399 registrations in both directions. The app and library boundaries include type imports and both root components. The independent tray retains its adapter. All 16 focused desktop, registry and tray tests passed. Wrapper reachability uses identifier references and is a heuristic, not a proof of runtime use.
+
+### Q2d. Completion and cancellation
+
+Rust sends the exact message count and both reads use the same parser cache. A missing completion marker alone can still time out successfully. If messages are absent when the timer expires, the loader retrieves a full snapshot. A cancelled read no longer starts a fallback. Independent review led to two red tests and 60 passing cases after the change.
