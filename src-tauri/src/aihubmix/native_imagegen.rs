@@ -1642,6 +1642,34 @@ mod tests {
     }
 
     #[test]
+    fn service_origin_native_detection_is_broader_than_literal_legacy_upgrade() {
+        let card = provider("openai", "gpt-6.1-terra");
+        for base in [
+            "https://csmy.fun/v1",
+            "https://csmy.fun:443/v1/",
+            "https://CSMY.fun:23457/v1",
+            "https://csmy.fun:023457/v1",
+        ] {
+            assert!(platform_url(base), "{base}");
+            assert_eq!(canonical_card_url(&card, base), None);
+        }
+        assert_eq!(
+            canonical_card_url(&card, "https://csmy.fun:23457/v1//").as_deref(),
+            Some("https://csmy.fun/v1")
+        );
+        for base in [
+            "https://csmy.fun:8443/v1",
+            "https://csmy.fun",
+            "https://csmy.fun/v1/responses",
+            "https://csmy.fun:23457/v1?",
+            "https://sub2api.csmy.fun/v1",
+        ] {
+            assert!(!platform_url(base), "{base}");
+            assert_eq!(canonical_card_url(&card, base), None);
+        }
+    }
+
+    #[test]
     fn platform_identity_distinguishes_legacy_image_cards_from_authorized_owners() {
         let mut p = provider("openai", "gpt-6.1-terra");
         for (suffix, eligible, canonical) in [

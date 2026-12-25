@@ -574,6 +574,38 @@ mod tests {
         }
     }
     #[test]
+    fn service_origin_keeps_endpoint_base_and_website_scopes_separate() {
+        for host in ["csmy.fun", "csmy.fun:443", "csmy.fun:23457"] {
+            for (suffix, base, v1, website) in [
+                ("", true, false, true),
+                ("///", true, false, true),
+                ("/v1//", true, true, false),
+                ("/api/v1", false, false, false),
+                ("/v1/responses", false, false, false),
+                ("/v1?", false, false, false),
+                ("/?a=1", false, false, false),
+            ] {
+                let url = format!("https://{host}{suffix}");
+                assert!(own_url(&url), "{url}");
+                assert_eq!(is_platform_base_url(&url), base, "{url}");
+                assert_eq!(is_platform_v1_url(&url), v1, "{url}");
+                assert_eq!(is_platform_origin(&url), website, "{url}");
+            }
+        }
+        for url in [
+            "https://CSMY.fun/v1",
+            "https://csmy.fun:0443/v1",
+            "https://csmy.fun:023457/v1",
+            "https://csmy.fun:/v1",
+            "https://csmy.fun/v1#",
+            "https://sub2api.csmy.fun/v1",
+            "https://dl.csmy.fun/v1",
+        ] {
+            assert!(!own_url(url), "{url}");
+        }
+    }
+
+    #[test]
     fn fixed_origin_rejects_lookalikes_credentials_and_downgrades() {
         assert!(own_url("https://csmy.fun/v1/responses"));
         assert!(own_url("https://csmy.fun:23457/v1/responses"));

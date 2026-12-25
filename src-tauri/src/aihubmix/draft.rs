@@ -974,6 +974,29 @@ mod tests {
         }
     }
     #[test]
+    fn service_origin_custom_drafts_keep_their_host_port_and_path() {
+        for (raw, base, v1) in [
+            ("", "https://csmy.fun", "https://csmy.fun/v1"),
+            (
+                " http://127.0.0.1:3456/custom/v1/?test#part ",
+                "http://127.0.0.1:3456/custom",
+                "http://127.0.0.1:3456/custom/v1",
+            ),
+            (
+                "other.example:8443/gateway",
+                "https://other.example:8443/gateway",
+                "https://other.example:8443/gateway/v1",
+            ),
+        ] {
+            let input = json!({"app":"opencode","model":"fixture-model"});
+            let p: Provider =
+                serde_json::from_value(build(&input, raw, "fixture-key").unwrap()).unwrap();
+            assert_eq!(p.website_url.as_deref(), Some(base));
+            assert_eq!(p.settings_config["options"]["baseURL"], v1);
+        }
+    }
+
+    #[test]
     fn anthropic_uses_cc_native_base_url_conventions() {
         for app in [
             "codex", "opencode", "mcode", "dsh", "pi", "omp", "openclaw", "kimi",

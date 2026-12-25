@@ -456,6 +456,15 @@ mod tests {
     }
 
     #[test]
+    fn service_origin_upload_support_separates_the_two_owned_ports() {
+        assert_eq!(origin_slot("https://csmy.fun/v1/responses"), Some(0));
+        assert_eq!(origin_slot("https://csmy.fun:443/v1/responses"), Some(0));
+        assert_eq!(origin_slot("https://csmy.fun:23457/v1/responses"), Some(1));
+        assert_eq!(origin_slot("https://csmy.fun:8443/v1/responses"), None);
+        assert_eq!(origin_slot("https://CSMY.fun:23457/v1/responses"), None);
+    }
+
+    #[test]
     fn upload_client_excludes_third_party_and_lab_urls() {
         for url in [
             "https://example.org/v1/responses",

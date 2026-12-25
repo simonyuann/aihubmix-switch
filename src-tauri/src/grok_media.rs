@@ -791,6 +791,27 @@ mod tests {
     }
 
     #[test]
+    fn service_origin_media_preserves_configured_hosts_and_ports() {
+        for base in [
+            "https://csmy.fun:8443/v1",
+            "https://CSMY.fun:23457/v1",
+            "https://sub2api.csmy.fun/v1",
+            "https://sub2api.csmy.fun:8443/v1",
+        ] {
+            let account = parse_account("a", &config("fixture-key", &format!("{base}/"))).unwrap();
+            assert_eq!(account.base, base);
+            assert!(!crate::product_policy::is_platform_v1_url(&account.base));
+        }
+        for base in [
+            "https://sub2api.csmy.fun/other/v1",
+            "https://csmy.fun/v1/responses",
+            "https://dl.csmy.fun/v1",
+        ] {
+            assert!(parse_account("a", &config("fixture-key", base)).is_err());
+        }
+    }
+
+    #[test]
     fn no_keys_in_tools_and_only_valid_configured_origins() {
         let account =
             parse_account("a", &config("fixture-secret", "https://csmy.fun:23457/v1/")).unwrap();

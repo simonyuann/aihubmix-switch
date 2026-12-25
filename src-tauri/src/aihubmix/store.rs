@@ -228,6 +228,33 @@ impl Store {
 mod tests {
     use super::*;
     #[test]
+    fn service_origin_migration_matches_exact_prefix_and_keeps_current_values() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut store = Store::for_test(dir.path().into());
+        store.settings.account.user_id = Some(17);
+        store.memory_secret("remote:https://csmy.fun:23457:17:user:key:42", "old");
+        store.memory_secret("remote:https://csmy.fun:17:user:key:42", "current");
+        store.memory_secret("remote:https://csmy.fun:234570:17:user:key:42", "other");
+        store.memory_secret("session-owner", r#"["https://csmy.fun:23457",18]"#);
+        store.migrate_platform_credentials().unwrap();
+        assert!(store
+            .secret("remote:https://csmy.fun:23457:17:user:key:42")
+            .is_empty());
+        assert_eq!(
+            store.secret("remote:https://csmy.fun:17:user:key:42"),
+            "current"
+        );
+        assert_eq!(
+            store.secret("remote:https://csmy.fun:234570:17:user:key:42"),
+            "other"
+        );
+        assert_eq!(
+            store.secret("session-owner"),
+            r#"["https://csmy.fun:23457",18]"#
+        );
+    }
+
+    #[test]
     fn credentials_are_authenticated_encrypted_and_absent_from_settings() {
         let dir = tempfile::tempdir().unwrap();
         let mut store = Store::load(dir.path().into()).unwrap();
