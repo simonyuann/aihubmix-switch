@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { useTranslation } from "react-i18next";
 import { useSettingsQuery } from "@/lib/query";
+import { readLocalPreference } from "@/lib/localPreferences";
 import {
   DEFAULT_LANGUAGE,
   isLanguage,
@@ -73,12 +74,8 @@ export function useSettingsForm(): UseSettingsFormResult {
   const { data, isLoading } = useSettingsQuery();
 
   const readPersistedLanguage = useCallback((): Language => {
-    if (typeof window !== "undefined") {
-      const stored = window.localStorage.getItem("language");
-      if (isSupportedLanguage(stored)) {
-        return normalizeLanguage(stored);
-      }
-    }
+    const stored = readLocalPreference("language");
+    if (isSupportedLanguage(stored)) return normalizeLanguage(stored);
     return normalizeLanguage(i18n.language);
   }, [i18n]);
 

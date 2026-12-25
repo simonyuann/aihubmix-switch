@@ -29,6 +29,22 @@ afterEach(() => {
 });
 
 describe("useSettingsForm Hook", () => {
+  it("uses the active language if storage is blocked and settings omit it", () => {
+    useSettingsQueryMock.mockReturnValue({ data: {}, isLoading: false });
+    (i18n as any).language = "en";
+    vi.stubGlobal("localStorage", {
+      getItem: () => {
+        throw new DOMException("Blocked", "SecurityError");
+      },
+    });
+    try {
+      const { result } = renderHook(useSettingsForm);
+      expect(result.current.settings?.language).toBe("en");
+    } finally {
+      vi.unstubAllGlobals();
+    }
+  });
+
   it("ignores an unsupported cached language sharing the Chinese prefix", () => {
     useSettingsQueryMock.mockReturnValue({ data: null, isLoading: false });
     window.localStorage.setItem("language", "zha");

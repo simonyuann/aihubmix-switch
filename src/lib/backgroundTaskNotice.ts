@@ -1,5 +1,9 @@
 import i18n from "@/i18n";
 import { toast } from "@/lib/toast";
+import {
+  readLocalPreference,
+  writeLocalPreference,
+} from "@/lib/localPreferences";
 import { usageApi } from "@/lib/api/usage";
 import { queryClient } from "@/lib/query";
 import { MODELS_DEV_SYNC_CONFIG_QUERY_KEY } from "@/lib/modelsDevAutoSync";
@@ -23,19 +27,11 @@ const shownThisLaunch = new Set<BackgroundTask>();
 const MAX_DETAIL_LENGTH = 300;
 
 function isMuted(task: BackgroundTask): boolean {
-  try {
-    return localStorage.getItem(MUTE_KEY_PREFIX + task) === "1";
-  } catch {
-    return false;
-  }
+  return readLocalPreference(MUTE_KEY_PREFIX + task) === "1";
 }
 
 function mute(task: BackgroundTask) {
-  try {
-    localStorage.setItem(MUTE_KEY_PREFIX + task, "1");
-  } catch {
-    // 存不下就下次启动再提示，不影响使用
-  }
+  writeLocalPreference(MUTE_KEY_PREFIX + task, "1");
 }
 
 /** 连接层失败（reqwest / 更新插件的原文）：原文又长又只有 URL，换成一句话，原文仍在日志里 */

@@ -12,6 +12,10 @@ import { UPDATE_READY_EVENT, checkForUpdate } from "../lib/updater";
 import { settingsApi } from "../lib/api/settings";
 import { extractErrorMessage } from "../utils/errorUtils";
 import { notifyBackgroundTaskFailed } from "../lib/backgroundTaskNotice";
+import {
+  readLocalPreference,
+  writeLocalPreference,
+} from "../lib/localPreferences";
 
 type UpdateProgress = {
   downloaded: number;
@@ -89,14 +93,6 @@ export function UpdateProvider({ children }: { children: React.ReactNode }) {
     return installation.current;
   }, []);
 
-  // 从 localStorage 读取已关闭的版本
-  useEffect(() => {
-    const current = updateInfo?.availableVersion;
-    if (!current) return;
-
-    setIsDismissed(localStorage.getItem(DISMISSED_VERSION_KEY) === current);
-  }, [updateInfo?.availableVersion]);
-
   const [readyUpdate, setReadyUpdate] = useState<ReadyUpdate | null>(null);
   const [autoUpdateSupported, setAutoUpdateSupported] = useState(false);
   const [routingInUse, setRoutingInUse] = useState(false);
@@ -172,7 +168,7 @@ export function UpdateProvider({ children }: { children: React.ReactNode }) {
 
         // 检查是否已经关闭过这个版本的提醒
         setIsDismissed(
-          localStorage.getItem(DISMISSED_VERSION_KEY) ===
+          readLocalPreference(DISMISSED_VERSION_KEY) ===
             result.info.availableVersion,
         );
         return true; // 有更新
@@ -241,13 +237,13 @@ export function UpdateProvider({ children }: { children: React.ReactNode }) {
   const dismissUpdate = useCallback(() => {
     setIsDismissed(true);
     if (updateInfo?.availableVersion) {
-      localStorage.setItem(DISMISSED_VERSION_KEY, updateInfo.availableVersion);
+      writeLocalPreference(DISMISSED_VERSION_KEY, updateInfo.availableVersion);
     }
   }, [updateInfo?.availableVersion]);
 
   const resetDismiss = useCallback(() => {
     setIsDismissed(false);
-    localStorage.removeItem(DISMISSED_VERSION_KEY);
+    writeLocalPreference(DISMISSED_VERSION_KEY, null);
   }, []);
 
   // 启动和运行期间检查，网络异常不打断使用。

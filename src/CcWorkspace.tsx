@@ -79,11 +79,12 @@ import {
 } from "@/config/copilotConfig";
 import { isLinux, isMac, isWindows } from "@/lib/platform";
 import {
-  APP_STORAGE_KEY,
   appPageBelongsTo,
   isAppPage,
+  readStoredApp,
   readStoredView,
   sharedFeatureAppOf,
+  storeApp,
   storeView,
   type GlobalPage,
   type SettingsSection,
@@ -158,7 +159,6 @@ import {
   APP_IDS_WITH,
   type AppIdWith,
   appHas,
-  isKnownAppId,
 } from "@/config/appSpecs";
 
 // Keep the provider page and event listeners ready at startup. Editors, charts
@@ -238,10 +238,7 @@ import { AccountPage } from "@/components/aihubmix/AccountPage";
 import { AnnouncementPage } from "@/components/aihubmix/Announcements";
 import { ToolPage } from "@/components/aihubmix/ToolPage";
 import { HelpPage } from "@/components/aihubmix/HelpPage";
-import {
-  getAdvancedInterface,
-  useAdvancedInterface,
-} from "@/lib/interfaceMode";
+import { useAdvancedInterface } from "@/lib/interfaceMode";
 
 interface SyncStatusUpdatedPayload {
   source?: string;
@@ -251,20 +248,6 @@ interface SyncStatusUpdatedPayload {
 
 type OpenClawConfigTab = "env" | "tools" | "agents";
 
-const getInitialApp = (): AppId => {
-  const saved = localStorage.getItem(APP_STORAGE_KEY);
-  if (saved && isKnownAppId(saved)) {
-    return saved;
-  }
-  return "claude";
-};
-
-const SIMPLE_APP_STORAGE_KEY = "aihubmix:active-tool";
-const getInitialSimpleApp = (): AppId => {
-  const saved = localStorage.getItem(SIMPLE_APP_STORAGE_KEY);
-  return saved && isKnownAppId(saved) ? saved : "codex";
-};
-
 function CcWorkspace() {
   const { t, i18n } = useTranslation();
   const queryClient = useQueryClient();
@@ -272,11 +255,11 @@ function CcWorkspace() {
 
   const advancedInterface = useAdvancedInterface();
   const [activeApp, setActiveApp] = useState<AppId>(() =>
-    getAdvancedInterface() ? getInitialApp() : getInitialSimpleApp(),
+    readStoredApp(advancedInterface),
   );
   const sharedFeatureApp = sharedFeatureAppOf(activeApp);
   const [currentView, setCurrentView] = useState<View>(() =>
-    getAdvancedInterface() ? readStoredView() : "providers",
+    advancedInterface ? readStoredView() : "providers",
   );
   const [settingsSection, setSettingsSection] =
     useState<SettingsSection>("general");
@@ -297,7 +280,7 @@ function CcWorkspace() {
     setShowPlatformGroups(false);
     setCurrentView((view) => (view === "settings" ? view : "providers"));
     setSettingsSection("general");
-    setActiveApp(advancedInterface ? getInitialApp() : getInitialSimpleApp());
+    setActiveApp(readStoredApp(advancedInterface));
   }, [advancedInterface]);
   const [hasOpenedAdd, setHasOpenedAdd] = useState(false);
   const [authScrollTarget, setAuthScrollTarget] =
@@ -1097,10 +1080,7 @@ function CcWorkspace() {
     if (confirmLeave(() => selectApp(app))) return;
     closeProviderPanels();
     setActiveApp(app);
-    localStorage.setItem(
-      advancedInterface ? APP_STORAGE_KEY : SIMPLE_APP_STORAGE_KEY,
-      app,
-    );
+    storeApp(advancedInterface, app);
     setCurrentView("providers");
   };
 

@@ -1,5 +1,9 @@
 import { useSyncExternalStore } from "react";
 import { getCurrentWebview } from "@tauri-apps/api/webview";
+import {
+  readLocalPreference,
+  writeLocalPreference,
+} from "@/lib/localPreferences";
 
 /**
  * 界面密度与缩放（设置 › 通用 › 外观）。只影响主窗口，存在 localStorage 里，和明暗一样不进后端设置。
@@ -24,24 +28,15 @@ interface InterfacePrefs {
 }
 
 function readDensity(): Density {
-  try {
-    const saved = localStorage.getItem(DENSITY_STORAGE_KEY);
-    if (saved === "comfortable" || saved === "compact") return saved;
-  } catch {
-    // 读不到就用默认
-  }
-  return DEFAULT_DENSITY;
+  const saved = readLocalPreference(DENSITY_STORAGE_KEY);
+  return saved === "comfortable" || saved === "compact"
+    ? saved
+    : DEFAULT_DENSITY;
 }
 
 function readZoom(): ZoomLevel {
-  try {
-    const saved = Number(localStorage.getItem(ZOOM_STORAGE_KEY));
-    const level = ZOOM_LEVELS.find((z) => z === saved);
-    if (level) return level;
-  } catch {
-    // 读不到就用默认
-  }
-  return 1;
+  const saved = Number(readLocalPreference(ZOOM_STORAGE_KEY));
+  return ZOOM_LEVELS.find((z) => z === saved) ?? 1;
 }
 
 let prefs: InterfacePrefs = { density: readDensity(), zoom: readZoom() };
@@ -66,21 +61,13 @@ function applyZoom(zoom: ZoomLevel) {
 
 export function setDensity(density: Density) {
   document.documentElement.dataset.density = density;
-  try {
-    localStorage.setItem(DENSITY_STORAGE_KEY, density);
-  } catch {
-    // 记不住也不影响这次切换
-  }
+  writeLocalPreference(DENSITY_STORAGE_KEY, density);
   emit({ ...prefs, density });
 }
 
 export function setZoom(zoom: ZoomLevel) {
   applyZoom(zoom);
-  try {
-    localStorage.setItem(ZOOM_STORAGE_KEY, String(zoom));
-  } catch {
-    // 记不住也不影响这次切换
-  }
+  writeLocalPreference(ZOOM_STORAGE_KEY, String(zoom));
   emit({ ...prefs, zoom });
 }
 

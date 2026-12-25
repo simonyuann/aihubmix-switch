@@ -12,6 +12,10 @@ import {
   type Density,
 } from "@/lib/interfacePrefs";
 import { isMac } from "@/lib/platform";
+import {
+  readLocalPreference,
+  writeLocalPreference,
+} from "@/lib/localPreferences";
 
 /** 窗口窄于这个宽度时侧栏自动收成图标轨（用户手动选过就按手动的来）。 */
 export const SIDEBAR_AUTO_COLLAPSE_WIDTH = 960;
@@ -127,13 +131,9 @@ export const sidebarWidth = (
 ) => (collapsed ? sidebarRailWidth(density) : SIDEBAR_EXPANDED_WIDTH);
 
 function readManualPreference(): boolean | null {
-  try {
-    const saved = localStorage.getItem(STORAGE_KEY);
-    if (saved === "true") return true;
-    if (saved === "false") return false;
-  } catch {
-    // 读不到就按窗口宽度自动决定
-  }
+  const saved = readLocalPreference(STORAGE_KEY);
+  if (saved === "true") return true;
+  if (saved === "false") return false;
   return null;
 }
 
@@ -179,11 +179,7 @@ export function useSidebarCollapsed(
     const next = !collapsed;
     animateFrom.current = width;
     setManual(next);
-    try {
-      localStorage.setItem(STORAGE_KEY, String(next));
-    } catch {
-      // 记不住也不影响这次切换
-    }
+    writeLocalPreference(STORAGE_KEY, String(next));
   }, [collapsed, width]);
 
   useEffect(() => {

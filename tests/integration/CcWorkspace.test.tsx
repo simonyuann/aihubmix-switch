@@ -268,6 +268,47 @@ describe("App integration with MSW", () => {
     localStorage.removeItem("cc-switch-last-app");
   });
 
+  it("opens the simple Codex home when local storage is blocked", async () => {
+    const { default: App } = await import("@/CcWorkspace");
+    const denied = () => {
+      throw new DOMException("Blocked", "SecurityError");
+    };
+    vi.stubGlobal("localStorage", { getItem: denied, setItem: denied });
+    try {
+      const { container } = renderApp(App);
+      await waitFor(() =>
+        expect(container.querySelector("#current-tool-name")).toHaveTextContent(
+          "Codex",
+        ),
+      );
+    } finally {
+      vi.unstubAllGlobals();
+    }
+  }, 10_000);
+
+  it("leaves the stored page on app selection even when writes fail", async () => {
+    const { default: App } = await import("@/CcWorkspace");
+    localStorage.setItem("cc-switch-last-view", "skills");
+    vi.stubGlobal("localStorage", {
+      getItem: localStorage.getItem.bind(localStorage),
+      setItem: () => {
+        throw new DOMException("Full", "QuotaExceededError");
+      },
+    });
+    try {
+      renderApp(App);
+      await screen.findByTestId("unified-skills-panel");
+      fireEvent.click(sidebarApp("Codex"));
+      await waitFor(() =>
+        expect(screen.getByTestId("provider-list")).toHaveTextContent(
+          "codex-1",
+        ),
+      );
+    } finally {
+      vi.unstubAllGlobals();
+    }
+  }, 10_000);
+
   it("covers basic provider flows via real hooks", async () => {
     const { default: App } = await import("@/CcWorkspace");
     renderApp(App);

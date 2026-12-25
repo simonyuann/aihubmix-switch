@@ -4,6 +4,10 @@ import { Download, Loader2 } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { useUpdate } from "@/contexts/UpdateContext";
 import { settingsApi } from "@/lib/api";
+import {
+  readLocalPreference,
+  writeLocalPreference,
+} from "@/lib/localPreferences";
 import { toast } from "@/lib/toast";
 import { extractErrorMessage } from "@/utils/errorUtils";
 
@@ -11,14 +15,6 @@ import { extractErrorMessage } from "@/utils/errorUtils";
 const DISMISSED_KEY = "ccswitch:autoUpdate:promptDismissedVersion";
 // 提示挂着时多久重取一次路由状态（本机 IPC，开销可忽略）
 const ROUTING_REFRESH_MS = 5000;
-
-function readDismissed(): string | null {
-  try {
-    return localStorage.getItem(DISMISSED_KEY);
-  } catch {
-    return null;
-  }
-}
 
 /**
  * 自动更新在后台下好新版本后，主界面内容区右下角的安装提示。
@@ -28,7 +24,9 @@ export function AutoUpdatePrompt() {
   const { t } = useTranslation();
   const { readyUpdate, routingInUse, refreshAutoUpdate, resetDismiss } =
     useUpdate();
-  const [dismissedVersion, setDismissedVersion] = useState(readDismissed);
+  const [dismissedVersion, setDismissedVersion] = useState(() =>
+    readLocalPreference(DISMISSED_KEY),
+  );
   const [installing, setInstalling] = useState(false);
 
   const version = readyUpdate?.version;
@@ -48,11 +46,7 @@ export function AutoUpdatePrompt() {
   const handleLater = useCallback(() => {
     if (!version) return;
     setDismissedVersion(version);
-    try {
-      localStorage.setItem(DISMISSED_KEY, version);
-    } catch {
-      // 存不下就只在本次运行里不再弹
-    }
+    writeLocalPreference(DISMISSED_KEY, version);
   }, [version]);
 
   const handleInstall = useCallback(async () => {

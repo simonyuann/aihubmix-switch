@@ -64,6 +64,64 @@ describe("UpdateProvider auto update", () => {
     info: { currentVersion: "4.0.0", availableVersion: version },
   });
 
+  it("keeps update results and dismissal controls usable without storage", async () => {
+    const denied = () => {
+      throw new DOMException("Blocked", "SecurityError");
+    };
+    vi.stubGlobal("localStorage", {
+      getItem: denied,
+      setItem: denied,
+      removeItem: denied,
+    });
+    mocks.checkForUpdate.mockResolvedValue(available("4.1.0"));
+    try {
+      render(
+        <UpdateProvider>
+          <Probe />
+        </UpdateProvider>,
+      );
+      await act(async () => {
+        expect(await ctx.checkUpdate()).toBe(true);
+      });
+      expect(ctx.hasUpdate).toBe(true);
+      expect(ctx.error).toBeNull();
+      act(() => ctx.dismissUpdate());
+      expect(ctx.isDismissed).toBe(true);
+      act(() => ctx.resetDismiss());
+      expect(ctx.isDismissed).toBe(false);
+    } finally {
+      vi.unstubAllGlobals();
+    }
+  });
+
+  it("restores only the dismissed version and removes the key on reset", async () => {
+    const key = "ccswitch:update:dismissedVersion";
+    localStorage.setItem(key, "4.1.0");
+    mocks.checkForUpdate.mockResolvedValue(available("4.1.0"));
+    try {
+      render(
+        <UpdateProvider>
+          <Probe />
+        </UpdateProvider>,
+      );
+      await act(async () => {
+        await ctx.checkUpdate();
+      });
+      expect(ctx.isDismissed).toBe(true);
+      mocks.checkForUpdate.mockResolvedValue(available("4.2.0"));
+      await act(async () => {
+        await ctx.checkUpdate();
+      });
+      expect(ctx.isDismissed).toBe(false);
+      act(() => ctx.dismissUpdate());
+      expect(localStorage.getItem(key)).toBe("4.2.0");
+      act(() => ctx.resetDismiss());
+      expect(localStorage.getItem(key)).toBeNull();
+    } finally {
+      localStorage.removeItem(key);
+    }
+  });
+
   it("starts the background download as soon as the startup check finds a new version", async () => {
     // 开发构建不主动下载，这里按正式构建测
     vi.stubEnv("DEV", false);
