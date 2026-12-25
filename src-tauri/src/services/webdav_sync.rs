@@ -5,7 +5,6 @@
 
 use std::collections::BTreeMap;
 
-use chrono::Utc;
 use serde_json::Value;
 
 use crate::error::AppError;
@@ -13,7 +12,7 @@ use crate::services::webdav::{
     auth_from_credentials, build_remote_url, ensure_remote_directories, get_bytes, head_etag,
     path_segments, put_bytes, test_connection, WebDavAuth,
 };
-use crate::settings::{update_webdav_sync_status, WebDavSyncSettings, WebDavSyncStatus};
+use crate::settings::{update_webdav_sync_status, WebDavSyncSettings};
 
 use super::sync_protocol::{
     apply_snapshot, build_local_snapshot, decrypt_artifact_from_download,
@@ -105,10 +104,10 @@ pub async fn upload(
     };
 
     let _persisted = persist_sync_success_best_effort(
-        settings,
+        &mut settings.status,
         snapshot.manifest_hash,
         etag,
-        persist_sync_success,
+        update_webdav_sync_status,
     );
     Ok(serde_json::json!({ "status": "uploaded" }))
 }
@@ -159,10 +158,10 @@ pub async fn download(
 
     let manifest_hash = sha256_hex(&snapshot.manifest_bytes);
     let _persisted = persist_sync_success_best_effort(
-        settings,
+        &mut settings.status,
         manifest_hash,
         snapshot.manifest_etag,
-        persist_sync_success,
+        update_webdav_sync_status,
     );
     Ok(serde_json::json!({
         "status": "downloaded",
@@ -199,25 +198,6 @@ pub async fn fetch_remote_info(settings: &WebDavSyncSettings) -> Result<Option<V
     });
 
     Ok(Some(payload))
-}
-
-// ─── Sync status persistence ─────────────────────────────────
-
-fn persist_sync_success(
-    settings: &mut WebDavSyncSettings,
-    manifest_hash: String,
-    etag: Option<String>,
-) -> Result<(), AppError> {
-    let status = WebDavSyncStatus {
-        last_sync_at: Some(Utc::now().timestamp()),
-        last_error: None,
-        last_error_source: None,
-        last_local_manifest_hash: Some(manifest_hash.clone()),
-        last_remote_manifest_hash: Some(manifest_hash),
-        last_remote_etag: etag,
-    };
-    settings.status = status.clone();
-    update_webdav_sync_status(status)
 }
 
 async fn find_remote_snapshot(

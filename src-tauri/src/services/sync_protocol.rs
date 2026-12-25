@@ -14,6 +14,7 @@ use sha2::{Digest, Sha256};
 use crate::error::AppError;
 use crate::services::skill::{skill_state_read_guard, skill_state_write_guard, SkillService};
 use crate::services::sync_crypto;
+use crate::settings::WebDavSyncStatus;
 
 mod archive;
 pub(super) mod transfer;
@@ -653,16 +654,23 @@ pub(crate) fn normalize_device_name(raw: &str) -> Option<String> {
 
 // ─── Sync status persistence ─────────────────────────────────
 
-pub(crate) fn persist_sync_success_best_effort<S, F>(
-    settings: &mut S,
+/// Mark a completed transfer even if the local status file cannot be updated.
+/// The snapshot itself is authoritative once upload or application succeeds.
+pub(crate) fn persist_sync_success_best_effort(
+    status: &mut WebDavSyncStatus,
     manifest_hash: String,
     etag: Option<String>,
-    persist_fn: F,
-) -> bool
-where
-    F: FnOnce(&mut S, String, Option<String>) -> Result<(), AppError>,
-{
-    match persist_fn(settings, manifest_hash, etag) {
+    store: impl FnOnce(WebDavSyncStatus) -> Result<(), AppError>,
+) -> bool {
+    *status = WebDavSyncStatus {
+        last_sync_at: Some(Utc::now().timestamp()),
+        last_error: None,
+        last_error_source: None,
+        last_local_manifest_hash: Some(manifest_hash.clone()),
+        last_remote_manifest_hash: Some(manifest_hash),
+        last_remote_etag: etag,
+    };
+    match store(status.clone()) {
         Ok(()) => true,
         Err(err) => {
             log::warn!("[Sync] Persist sync status failed, keep operation success: {err}");
@@ -759,27 +767,43 @@ mod tests {
     }
 
     #[test]
-    fn persist_best_effort_returns_true_on_success() {
-        let mut dummy = ();
+    fn completed_transfer_replaces_stale_errors_and_records_both_hashes() {
+        let mut status = WebDavSyncStatus {
+            last_error: Some("previous failure".into()),
+            last_error_source: Some("manual".into()),
+            ..Default::default()
+        };
         let ok = persist_sync_success_best_effort(
-            &mut dummy,
-            "hash".to_string(),
-            Some("etag".to_string()),
-            |_settings, _hash, _etag| Ok(()),
+            &mut status,
+            "hash".into(),
+            Some("etag".into()),
+            |saved| {
+                assert!(saved.last_sync_at.is_some());
+                assert_eq!(saved.last_local_manifest_hash.as_deref(), Some("hash"));
+                assert_eq!(saved.last_remote_manifest_hash.as_deref(), Some("hash"));
+                assert_eq!(saved.last_remote_etag.as_deref(), Some("etag"));
+                assert_eq!(saved.last_error, None);
+                assert_eq!(saved.last_error_source, None);
+                Ok(())
+            },
         );
         assert!(ok);
+        assert_eq!(status.last_remote_etag.as_deref(), Some("etag"));
+        assert_eq!(status.last_error, None);
     }
 
     #[test]
-    fn persist_best_effort_returns_false_on_error() {
-        let mut dummy = ();
-        let ok = persist_sync_success_best_effort(
-            &mut dummy,
-            "hash".to_string(),
-            None,
-            |_settings, _hash, _etag| Err(AppError::Config("boom".to_string())),
-        );
+    fn failed_status_write_keeps_the_completed_transfer_in_memory() {
+        let mut status = WebDavSyncStatus {
+            last_remote_etag: Some("stale".into()),
+            ..Default::default()
+        };
+        let ok = persist_sync_success_best_effort(&mut status, "hash".into(), None, |_| {
+            Err(AppError::Config("boom".to_string()))
+        });
         assert!(!ok);
+        assert_eq!(status.last_remote_etag, None);
+        assert_eq!(status.last_local_manifest_hash.as_deref(), Some("hash"));
     }
 
     fn manifest_with(format: &str, version: u32, db_compat_version: Option<u32>) -> SyncManifest {

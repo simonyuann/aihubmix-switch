@@ -5,12 +5,11 @@
 
 use std::collections::BTreeMap;
 
-use chrono::Utc;
 use serde_json::Value;
 
 use crate::error::AppError;
 use crate::services::s3::{self, S3Credentials};
-use crate::settings::{update_s3_sync_status, S3SyncSettings, WebDavSyncStatus};
+use crate::settings::{update_s3_sync_status, S3SyncSettings};
 
 use super::sync_protocol::{
     apply_snapshot, build_local_snapshot, decrypt_artifact_from_download,
@@ -93,10 +92,10 @@ pub async fn upload(
     };
 
     let _persisted = persist_sync_success_best_effort(
-        settings,
+        &mut settings.status,
         snapshot.manifest_hash,
         etag,
-        persist_sync_success,
+        update_s3_sync_status,
     );
     Ok(serde_json::json!({ "status": "uploaded" }))
 }
@@ -138,8 +137,12 @@ pub async fn download(
     apply_snapshot(db, &db_sql, &skills_zip)?;
 
     let manifest_hash = sha256_hex(&manifest_bytes);
-    let _persisted =
-        persist_sync_success_best_effort(settings, manifest_hash, etag, persist_sync_success);
+    let _persisted = persist_sync_success_best_effort(
+        &mut settings.status,
+        manifest_hash,
+        etag,
+        update_s3_sync_status,
+    );
     Ok(serde_json::json!({ "status": "downloaded" }))
 }
 
@@ -178,25 +181,6 @@ pub async fn fetch_remote_info(settings: &S3SyncSettings) -> Result<Option<Value
     });
 
     Ok(Some(payload))
-}
-
-// ─── Sync status persistence ─────────────────────────────────
-
-fn persist_sync_success(
-    settings: &mut S3SyncSettings,
-    manifest_hash: String,
-    etag: Option<String>,
-) -> Result<(), AppError> {
-    let status = WebDavSyncStatus {
-        last_sync_at: Some(Utc::now().timestamp()),
-        last_error: None,
-        last_error_source: None,
-        last_local_manifest_hash: Some(manifest_hash.clone()),
-        last_remote_manifest_hash: Some(manifest_hash),
-        last_remote_etag: etag,
-    };
-    settings.status = status.clone();
-    update_s3_sync_status(status)
 }
 
 // ─── Download & verify ───────────────────────────────────────
