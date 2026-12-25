@@ -1,11 +1,8 @@
 import * as React from "react";
 import * as DialogPrimitive from "@radix-ui/react-dialog";
 import { X } from "lucide-react";
-import {
-  ModalDragStrip,
-  usePageHeaderBottom,
-  WindowControlsContext,
-} from "./window-chrome";
+import { MODAL_LAYERS, ModalPortal } from "./modal-portal";
+import { usePageHeaderBottom, WindowControlsContext } from "./window-chrome";
 import { cn } from "@/lib/utils";
 
 /**
@@ -15,6 +12,7 @@ import { cn } from "@/lib/utils";
 const Sheet = DialogPrimitive.Root;
 const SheetTrigger = DialogPrimitive.Trigger;
 const SheetClose = DialogPrimitive.Close;
+const SHEET_LAYER = MODAL_LAYERS.nested;
 
 interface SheetContentProps
   extends React.ComponentPropsWithoutRef<typeof DialogPrimitive.Content> {
@@ -66,15 +64,13 @@ const SheetContent = React.forwardRef<
     ref,
   ) => {
     return (
-      <DialogPrimitive.Portal>
-        <DialogPrimitive.Overlay className="fixed inset-0 z-50 bg-overlay data-[state=open]:animate-in data-[state=closed]:animate-out data-[state=closed]:fade-out-0 data-[state=open]:fade-in-0">
-          <ModalDragStrip />
-        </DialogPrimitive.Overlay>
+      <ModalPortal layerClass={SHEET_LAYER}>
         <SheetPanel
           ref={ref}
           style={{ width, ...style }}
           className={cn(
-            "fixed inset-y-0 end-0 z-50 flex max-w-[100vw] flex-col overflow-hidden rounded-s-dialog border-s border-border bg-surface text-fg-1 shadow-v7-lg outline-none duration-200 data-[state=open]:animate-in data-[state=closed]:animate-out data-[state=closed]:fade-out-0 data-[state=open]:fade-in-0 data-[state=closed]:slide-out-to-right-4 data-[state=open]:slide-in-from-right-4",
+            "fixed inset-y-0 end-0 flex max-w-[100vw] flex-col overflow-hidden rounded-s-dialog border-s border-border bg-surface text-fg-1 shadow-v7-lg outline-none duration-200 data-[state=open]:animate-in data-[state=closed]:animate-out data-[state=closed]:fade-out-0 data-[state=open]:fade-in-0 data-[state=closed]:slide-out-to-right-4 data-[state=open]:slide-in-from-right-4",
+            SHEET_LAYER,
             className,
           )}
           onInteractOutside={(event) => {
@@ -91,7 +87,7 @@ const SheetContent = React.forwardRef<
             <X className="h-4 w-4" strokeWidth={1.5} />
           </DialogPrimitive.Close>
         </SheetPanel>
-      </DialogPrimitive.Portal>
+      </ModalPortal>
     );
   },
 );

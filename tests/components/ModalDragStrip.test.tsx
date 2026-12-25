@@ -68,6 +68,27 @@ async function pressOutside(target: Element) {
 }
 
 describe("ModalDragStrip", () => {
+  it.each([
+    { zIndex: undefined, layer: "z-40" },
+    { zIndex: "nested", layer: "z-50" },
+    { zIndex: "alert", layer: "z-[60]" },
+    { zIndex: "top", layer: "z-[110]" },
+  ] as const)(
+    "places the overlay immediately below the dialog at $layer",
+    ({ zIndex, layer }) => {
+      render(
+        <Dialog open>
+          <DialogContent zIndex={zIndex} aria-describedby={undefined}>
+            <DialogTitle>Edit</DialogTitle>
+          </DialogContent>
+        </Dialog>,
+      );
+      const dialog = screen.getByRole("dialog");
+      expect(dialog).toHaveClass(layer);
+      expect(dialog.previousElementSibling).toHaveClass("bg-overlay", layer);
+    },
+  );
+
   it("keeps focus inside a headerless dialog and restores it on Escape", async () => {
     const user = userEvent.setup();
     render(
@@ -175,7 +196,15 @@ describe("ModalDragStrip", () => {
   it("covers sheets, including ones dismissed by clicking the overlay", async () => {
     const { onOpenChange } = renderSheet();
     const strip = getStrip()!;
-    expect(strip.parentElement).toHaveClass("fixed", "inset-0");
+    const sheet = screen.getByRole("dialog");
+    expect(sheet).toHaveClass("z-50");
+    expect(sheet.previousElementSibling).toBe(strip.parentElement);
+    expect(strip.parentElement).toHaveClass(
+      "fixed",
+      "inset-0",
+      "bg-overlay",
+      "z-50",
+    );
 
     await pressOutside(strip);
     expect(onOpenChange).not.toHaveBeenCalled();
