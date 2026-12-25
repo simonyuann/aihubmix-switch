@@ -276,6 +276,7 @@ fn unified_spec(native: &Value) -> Value {
 mod tests {
     use super::*;
     use crate::app_config::{McpApps, McpServer};
+    use crate::test_support::{EnvVars, TestHome};
 
     #[test]
     fn codebuddy_mcp_uses_the_first_existing_user_file() {
@@ -417,11 +418,10 @@ mod tests {
     #[test]
     #[serial_test::serial]
     fn import_skips_a_stored_server_it_cannot_read() {
-        let dir = tempfile::tempdir().unwrap();
-        let _env = crate::test_support::EnvVars::new()
-            .set("CC_SWITCH_TEST_HOME", dir.path())
-            .set("CODEBUDDY_CONFIG_DIR", dir.path());
+        let home = TestHome::new();
+        let _env = EnvVars::new().set("CODEBUDDY_CONFIG_DIR", home.path());
         let path = config_path();
+        assert_eq!(path, home.path().join(".mcp.json"));
         std::fs::create_dir_all(path.parent().unwrap()).unwrap();
         std::fs::write(
             &path,
@@ -472,23 +472,18 @@ mod tests {
     #[test]
     #[serial_test::serial]
     fn config_path_honors_settings_override_dir_for_base_dir() {
-        let dir = tempfile::tempdir().unwrap();
-        let home = dir.path().join("home");
-        let override_dir = dir.path().join("override-codebuddy");
-        std::fs::create_dir_all(&home).unwrap();
+        let home = TestHome::new();
+        let override_dir = home.path().join("override-codebuddy");
         std::fs::create_dir_all(&override_dir).unwrap();
         // Put a legacy .codebuddy.json in home; override_dir must not pick it up.
-        std::fs::write(home.join(".codebuddy.json"), "{}").unwrap();
-        let _env = crate::test_support::EnvVars::new().set("CC_SWITCH_TEST_HOME", &home);
+        std::fs::write(home.path().join(".codebuddy.json"), "{}").unwrap();
+        let _env = EnvVars::new().remove("CODEBUDDY_CONFIG_DIR");
 
-        let prev = crate::settings::get_settings();
-        let mut next = prev.clone();
+        let mut next = crate::settings::get_settings();
         next.codebuddy_config_dir = Some(override_dir.to_string_lossy().into_owned());
         crate::settings::update_settings(next).unwrap();
 
         assert_eq!(base_dir(), override_dir);
         assert_eq!(config_path(), override_dir.join(".mcp.json"));
-
-        crate::settings::update_settings(prev).unwrap();
     }
 }
