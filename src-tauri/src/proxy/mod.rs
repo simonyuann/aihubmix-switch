@@ -32,6 +32,7 @@ pub mod privacy_filter;
 pub mod provider_router;
 pub mod providers;
 pub mod response_processor;
+mod response_representation;
 pub(crate) mod responses_upload;
 pub(crate) mod server;
 pub mod session;

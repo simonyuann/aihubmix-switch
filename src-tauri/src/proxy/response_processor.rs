@@ -3,18 +3,21 @@
 //! 统一处理流式和非流式 API 响应
 
 use super::{
-    content_encoding::{decompress_body_with_limit, get_content_encoding, DecompressError},
     forwarder::ActiveConnectionGuard,
     handler_config::{StreamUsageEventFilter, UsageParserConfig},
     handler_context::{RequestContext, StreamingTimeoutConfig},
     hyper_client::{ProxyResponse, MAX_RESPONSE_BODY_BYTES},
+    response_representation::{
+        opaque_response, passthrough_response_builder, response_encoding,
+        strip_entity_headers_for_rebuilt_body, unrepresentable_response, ResponseBody,
+    },
     server::ProxyState,
     sse::{strip_sse_field, SseBuffer},
     usage::parser::TokenUsage,
     ProxyError,
 };
 use crate::database::PRICING_SOURCE_REQUEST;
-use axum::http::{header::HeaderMap, HeaderName};
+use axum::http::HeaderMap;
 use axum::response::{IntoResponse, Response};
 use bytes::Bytes;
 use futures::stream::{Stream, StreamExt};
@@ -29,71 +32,15 @@ use std::{
 };
 use tokio::sync::Mutex;
 
-// ============================================================================
-// 响应头处理
-// ============================================================================
-
-/// RFC 2616 / RFC 7230 中定义的不应被代理继续转发的响应头。
-const HOP_BY_HOP_RESPONSE_HEADERS: &[&str] = &[
-    "connection",
-    "keep-alive",
-    "proxy-authenticate",
-    "proxy-authorization",
-    "proxy-connection",
-    "te",
-    "trailer",
-    "trailers",
-    "transfer-encoding",
-    "upgrade",
-];
-
-/// 移除响应侧 hop-by-hop 头，以及 `Connection` 中点名的扩展头。
-pub(crate) fn strip_hop_by_hop_response_headers(headers: &mut HeaderMap) {
-    let connection_listed_headers: Vec<HeaderName> = headers
-        .get_all(axum::http::header::CONNECTION)
-        .iter()
-        .filter_map(|value| value.to_str().ok())
-        .flat_map(|value| value.split(','))
-        .map(str::trim)
-        .filter(|name| !name.is_empty())
-        .filter_map(|name| HeaderName::from_bytes(name.as_bytes()).ok())
-        .collect();
-
-    for name in HOP_BY_HOP_RESPONSE_HEADERS {
-        headers.remove(*name);
+/// A protocol bridge cannot substitute an upstream wire format for the
+/// client protocol. Reject it before committing a successful streaming status.
+pub(super) fn plain_response_stream(
+    response: ProxyResponse,
+) -> Result<futures::stream::BoxStream<'static, Result<Bytes, std::io::Error>>, ProxyError> {
+    if response_encoding(response.headers()).is_encoded() {
+        return Err(unrepresentable_response());
     }
-
-    for name in connection_listed_headers {
-        headers.remove(name);
-    }
-}
-
-/// 移除在重建响应体后会失真的实体头。
-pub(crate) fn strip_entity_headers_for_rebuilt_body(headers: &mut HeaderMap) {
-    headers.remove(axum::http::header::CONTENT_ENCODING);
-    headers.remove(axum::http::header::CONTENT_LENGTH);
-    headers.remove(axum::http::header::TRANSFER_ENCODING);
-}
-
-/// 重建 JSON 时只发送一个本地 Content-Type，即使上游的 Connection 点名了它。
-/// 改写 SSE 时保留过滤后的上游类型，不能使用此构造器。
-pub(super) fn rewritten_json_response_builder(
-    status: axum::http::StatusCode,
-    mut headers: HeaderMap,
-) -> axum::http::response::Builder {
-    strip_entity_headers_for_rebuilt_body(&mut headers);
-    strip_hop_by_hop_response_headers(&mut headers);
-    headers.remove(axum::http::header::CONTENT_TYPE);
-
-    // Builder::header 追加同名值，保留 Set-Cookie 等多值头的顺序。
-    let mut builder = Response::builder().status(status);
-    for (name, value) in &headers {
-        builder = builder.header(name, value);
-    }
-    builder.header(
-        axum::http::header::CONTENT_TYPE,
-        axum::http::HeaderValue::from_static("application/json"),
-    )
+    Ok(response.bytes_stream())
 }
 
 /// 读取响应体并在需要时解压，确保 headers 与返回 body 一致。
@@ -101,11 +48,11 @@ pub(super) fn rewritten_json_response_builder(
 /// `body_timeout`: 整包超时。当非零时用 `tokio::time::timeout` 包住 `.bytes()` 调用，
 /// 防止上游发完响应头后卡住 body 导致请求永远挂住。
 /// 传入 `Duration::ZERO` 表示不启用超时（故障转移关闭时）。
-pub(crate) async fn read_decoded_body(
+pub(super) async fn read_response_body(
     response: ProxyResponse,
     tag: &str,
     body_timeout: Duration,
-) -> Result<(HeaderMap, http::StatusCode, Bytes), ProxyError> {
+) -> Result<(HeaderMap, http::StatusCode, ResponseBody), ProxyError> {
     let mut headers = response.headers().clone();
     let status = response.status();
     let bytes_future = response.bytes_with_limit(MAX_RESPONSE_BODY_BYTES);
@@ -129,34 +76,12 @@ pub(crate) async fn read_decoded_body(
         format_headers(&headers)
     );
 
-    let mut body_bytes = raw_bytes.clone();
-    let mut decoded = false;
-
-    if let Some(encoding) = get_content_encoding(&headers) {
-        log::debug!("[{tag}] 解压非流式响应: content-encoding={encoding}");
-        match decompress_body_with_limit(&encoding, &raw_bytes, MAX_RESPONSE_BODY_BYTES) {
-            Ok(Some(decompressed)) => {
-                // 解码器在预算耗尽处即截停，此处必然 ≤ MAX_RESPONSE_BODY_BYTES
-                body_bytes = Bytes::from(decompressed);
-                decoded = true;
-            }
-            // 不支持的编码：原样透传且保留 content-encoding 头，
-            // 让下游诊断/客户端知道这仍是压缩字节
-            Ok(None) => {}
-            Err(DecompressError::TooLarge { .. }) => {
-                return Err(ProxyError::ResponseBodyTooLarge(MAX_RESPONSE_BODY_BYTES));
-            }
-            Err(DecompressError::Io(e)) => {
-                log::warn!("[{tag}] 解压失败 ({encoding}): {e}，使用原始数据");
-            }
-        }
-    }
-
-    if decoded {
+    let body = response_encoding(&headers).decode(raw_bytes, MAX_RESPONSE_BODY_BYTES)?;
+    if matches!(body, ResponseBody::Decoded(_)) {
         strip_entity_headers_for_rebuilt_body(&mut headers);
     }
 
-    Ok((headers, status, body_bytes))
+    Ok((headers, status, body))
 }
 
 // ============================================================================
@@ -195,24 +120,28 @@ pub async fn handle_streaming(
         status.as_u16(),
         format_headers(response.headers())
     );
-    // 检查流式响应是否被压缩（SSE 通常不压缩，如果压缩则 SSE 解析会失败）
-    let stream_content_encoding = get_content_encoding(response.headers());
-    if let Some(encoding) = stream_content_encoding.as_deref() {
-        log::warn!(
-            "[{}] 流式响应含 content-encoding={encoding}，SSE 解析可能失败。\
-             上游在 accept-encoding 透传后压缩了 SSE 流；model 回写对该流跳过。",
-            ctx.tag
-        );
-    }
-
     let mut response_headers = response.headers().clone();
-    strip_hop_by_hop_response_headers(&mut response_headers);
+    if response_encoding(&response_headers).is_encoded() {
+        // No event parsing, including debug inspection. Keep both timeouts
+        // and the active connection guard until EOF or downstream cancellation.
+        let stream = passthrough_stream(
+            response.bytes_stream(),
+            ctx.tag,
+            ctx.streaming_timeout_config(),
+            connection_guard,
+            None,
+        );
+        return opaque_response(
+            status,
+            response_headers,
+            axum::body::Body::from_stream(stream),
+        )
+        .unwrap_or_else(IntoResponse::into_response);
+    }
 
     // Claude /v1/messages 透传：把响应 model 回写为客户端请求 model。rewrite 会改变
     // SSE 字节数，必须剥掉 Content-Length 等实体头，否则下游按旧长度截断/挂起。
-    // 压缩流的字节不是明文 SSE，按 UTF-8 事件边界重写会产出带 content-encoding 的
-    // 损坏文本；此时退回原样透传，而不是重写。
-    let force_response_model = if status.is_success() && stream_content_encoding.is_none() {
+    let force_response_model = if status.is_success() {
         super::model_mapper::force_response_model_for_request(&ctx.app_type, &ctx.request_model)
             .map(str::to_string)
     } else {
@@ -222,12 +151,7 @@ pub async fn handle_streaming(
         strip_entity_headers_for_rebuilt_body(&mut response_headers);
     }
 
-    let mut builder = axum::response::Response::builder().status(status);
-
-    // 复制响应头
-    for (key, value) in &response_headers {
-        builder = builder.header(key, value);
-    }
+    let builder = passthrough_response_builder(status, response_headers);
 
     // 创建字节流
     let stream = response.bytes_stream();
@@ -276,8 +200,14 @@ pub async fn handle_non_streaming(
         } else {
             Duration::ZERO
         };
-    let (mut response_headers, status, body_bytes) =
-        read_decoded_body(response, ctx.tag, body_timeout).await?;
+    let (mut response_headers, status, body) =
+        read_response_body(response, ctx.tag, body_timeout).await?;
+    let body_bytes = match body {
+        ResponseBody::Opaque(raw) => {
+            return opaque_response(status, response_headers, axum::body::Body::from(raw));
+        }
+        ResponseBody::Plain(bytes) | ResponseBody::Decoded(bytes) => bytes,
+    };
     if terminal_hook.is_some()
         && status.is_success()
         && terminal_json_response_succeeded(&body_bytes)
@@ -286,8 +216,6 @@ pub async fn handle_non_streaming(
             hook().await;
         }
     }
-    strip_hop_by_hop_response_headers(&mut response_headers);
-
     log::debug!(
         "[{}] 上游响应体已接收: bytes={} (content omitted)",
         ctx.tag,
@@ -373,7 +301,7 @@ pub async fn handle_non_streaming(
     // Claude /v1/messages 透传：在 usage 解析之后把响应 model 写回客户端请求模型，
     // 避免 Claude Code 因 message.model 与本轮请求 model 不一致而剥离带 signature 的 thinking。
     let mut body_bytes = body_bytes;
-    if status.is_success() && get_content_encoding(&response_headers).is_none() {
+    if status.is_success() {
         if let Some(client_model) =
             super::model_mapper::force_response_model_for_request(&ctx.app_type, &ctx.request_model)
         {
@@ -405,10 +333,7 @@ pub async fn handle_non_streaming(
     }
 
     // 构建响应
-    let mut builder = axum::response::Response::builder().status(status);
-    for (key, value) in response_headers.iter() {
-        builder = builder.header(key, value);
-    }
+    let builder = passthrough_response_builder(status, response_headers);
 
     let body = axum::body::Body::from(body_bytes);
     builder.body(body).map_err(|e| {
@@ -1336,42 +1261,56 @@ pub(crate) fn create_logged_passthrough_stream_with_model_rewrite(
     terminal_hook: Option<crate::proxy::hyper_client::SuccessTerminalHook>,
     force_response_model: Option<String>,
 ) -> impl Stream<Item = Result<Bytes, std::io::Error>> + Send {
-    create_logged_passthrough_stream_with_max_pending_bytes(
+    passthrough_stream(
         stream,
         tag,
-        usage_collector,
         timeout_config,
         connection_guard,
-        terminal_hook,
-        force_response_model,
-        MAX_PENDING_SSE_BYTES,
+        Some(SseInspection {
+            usage_collector,
+            terminal_hook,
+            force_response_model,
+            max_pending_sse_bytes: MAX_PENDING_SSE_BYTES,
+        }),
     )
 }
 
-#[allow(clippy::too_many_arguments)]
-fn create_logged_passthrough_stream_with_max_pending_bytes(
-    stream: impl Stream<Item = Result<Bytes, std::io::Error>> + Send + 'static,
-    tag: &'static str,
+#[derive(Default)]
+struct SseInspection {
     usage_collector: Option<SseUsageCollector>,
-    timeout_config: StreamingTimeoutConfig,
-    connection_guard: Option<ActiveConnectionGuard>,
     terminal_hook: Option<crate::proxy::hyper_client::SuccessTerminalHook>,
     force_response_model: Option<String>,
     max_pending_sse_bytes: usize,
+}
+
+/// Opaque streams have no SSE inspection, even when debug logging is on.
+fn passthrough_stream(
+    stream: impl Stream<Item = Result<Bytes, std::io::Error>> + Send + 'static,
+    tag: &'static str,
+    timeout_config: StreamingTimeoutConfig,
+    connection_guard: Option<ActiveConnectionGuard>,
+    inspection: Option<SseInspection>,
 ) -> impl Stream<Item = Result<Bytes, std::io::Error>> + Send {
     async_stream::stream! {
         let _conn_guard = connection_guard;
+        let inspect_sse_events = inspection.as_ref().is_some_and(|sse| {
+            sse.usage_collector.is_some()
+                || sse.terminal_hook.is_some()
+                || log::log_enabled!(log::Level::Debug)
+        });
+        let SseInspection {
+            usage_collector: mut collector,
+            mut terminal_hook,
+            force_response_model,
+            max_pending_sse_bytes,
+        } = inspection.unwrap_or_default();
         let mut sse = SseBuffer::with_max_pending_bytes(max_pending_sse_bytes);
-        let mut collector = usage_collector;
-        let mut terminal_hook = terminal_hook;
         let mut terminal_tracker = SuccessTerminalTracker::default();
         let mut finish_guard = collector.clone().map(SseUsageFinishGuard::new);
         let force_model = force_response_model
             .map(|m| m.trim().to_string())
             .filter(|m| !m.is_empty() && !m.eq_ignore_ascii_case("unknown"));
         let mut rewrite_active = force_model.is_some();
-        let inspect_sse_events =
-            collector.is_some() || terminal_hook.is_some() || log::log_enabled!(log::Level::Debug);
         let mut sse_overflow_warned = false;
         let mut is_first_chunk = true;
 
@@ -2144,11 +2083,11 @@ mod tests {
         let response =
             ProxyResponse::buffered(http::StatusCode::OK, headers, Bytes::from(compressed));
 
-        let result = read_decoded_body(response, "test", Duration::ZERO).await;
+        let result = read_response_body(response, "test", Duration::ZERO).await;
         assert!(
             matches!(result, Err(ProxyError::ResponseBodyTooLarge(_))),
             "压缩炸弹应被拒绝而不是完整展开: {:?}",
-            result.map(|(_, _, body)| body.len())
+            result.map(|_| ())
         );
     }
 
@@ -2211,90 +2150,6 @@ mod tests {
             Some("message_start")
         );
         assert_eq!(super::strip_sse_field("id:1", "data"), None);
-    }
-
-    #[test]
-    fn test_strip_hop_by_hop_response_headers_removes_standard_headers() {
-        let mut headers = HeaderMap::new();
-        headers.insert(
-            axum::http::header::CONNECTION,
-            axum::http::HeaderValue::from_static("keep-alive"),
-        );
-        headers.insert(
-            axum::http::header::HeaderName::from_static("keep-alive"),
-            axum::http::HeaderValue::from_static("timeout=5"),
-        );
-        headers.insert(
-            axum::http::header::TRANSFER_ENCODING,
-            axum::http::HeaderValue::from_static("chunked"),
-        );
-        headers.insert(
-            axum::http::header::HeaderName::from_static("proxy-connection"),
-            axum::http::HeaderValue::from_static("keep-alive"),
-        );
-        headers.insert(
-            axum::http::header::CONTENT_TYPE,
-            axum::http::HeaderValue::from_static("application/json"),
-        );
-        headers.insert(
-            axum::http::header::CONTENT_LENGTH,
-            axum::http::HeaderValue::from_static("12"),
-        );
-
-        strip_hop_by_hop_response_headers(&mut headers);
-
-        assert!(!headers.contains_key(axum::http::header::CONNECTION));
-        assert!(!headers.contains_key("keep-alive"));
-        assert!(!headers.contains_key(axum::http::header::TRANSFER_ENCODING));
-        assert!(!headers.contains_key("proxy-connection"));
-        assert_eq!(
-            headers.get(axum::http::header::CONTENT_TYPE),
-            Some(&axum::http::HeaderValue::from_static("application/json"))
-        );
-        assert_eq!(
-            headers.get(axum::http::header::CONTENT_LENGTH),
-            Some(&axum::http::HeaderValue::from_static("12"))
-        );
-    }
-
-    #[test]
-    fn test_strip_hop_by_hop_response_headers_removes_connection_listed_extensions() {
-        let mut headers = HeaderMap::new();
-        headers.append(
-            axum::http::header::CONNECTION,
-            axum::http::HeaderValue::from_static("x-trace-hop, x-debug-hop"),
-        );
-        headers.append(
-            axum::http::header::CONNECTION,
-            axum::http::HeaderValue::from_static("upgrade"),
-        );
-        headers.insert(
-            axum::http::header::HeaderName::from_static("x-trace-hop"),
-            axum::http::HeaderValue::from_static("trace"),
-        );
-        headers.insert(
-            axum::http::header::HeaderName::from_static("x-debug-hop"),
-            axum::http::HeaderValue::from_static("debug"),
-        );
-        headers.insert(
-            axum::http::header::UPGRADE,
-            axum::http::HeaderValue::from_static("websocket"),
-        );
-        headers.insert(
-            axum::http::header::CONTENT_TYPE,
-            axum::http::HeaderValue::from_static("text/event-stream"),
-        );
-
-        strip_hop_by_hop_response_headers(&mut headers);
-
-        assert!(!headers.contains_key(axum::http::header::CONNECTION));
-        assert!(!headers.contains_key("x-trace-hop"));
-        assert!(!headers.contains_key("x-debug-hop"));
-        assert!(!headers.contains_key(axum::http::header::UPGRADE));
-        assert_eq!(
-            headers.get(axum::http::header::CONTENT_TYPE),
-            Some(&axum::http::HeaderValue::from_static("text/event-stream"))
-        );
     }
 
     fn build_state(db: Arc<Database>) -> ProxyState {
@@ -2776,18 +2631,19 @@ mod tests {
             Ok(tail),
             Ok(done),
         ]);
-        let passthrough = create_logged_passthrough_stream_with_max_pending_bytes(
+        let passthrough = passthrough_stream(
             upstream,
             "test",
-            Some(collector),
             StreamingTimeoutConfig {
                 first_byte_timeout: 0,
                 idle_timeout: 0,
             },
             None,
-            None,
-            None,
-            1024,
+            Some(SseInspection {
+                usage_collector: Some(collector),
+                max_pending_sse_bytes: 1024,
+                ..Default::default()
+            }),
         );
         futures::pin_mut!(passthrough);
         let mut client_bytes = 0usize;

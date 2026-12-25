@@ -1330,6 +1330,156 @@ fn codex_anthropic_2xx_error_envelope_is_detected_for_failover() {
     assert!(codex_anthropic_failure_envelope(br#"{"type":"message","content":[]}"#).is_none());
 }
 
+#[tokio::test]
+async fn encoded_streams_are_primed_but_not_scanned_for_semantic_failures() {
+    use std::sync::atomic::{AtomicUsize, Ordering};
+
+    let forwarder = test_forwarder(Duration::ZERO, Duration::from_secs(1));
+    let request = json!({});
+    for (format, opaque_request) in [(Some("openai_responses"), None), (None, Some(&request))] {
+        let mut headers = HeaderMap::new();
+        headers.insert(
+            "content-type",
+            HeaderValue::from_static("text/event-stream"),
+        );
+        headers.insert(
+            "content-encoding",
+            HeaderValue::from_bytes(b"\xff").unwrap(),
+        );
+        let reads = Arc::new(AtomicUsize::new(0));
+        let count = reads.clone();
+        let stream = futures::stream::iter([b"data: ".as_slice(), b"{}\n\n"]).map(move |bytes| {
+            count.fetch_add(1, Ordering::Relaxed);
+            Ok(Bytes::from_static(bytes))
+        });
+        let upstream = ProxyResponse::streamed(StatusCode::OK, headers.clone(), stream);
+        let response = forwarder
+            .validate_success_response(upstream, true, false, format, opaque_request, None)
+            .await
+            .unwrap();
+        assert_eq!(reads.load(Ordering::Relaxed), 1);
+        assert_eq!(response.headers(), &headers);
+        assert_eq!(
+            response.bytes_with_limit(32).await.unwrap().as_ref(),
+            b"data: {}\n\n"
+        );
+    }
+}
+
+#[tokio::test]
+async fn only_complete_deflate_errors_can_trigger_failover_or_parameter_retry() {
+    use crate::proxy::content_encoding::deflate_variants;
+
+    let forwarder = test_forwarder(Duration::ZERO, Duration::ZERO);
+    let rejection = br#"{"status":"failed","error":{"param":"temperature","code":"unsupported_parameter","message":"Unsupported parameter: temperature"}}"#;
+    let mut headers = HeaderMap::new();
+    headers.insert("content-type", HeaderValue::from_static("application/json"));
+    headers.insert("content-encoding", HeaderValue::from_static("deflate"));
+    for wire in deflate_variants(rejection) {
+        for (body, complete) in [
+            (wire.clone(), true),
+            (wire.slice(..wire.len() - 1), false),
+            (Bytes::from([wire.as_ref(), b"junk"].concat()), false),
+        ] {
+            let response = |status| ProxyResponse::buffered(status, headers.clone(), body.clone());
+            let result = forwarder
+                .validate_success_response(
+                    response(StatusCode::OK),
+                    false,
+                    false,
+                    Some("openai_responses"),
+                    None,
+                    None,
+                )
+                .await;
+            if complete {
+                assert!(matches!(
+                    result,
+                    Err(ProxyError::UpstreamError { status: 502, .. })
+                ));
+            } else {
+                let opaque = result.unwrap();
+                assert_eq!(opaque.headers(), &headers);
+                assert_eq!(opaque.bytes_with_limit(body.len()).await.unwrap(), body);
+            }
+            let error = upstream_error(
+                response(StatusCode::BAD_REQUEST),
+                None,
+                tokio::time::Instant::now() + Duration::from_secs(2),
+                &http::Method::POST,
+            )
+            .await
+            .unwrap();
+            let ProxyError::UpstreamError {
+                status: 400,
+                body: diagnostic,
+            } = error
+            else {
+                panic!("expected the original HTTP 400")
+            };
+            assert_eq!(diagnostic.is_some(), complete);
+            assert_eq!(
+                rejected_optional_sampling_param(400, diagnostic.as_deref()),
+                complete.then_some("temperature")
+            );
+        }
+    }
+}
+
+#[tokio::test]
+async fn only_decodable_2xx_envelopes_can_trigger_semantic_failover() {
+    use crate::proxy::content_encoding::gzip_bytes;
+
+    let forwarder = test_forwarder(Duration::ZERO, Duration::ZERO);
+    let failed = Bytes::from_static(
+        br#"{"type":"error","status":"failed","error":{"type":"overloaded_error","message":"busy"}}"#,
+    );
+    let gzip = gzip_bytes(&failed);
+    let truncated = Bytes::from([gzip.as_ref(), &gzip[..gzip.len() - 2]].concat());
+    let (left, right) = failed.split_at(20);
+    let split = Bytes::from([gzip_bytes(left).as_ref(), gzip_bytes(right).as_ref()].concat());
+    for anthropic in [false, true] {
+        for (body, malformed, expect_failure) in [
+            (failed.clone(), false, false),
+            (gzip.clone(), true, false),
+            (truncated.clone(), false, false),
+            (split.clone(), false, true),
+            (gzip.clone(), false, true),
+        ] {
+            let mut headers = HeaderMap::new();
+            headers.insert("content-type", HeaderValue::from_static("application/json"));
+            headers.insert("content-encoding", HeaderValue::from_static("gzip"));
+            if malformed {
+                headers.append(
+                    "content-encoding",
+                    HeaderValue::from_bytes(b"\xff").unwrap(),
+                );
+            }
+            let response = ProxyResponse::buffered(StatusCode::OK, headers.clone(), body.clone());
+            let result = forwarder
+                .validate_success_response(
+                    response,
+                    false,
+                    anthropic,
+                    (!anthropic).then_some("openai_responses"),
+                    None,
+                    None,
+                )
+                .await;
+            if expect_failure {
+                assert!(matches!(
+                    result,
+                    Err(ProxyError::UpstreamError { status: 502, .. })
+                ));
+            } else {
+                let response = result.unwrap();
+                assert_eq!(response.headers(), &headers);
+                assert_eq!(response.bytes_with_limit(body.len()).await.unwrap(), body);
+            }
+        }
+    }
+}
+
 #[test]
 fn responses_2xx_failure_is_detected_for_failover() {
     let envelope = responses_failure_envelope(
@@ -1488,6 +1638,52 @@ fn codex_anthropic_cache_is_default_on_but_honors_sub_switch() {
     });
     assert!(disabled.enabled);
     assert!(!disabled.cache_injection);
+}
+
+#[tokio::test]
+async fn unreadable_diagnostics_preserve_status_based_failover() {
+    let forwarder = test_forwarder(Duration::ZERO, Duration::ZERO);
+    let provider = test_provider_with_type(None);
+    let mut headers = HeaderMap::new();
+    headers.append(
+        http::header::CONTENT_ENCODING,
+        HeaderValue::from_static("zstd"),
+    );
+    headers.append(
+        http::header::CONTENT_ENCODING,
+        HeaderValue::from_bytes(b"\xff").unwrap(),
+    );
+    let body = Bytes::from(
+        zstd::stream::encode_all(&br#"{"error":{"param":"temperature"}}"#[..], 1).unwrap(),
+    );
+    for (status, category) in [
+        (400, ErrorCategory::NonRetryable),
+        (422, ErrorCategory::NonRetryable),
+        (401, ErrorCategory::Retryable),
+        (429, ErrorCategory::Retryable),
+        (503, ErrorCategory::Retryable),
+    ] {
+        let response = ProxyResponse::buffered(
+            StatusCode::from_u16(status).unwrap(),
+            headers.clone(),
+            body.clone(),
+        );
+        let error = upstream_error(
+            response,
+            None,
+            tokio::time::Instant::now() + Duration::from_secs(2),
+            &http::Method::POST,
+        )
+        .await
+        .unwrap();
+        assert!(
+            matches!(&error, ProxyError::UpstreamError { status: got, body: None } if *got == status)
+        );
+        assert_eq!(
+            forwarder.categorize_proxy_error(&error, &provider),
+            category
+        );
+    }
 }
 
 #[tokio::test]
@@ -4405,6 +4601,16 @@ mod codex_stack {
             native,
             &compaction,
             &rejected
+        ));
+        assert!(gate(
+            AppType::Codex,
+            &third_party,
+            native,
+            &compaction,
+            &ProxyError::UpstreamError {
+                status: 400,
+                body: None
+            }
         ));
         assert!(!gate(
             AppType::Codex,

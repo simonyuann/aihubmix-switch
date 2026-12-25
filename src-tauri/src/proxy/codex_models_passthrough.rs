@@ -22,7 +22,7 @@ use axum::http::{HeaderMap, HeaderName, Uri};
 use axum::response::Response;
 
 use super::hyper_client::ProxyResponse;
-use super::response_processor::strip_hop_by_hop_response_headers;
+use super::response_representation::{response_encoding, strip_hop_by_hop_response_headers};
 
 /// Codex 自己等 5 秒左右就放弃，这里不必更长。
 const UPSTREAM_TIMEOUT: Duration = Duration::from_secs(10);
@@ -133,7 +133,7 @@ async fn forward(upstream: &str, uri: &Uri, headers: &HeaderMap) -> Option<Respo
         return None;
     }
     let status = upstream_response.status();
-    let mut response_headers = upstream_response.headers().clone();
+    let response_headers = upstream_response.headers().clone();
     // 边读边数，超限立即断开，不先把整包收进内存。
     let body = match ProxyResponse::Reqwest(upstream_response)
         .bytes_with_limit(MAX_BODY_BYTES)
@@ -145,41 +145,43 @@ async fn forward(upstream: &str, uri: &Uri, headers: &HeaderMap) -> Option<Respo
             return None;
         }
     };
-    // Codex 自己要了压缩时，字节原样交回（照旧带着 Content-Encoding）；长度一律重新算。
-    let body = if decode_for_codex {
-        decode_body(&mut response_headers, body)?
+    model_list_response(status, response_headers, body, decode_for_codex)
+}
+
+fn model_list_response(
+    status: http::StatusCode,
+    mut headers: HeaderMap,
+    body: bytes::Bytes,
+    decode_for_codex: bool,
+) -> Option<Response> {
+    let encoding = response_encoding(&headers);
+    strip_hop_by_hop_response_headers(&mut headers);
+    headers.remove(http::header::CONTENT_LENGTH);
+
+    // Keep the wire body when Codex requested it and the coding can be
+    // forwarded. Otherwise require a complete decode or use the local list.
+    let body = if encoding.is_encoded()
+        && (decode_for_codex || !headers.contains_key(http::header::CONTENT_ENCODING))
+    {
+        headers.remove(http::header::CONTENT_ENCODING);
+        if body.is_empty() {
+            body // 304 and other empty replies have no payload to decode.
+        } else {
+            match encoding.decode(body, MAX_BODY_BYTES) {
+                Ok(decoded) => decoded.into_readable()?,
+                Err(error) => {
+                    log::warn!("[Codex] 解压官方模型列表失败，交给 Codex 用自带列表: {error}");
+                    return None;
+                }
+            }
+        }
     } else {
         body
     };
-    strip_hop_by_hop_response_headers(&mut response_headers);
-    response_headers.remove(axum::http::header::CONTENT_LENGTH);
     let mut response = Response::new(Body::from(body));
     *response.status_mut() = status;
-    *response.headers_mut() = response_headers;
+    *response.headers_mut() = headers;
     Some(response)
-}
-
-/// 把这边替 Codex 要来的压缩回包解成明文，并去掉 `Content-Encoding`。解出来超过上限、
-/// 或是解不了的编码时返回 `None`（交给 Codex 用自带列表）。空包（304 之类）不用解。
-fn decode_body(headers: &mut HeaderMap, body: bytes::Bytes) -> Option<bytes::Bytes> {
-    let Some(encoding) = super::content_encoding::get_content_encoding(headers) else {
-        return Some(body);
-    };
-    headers.remove(axum::http::header::CONTENT_ENCODING);
-    if body.is_empty() {
-        return Some(body);
-    }
-    match super::content_encoding::decompress_body_with_limit(&encoding, &body, MAX_BODY_BYTES) {
-        Ok(Some(decoded)) => Some(decoded.into()),
-        Ok(None) => {
-            log::warn!("[Codex] 官方模型列表用了解不了的压缩 {encoding}，交给 Codex 用自带列表");
-            None
-        }
-        Err(error) => {
-            log::warn!("[Codex] 解压官方模型列表失败，交给 Codex 用自带列表: {error}");
-            None
-        }
-    }
 }
 
 #[cfg(test)]
@@ -335,6 +337,46 @@ mod tests {
             .unwrap();
         let body: Value = serde_json::from_slice(&plain).unwrap();
         assert_eq!(body["headers"]["accept-encoding"], "gzip, br");
+    }
+
+    #[tokio::test]
+    async fn model_list_requires_the_complete_coding_stack_or_the_original_headers() {
+        use axum::http::HeaderValue;
+
+        let plain = br#"{"models":[]}"#;
+        let wire = bytes::Bytes::from(gzip(plain));
+        let mut headers = HeaderMap::new();
+        headers.append("content-encoding", HeaderValue::from_static("gzip"));
+        headers.append(
+            "content-encoding",
+            HeaderValue::from_bytes(b"\xff").unwrap(),
+        );
+        let finish = |headers: &HeaderMap, decode| {
+            model_list_response(StatusCode::OK, headers.clone(), wire.clone(), decode)
+        };
+        assert!(finish(&headers, true).is_none());
+        let raw = finish(&headers, false).unwrap();
+        assert_eq!(raw.headers(), &headers);
+        assert_eq!(raw.into_body().collect().await.unwrap().to_bytes(), wire);
+
+        headers.insert(
+            "connection",
+            HeaderValue::from_bytes(b"\xff, Content-Encoding").unwrap(),
+        );
+        assert!(finish(&headers, false).is_none());
+        headers.insert("content-encoding", HeaderValue::from_static("gzip"));
+        let decoded = finish(&headers, false).unwrap();
+        assert!(!decoded.headers().contains_key("content-encoding"));
+        assert_eq!(
+            decoded
+                .into_body()
+                .collect()
+                .await
+                .unwrap()
+                .to_bytes()
+                .as_ref(),
+            plain
+        );
     }
 
     #[tokio::test]

@@ -28,23 +28,36 @@ impl Drop for Upstream {
 }
 
 async fn spawn_upstream(path: &'static str, json_body: Value, sse_body: String) -> Upstream {
+    spawn_upstream_with(path, move |request| {
+        if request.get("stream").and_then(Value::as_bool) == Some(true) {
+            (
+                [(header::CONTENT_TYPE, "text/event-stream")],
+                sse_body.clone(),
+            )
+                .into_response()
+        } else {
+            axum::Json(json_body.clone()).into_response()
+        }
+    })
+    .await
+}
+
+async fn spawn_upstream_with(
+    path: &'static str,
+    reply: impl Fn(&Value) -> axum::response::Response + Clone + Send + Sync + 'static,
+) -> Upstream {
     let seen_stream = Arc::new(Mutex::new(Vec::new()));
     let seen = Arc::clone(&seen_stream);
     let app = axum::Router::new().route(
         path,
         axum::routing::post(move |body: axum::body::Bytes| {
             let seen = Arc::clone(&seen);
-            let json_body = json_body.clone();
-            let sse_body = sse_body.clone();
+            let reply = reply.clone();
             async move {
                 let request: Value = serde_json::from_slice(&body).unwrap_or(json!({}));
                 let stream = request.get("stream").and_then(Value::as_bool);
                 seen.lock().unwrap().push(stream);
-                if stream == Some(true) {
-                    ([(header::CONTENT_TYPE, "text/event-stream")], sse_body).into_response()
-                } else {
-                    axum::Json(json_body).into_response()
-                }
+                reply(&request)
             }
         }),
     );
@@ -297,6 +310,153 @@ async fn default_mode_leaves_client_stream_flag_alone() {
 
     assert_eq!(*upstream.seen_stream.lock().unwrap(), vec![Some(true)]);
     assert!(body.contains("from sse"));
+}
+
+#[tokio::test]
+async fn encoded_rejection_only_retries_a_post_after_complete_decoding() {
+    use super::content_encoding::gzip_bytes;
+
+    let rejection = br#"{"error":{"param":"temperature","code":"unsupported_parameter","message":"Unsupported parameter: temperature"}}"#;
+    let plain = axum::body::Bytes::from_static(rejection);
+    let compressed = axum::body::Bytes::from(zstd::stream::encode_all(&rejection[..], 1).unwrap());
+    let gzip = gzip_bytes(rejection);
+    let truncated = axum::body::Bytes::from([gzip.as_ref(), &gzip[..gzip.len() - 1]].concat());
+    for status in [StatusCode::BAD_REQUEST, StatusCode::UNPROCESSABLE_ENTITY] {
+        for (coding, body, retry) in [
+            ("gzip", plain.clone(), false),
+            ("gzip", truncated.clone(), false),
+            ("x-unknown", plain.clone(), false),
+            ("identity", plain.clone(), true),
+            ("zstd", compressed.clone(), true),
+        ] {
+            let parameters = Arc::new(Mutex::new(Vec::new()));
+            let seen = parameters.clone();
+            let upstream = spawn_upstream_with("/v1/responses", move |request| {
+                seen.lock()
+                    .unwrap()
+                    .push(request.get("temperature").is_some());
+                (
+                    status,
+                    [
+                        (header::CONTENT_TYPE, "application/json"),
+                        (header::CONTENT_ENCODING, coding),
+                    ],
+                    body.clone(),
+                )
+                    .into_response()
+            })
+            .await;
+            let state = state_with(
+                AppType::Claude,
+                claude_provider(upstream.addr, "openai_responses", None),
+            );
+            let mut request = claude_request(false);
+            request["temperature"] = json!(0.2);
+            let response = handle_messages(State(state), post("/v1/messages", request))
+                .await
+                .unwrap_or_else(IntoResponse::into_response);
+            assert_eq!(response.status(), status, "{coding}");
+            let expected = if retry { vec![true, false] } else { vec![true] };
+            assert_eq!(*parameters.lock().unwrap(), expected, "{status} {coding}");
+            let bytes = response.into_body().collect().await.unwrap().to_bytes();
+            assert_eq!(
+                String::from_utf8_lossy(&bytes).contains("temperature"),
+                retry
+            );
+        }
+    }
+}
+
+#[tokio::test]
+async fn codex_only_turns_a_readable_context_error_into_a_failed_stream() {
+    let error = br#"{"error":{"code":"context_length_exceeded","message":"context limit"}}"#;
+    for (body, readable) in [
+        (axum::body::Bytes::from_static(error), false),
+        (
+            axum::body::Bytes::from(zstd::stream::encode_all(&error[..], 1).unwrap()),
+            true,
+        ),
+    ] {
+        let upstream = spawn_upstream_with("/v1/responses", move |_| {
+            (
+                StatusCode::BAD_REQUEST,
+                [
+                    (header::CONTENT_TYPE, "application/json"),
+                    (header::CONTENT_ENCODING, "zstd"),
+                ],
+                body.clone(),
+            )
+                .into_response()
+        })
+        .await;
+        let state = state_with(AppType::Codex, codex_provider(upstream.addr, None));
+        let response = handle_responses(
+            State(state),
+            post(
+                "/v1/responses",
+                json!({"model":"gpt-5","input":"hello","stream":true}),
+            ),
+        )
+        .await
+        .unwrap();
+        assert_eq!(*upstream.seen_stream.lock().unwrap(), vec![Some(true)]);
+        if readable {
+            let (ty, body) = into_parts(response).await;
+            assert_eq!(ty.as_deref(), Some("text/event-stream"));
+            assert!(body.contains("response.failed"));
+            assert!(body.contains("context_length_exceeded"));
+        } else {
+            assert_eq!(response.status(), StatusCode::BAD_REQUEST);
+            assert_eq!(response.headers()[header::CONTENT_TYPE], "application/json");
+            let bytes = response.into_body().collect().await.unwrap().to_bytes();
+            let value: Value = serde_json::from_slice(&bytes).unwrap();
+            assert_eq!(value["error"]["upstream_status"], 400);
+            assert_eq!(value["error"]["code"], "cc_switch_upstream_error");
+            assert!(!value["error"]["message"]
+                .as_str()
+                .unwrap()
+                .contains("context limit"));
+        }
+    }
+}
+
+#[tokio::test]
+async fn forced_sse_over_decoded_limit_returns_502_without_replaying_the_post() {
+    use super::hyper_client::MAX_RESPONSE_BODY_BYTES;
+    use std::io::Read;
+
+    // Generate a small wire body without allocating the expanded payload.
+    let data = std::io::repeat(0).take(MAX_RESPONSE_BODY_BYTES as u64 + 1);
+    let compressed = axum::body::Bytes::from(zstd::stream::encode_all(data, 1).unwrap());
+    assert!(compressed.len() < MAX_RESPONSE_BODY_BYTES);
+    let upstream = spawn_upstream_with("/v1/responses", move |_| {
+        (
+            [
+                (header::CONTENT_TYPE, "text/event-stream"),
+                (header::CONTENT_ENCODING, "zstd"),
+            ],
+            compressed.clone(),
+        )
+            .into_response()
+    })
+    .await;
+    let state = state_with(
+        AppType::Codex,
+        codex_provider(upstream.addr, Some("stream")),
+    );
+    let response = handle_responses(
+        State(state),
+        post(
+            "/v1/responses",
+            json!({"model":"gpt-5","input":"hello","stream":false}),
+        ),
+    )
+    .await
+    .unwrap_or_else(IntoResponse::into_response);
+    assert_eq!(*upstream.seen_stream.lock().unwrap(), vec![Some(true)]);
+    assert_eq!(response.status(), StatusCode::BAD_GATEWAY);
+    assert_eq!(response.headers()[header::CONTENT_TYPE], "application/json");
+    assert!(!response.headers().contains_key(header::CONTENT_ENCODING));
 }
 
 #[tokio::test]

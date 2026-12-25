@@ -18,9 +18,11 @@ use std::time::Duration;
 use bytes::Bytes;
 use serde_json::{json, Map, Value};
 
-use super::content_encoding::{decompress_body_with_limit, get_content_encoding};
 use super::error::ProxyError;
 use super::hyper_client::{ProxyResponse, MAX_RESPONSE_BODY_BYTES};
+use super::response_representation::{
+    response_encoding, strip_entity_headers_for_rebuilt_body, strip_hop_by_hop_response_headers,
+};
 use super::sse::{strip_sse_field, SseBlocks};
 use crate::app_config::AppType;
 use crate::provider::Provider;
@@ -175,8 +177,8 @@ fn rewrite_gemini_endpoint(endpoint: &str, streaming: bool) -> String {
 
 /// 把上游的成功响应还原成客户端要的形态，见模块说明。
 ///
-/// 读不了、解不开、认不出的响应原样交回（已缓冲的照缓冲交回），让下游按原来的
-/// 逻辑报错；只有「明确是 SSE 却聚合失败」会返回错误，留在重试循环里换下一家。
+/// 无法解码或识别的响应保留原始字节。读取和解压都必须执行大小限制，
+/// 否则下游会把超限的 SSE 直接作为流返回。超限错误不会触发故障转移。
 pub(crate) async fn restore_client_shape(
     response: ProxyResponse,
     client_streaming: bool,
@@ -208,31 +210,28 @@ pub(crate) async fn restore_client_shape(
     };
     let unchanged = |raw: Bytes| ProxyResponse::buffered(status, headers.clone(), raw);
 
-    let decoded = match get_content_encoding(&headers) {
-        Some(encoding) => {
-            match decompress_body_with_limit(&encoding, &raw, MAX_RESPONSE_BODY_BYTES) {
-                Ok(Some(decoded)) => decoded,
-                _ => return Ok(reattach(unchanged(raw))),
-            }
-        }
-        None => raw.to_vec(),
-    };
-    let Ok(text) = String::from_utf8(decoded) else {
+    let Some(decoded) = response_encoding(&headers)
+        .decode(raw.clone(), MAX_RESPONSE_BODY_BYTES)?
+        .into_readable()
+    else {
         return Ok(reattach(unchanged(raw)));
     };
-    let looks_sse = upstream_sse || super::handlers::body_looks_like_sse(&text);
+    let Ok(text) = std::str::from_utf8(&decoded) else {
+        return Ok(reattach(unchanged(raw)));
+    };
+    let looks_sse = upstream_sse || super::handlers::body_looks_like_sse(text);
 
     let restored = if client_streaming {
         if looks_sse {
             // 网关回了 SSE 却没标头：补上头，下游按流式处理。
-            Some(text)
+            Some(text.to_owned())
         } else {
-            serde_json::from_str::<Value>(&text)
+            serde_json::from_str::<Value>(text)
                 .ok()
                 .map(|value| json_to_sse(wire, &value))
         }
     } else if looks_sse {
-        let value = sse_to_json(wire, &text)?;
+        let value = sse_to_json(wire, text)?;
         Some(serde_json::to_string(&value).map_err(|error| {
             ProxyError::Internal(format!("Failed to serialize aggregated response: {error}"))
         })?)
@@ -257,9 +256,9 @@ pub(crate) async fn restore_client_shape(
 
 fn rewritten_headers(headers: &http::HeaderMap, content_type: &'static str) -> http::HeaderMap {
     let mut headers = headers.clone();
-    headers.remove(http::header::CONTENT_LENGTH);
-    headers.remove(http::header::CONTENT_ENCODING);
-    headers.remove(http::header::TRANSFER_ENCODING);
+    // Consume upstream Connection nominations before publishing our own Content-Type.
+    strip_hop_by_hop_response_headers(&mut headers);
+    strip_entity_headers_for_rebuilt_body(&mut headers);
     headers.insert(
         http::header::CONTENT_TYPE,
         http::HeaderValue::from_static(content_type),

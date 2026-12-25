@@ -39,9 +39,13 @@ use super::{
     response_processor::{
         create_logged_passthrough_stream_with_model_rewrite,
         create_logged_passthrough_stream_with_terminal_hook, create_usage_collector,
-        is_sse_response, process_response, read_decoded_body, rewritten_json_response_builder,
-        strip_entity_headers_for_rebuilt_body, strip_hop_by_hop_response_headers,
+        is_sse_response, plain_response_stream, process_response, read_response_body,
         terminal_value_response_succeeded, usage_logging_enabled, SseUsageCollector,
+    },
+    response_representation::{
+        opaque_response, passthrough_response_builder, response_encoding,
+        rewritten_json_response_builder, strip_entity_headers_for_rebuilt_body,
+        unrepresentable_response, ResponseBody, ResponseEncoding,
     },
     server::ProxyState,
     sse::{strip_sse_field, SseBlocks},
@@ -709,7 +713,7 @@ async fn handle_claude_transform(
 
     if use_streaming {
         // 根据 api_format 选择流式转换器
-        let stream = response.bytes_stream();
+        let stream = plain_response_stream(response)?;
         let stream = if let Some(hook) = terminal_hook.take() {
             let succeeded = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
             let flag = succeeded.clone();
@@ -872,13 +876,16 @@ async fn handle_claude_transform(
         aggregate_responses_sse && hosted_web_search_max_uses.is_some();
     let (response_headers, direct_anthropic_response, upstream_response) =
         if enforce_codex_web_search_limit_while_aggregating {
-            if let Some(encoding) = get_content_encoding(response.headers()) {
-                // Transformed requests advertise `accept-encoding: identity`.
-                // If an upstream ignores that contract, fail closed rather than
-                // buffering a compressed stream and losing early cancellation.
-                return Err(ProxyError::TransformError(format!(
-                    "Cannot enforce Anthropic WebSearch max_uses on a compressed Codex SSE response ({encoding})"
-                )));
+            // This streaming limit needs early cancellation. Keep the existing
+            // compressed-stream diagnostic for well-formed coding headers.
+            match response_encoding(response.headers()) {
+                ResponseEncoding::Identity => {}
+                ResponseEncoding::Malformed => return Err(unrepresentable_response()),
+                ResponseEncoding::Encoded(encoding) => {
+                    return Err(ProxyError::TransformError(format!(
+                        "Cannot enforce Anthropic WebSearch max_uses on a compressed Codex SSE response ({encoding})"
+                    )));
+                }
             }
             let response_headers = response.headers().clone();
             let message = responses_sse_stream_to_anthropic_message(
@@ -890,8 +897,9 @@ async fn handle_claude_transform(
             .await?;
             (response_headers, Some(message), None)
         } else {
-            let (response_headers, _status, body_bytes) =
-                read_decoded_body(response, ctx.tag, body_timeout).await?;
+            let (response_headers, _status, body) =
+                read_response_body(response, ctx.tag, body_timeout).await?;
+            let body_bytes = body.into_plain()?;
             let body_str = String::from_utf8_lossy(&body_bytes);
             let upstream_response = if aggregate_responses_sse {
                 // A gateway may aggregate SSE into JSON without updating Content-Type.
@@ -1430,19 +1438,14 @@ async fn handle_responses_for_app(
 
 /// 在上游 SSE 里补发或改写事件的流式响应：响应体和上游的不一样长了，除了逐跳头还要去掉
 /// Content-Length 等实体头，否则客户端读到上游声明的长度就停，补上的事件一个都收不到。
-/// （SSE 路径请求上游时强制 `accept-encoding: identity`，去掉 Content-Encoding 也安全。）
+/// 仅用于已确认是明文的流。即使请求了 identity，上游也可能返回压缩流。
 fn rewritten_sse_response_builder(
     status: StatusCode,
     upstream_headers: &axum::http::HeaderMap,
 ) -> axum::http::response::Builder {
     let mut headers = upstream_headers.clone();
     strip_entity_headers_for_rebuilt_body(&mut headers);
-    strip_hop_by_hop_response_headers(&mut headers);
-    let mut builder = axum::response::Response::builder().status(status);
-    for (key, value) in &headers {
-        builder = builder.header(key, value);
-    }
-    builder
+    passthrough_response_builder(status, headers)
 }
 
 fn codex_native_responses_stream(
@@ -1467,7 +1470,10 @@ async fn handle_codex_native_compaction_response(
 ) -> Result<axum::response::Response, ProxyError> {
     let status = response.status();
     // 错误体和非流式响应照常透传：Codex 的压缩请求总是流式，错误交给它按原样重试。
-    if !status.is_success() || !response.is_sse() {
+    if !status.is_success()
+        || !response.is_sse()
+        || response_encoding(response.headers()).is_encoded()
+    {
         return process_response(
             response,
             ctx,
@@ -1668,7 +1674,10 @@ async fn handle_codex_late_arguments_repair(
     connection_guard: Option<ActiveConnectionGuard>,
 ) -> Result<axum::response::Response, ProxyError> {
     let status = response.status();
-    if !status.is_success() || !response.is_sse() {
+    if !status.is_success()
+        || !response.is_sse()
+        || response_encoding(response.headers()).is_encoded()
+    {
         return process_response(
             response,
             ctx,
@@ -1734,10 +1743,10 @@ async fn handle_codex_xai_native_responses_rewrite(
     } = options;
     let status = response.status();
 
-    // Error bodies (and any non-SSE, non-success response) never contain
-    // restorable function calls; hand them to the generic passthrough so error
-    // shape and usage handling stay identical to the untransformed path.
-    if !status.is_success() {
+    // A streaming request without Content-Type can still be SSE. Preserve
+    // opaque streams and error bodies on the generic passthrough path.
+    let streaming = is_sse_response(&response, is_stream);
+    if !status.is_success() || (streaming && response_encoding(response.headers()).is_encoded()) {
         return process_response(
             response,
             ctx,
@@ -1749,11 +1758,9 @@ async fn handle_codex_xai_native_responses_rewrite(
         .await;
     }
 
-    let (response, mut terminal_hook) = response.take_success_terminal_hook();
+    let (response, terminal_hook) = response.take_success_terminal_hook();
 
-    // A streaming request whose upstream omitted Content-Type is still SSE;
-    // buffering it as JSON would stall the client and skip every rewrite.
-    if is_sse_response(&response, is_stream) {
+    if streaming {
         let builder = rewritten_sse_response_builder(status, response.headers());
 
         // Copilot: stabilize item IDs, then repair late tool arguments, then restore
@@ -1810,20 +1817,20 @@ async fn handle_codex_xai_native_responses_rewrite(
         } else {
             std::time::Duration::ZERO
         };
-    let (response_headers, status, body_bytes) =
-        read_decoded_body(response, ctx.tag, body_timeout).await?;
-    if crate::proxy::response_processor::terminal_json_response_succeeded(&body_bytes) {
-        if let Some(hook) = terminal_hook.take() {
-            hook().await;
+    let (response_headers, status, body) =
+        read_response_body(response, ctx.tag, body_timeout).await?;
+    let body_bytes = match body {
+        ResponseBody::Opaque(raw) => {
+            return opaque_response(status, response_headers, axum::body::Body::from(raw));
         }
-    }
-
-    // Apply protocol-preserving compatibility rewrites when the body parses as
-    // JSON; otherwise pass the bytes through untouched (a native Responses
-    // non-stream body is always JSON, so this only guards against a malformed
-    // upstream).
+        ResponseBody::Plain(bytes) | ResponseBody::Decoded(bytes) => bytes,
+    };
     let compatible_bytes = match serde_json::from_slice::<Value>(&body_bytes) {
         Ok(mut value) => {
+            if let Some(hook) = terminal_hook.filter(|_| terminal_value_response_succeeded(&value))
+            {
+                hook().await;
+            }
             if restore_namespaces {
                 transform_codex_responses_namespace::restore_response_namespaces(
                     &mut value,
@@ -1896,8 +1903,8 @@ async fn handle_codex_xai_native_responses_rewrite(
         Err(_) => body_bytes,
     };
 
-    let builder = rewritten_json_response_builder(status, response_headers);
-    builder
+    // Preserve the native Responses media type for plaintext fallbacks too.
+    rewritten_json_response_builder(status, response_headers)
         .body(axum::body::Body::from(compatible_bytes))
         .map_err(|e| {
             log::error!("[{}] 构建 Responses 兼容响应失败: {e}", ctx.tag);
@@ -1929,7 +1936,7 @@ async fn handle_codex_chat_to_responses_transform(
     }
 
     if is_stream || response.is_sse() {
-        let stream = response.bytes_stream();
+        let stream = plain_response_stream(response)?;
         let sse_stream = create_responses_sse_stream_from_chat_with_context(stream, tool_context);
         let sse_stream = stamp_sequence_numbers(sse_stream);
         let sse_stream = record_responses_sse_stream(
@@ -2037,8 +2044,9 @@ async fn handle_codex_chat_to_responses_transform(
         } else {
             std::time::Duration::ZERO
         };
-    let (response_headers, status, body_bytes) =
-        read_decoded_body(response, ctx.tag, body_timeout).await?;
+    let (response_headers, status, body) =
+        read_response_body(response, ctx.tag, body_timeout).await?;
+    let body_bytes = body.into_plain()?;
     let body_str = String::from_utf8_lossy(&body_bytes);
     let chat_response: Value = match serde_json::from_slice(&body_bytes) {
         Ok(value) => value,
@@ -2191,7 +2199,7 @@ async fn handle_codex_anthropic_to_responses_transform(
     // explicit JSON media type. Explicit JSON is buffered below so 2xx error
     // envelopes and gateways that ignore stream:true can be converted faithfully.
     if response.is_sse() || (is_stream && !response.is_json()) {
-        let stream = response.bytes_stream();
+        let stream = plain_response_stream(response)?;
         let sse_stream =
             create_responses_sse_stream_from_anthropic_with_context(stream, codex_tool_context);
         let sse_stream = stamp_sequence_numbers(sse_stream);
@@ -2211,8 +2219,9 @@ async fn handle_codex_anthropic_to_responses_transform(
         } else {
             std::time::Duration::ZERO
         };
-    let (response_headers, status, body_bytes) =
-        read_decoded_body(response, ctx.tag, body_timeout).await?;
+    let (response_headers, status, body) =
+        read_response_body(response, ctx.tag, body_timeout).await?;
+    let body_bytes = body.into_plain()?;
     let body_str = String::from_utf8_lossy(&body_bytes);
     let anthropic_response: Value = match serde_json::from_slice(&body_bytes) {
         Ok(value) => value,
@@ -2443,8 +2452,14 @@ async fn handle_codex_chat_error_response(
         } else {
             std::time::Duration::ZERO
         };
-    let (response_headers, _status, body_bytes) =
-        read_decoded_body(response, ctx.tag, body_timeout).await?;
+    let (response_headers, _status, body) =
+        read_response_body(response, ctx.tag, body_timeout).await?;
+    let body_bytes = match body {
+        ResponseBody::Opaque(raw) => {
+            return opaque_response(status, response_headers, axum::body::Body::from(raw));
+        }
+        ResponseBody::Plain(bytes) | ResponseBody::Decoded(bytes) => bytes,
+    };
 
     // 非 JSON 上游错误体（Cloudflare HTML、纯文本 "Unauthorized" 等）若丢成 None，
     // 客户端就看不到原始诊断信息；包成 Value::String 走转换函数的字符串分支。
@@ -3084,7 +3099,9 @@ async fn agy_upstream_model_list_with(
                 .await;
             let decoded = match result {
                 Ok(result) => {
-                    read_decoded_body(result.response, ctx.tag, std::time::Duration::ZERO).await
+                    read_response_body(result.response, ctx.tag, std::time::Duration::ZERO)
+                        .await
+                        .and_then(|(_, _, body)| body.into_plain())
                 }
                 Err(err) => {
                     log_forward_error(state, &ctx, false, &err.error).await;
@@ -3092,7 +3109,7 @@ async fn agy_upstream_model_list_with(
                 }
             };
             match decoded {
-                Ok((_, _, bytes)) => {
+                Ok(bytes) => {
                     if let Some(list) = genai_list_from_upstream(&bytes) {
                         return Some(list);
                     }
@@ -3975,7 +3992,11 @@ mod tests {
                 );
             }
             if listed {
-                upstream.append("connection", HeaderValue::from_static("cOnTeNt-TyPe"));
+                upstream.append(
+                    "connection",
+                    HeaderValue::from_bytes(b"\xff, cOnTeNt-TyPe, x-extra").unwrap(),
+                );
+                upstream.insert("x-extra", HeaderValue::from_static("discard"));
             }
             let sse = rewritten_sse_response_builder(StatusCode::OK, &upstream)
                 .body(axum::body::Body::empty())
@@ -3997,6 +4018,7 @@ mod tests {
                     "keep-alive",
                     "x-hop",
                     "x-second",
+                    "x-extra",
                     "content-encoding",
                     "content-length",
                     "transfer-encoding",
@@ -6069,6 +6091,7 @@ mod copilot_native_responses_tests {
 #[cfg(test)]
 mod copilot_grok_responses_tests {
     use super::*;
+    use crate::proxy::content_encoding::gzip_bytes;
     use crate::{
         database::Database,
         mode::stack::StackTarget,
@@ -6281,6 +6304,490 @@ mod copilot_grok_responses_tests {
         }))
     }
 
+    const TERMINAL_SUMMARY: &[u8] =
+        br#"{ "status":"completed", "output":[{"type":"compaction","id":"cmp_1","encrypted_content":"summary"}] }"#;
+
+    fn terminal_summary_event() -> Bytes {
+        Bytes::from(format!(
+            "data: {{\"type\":\"response.completed\",\"response\":{}}}\n\n",
+            std::str::from_utf8(TERMINAL_SUMMARY).unwrap()
+        ))
+    }
+
+    #[tokio::test]
+    async fn encoded_sse_skips_native_rewrites_usage_and_terminal_checks() {
+        use crate::proxy::handler_config::UsageParserConfig;
+        use axum::http::{HeaderMap, HeaderValue};
+
+        let (state, ctx) = context(true).await;
+        state.config.write().await.enable_logging = true;
+        let parser = UsageParserConfig {
+            stream_event_filter: Some(|_| panic!("opaque SSE reached usage collector")),
+            ..CODEX_PARSER_CONFIG
+        };
+        let terminal = terminal_summary_event();
+        for route in ["generic", "compaction", "repair", "xai"] {
+            for (encoding, raw, listed) in [
+                (b"gzip".as_slice(), gzip_bytes(&terminal), false),
+                (b"gzip".as_slice(), terminal.clone(), false),
+                (b"\xff".as_slice(), terminal.clone(), false),
+                (b"x-unknown".as_slice(), terminal.clone(), false),
+                (b"gzip".as_slice(), terminal.clone(), true),
+            ] {
+                let mut headers = HeaderMap::new();
+                // xAI also treats an unlabelled streaming success as SSE.
+                if route != "xai" || encoding != b"x-unknown" {
+                    headers.insert(
+                        "content-type",
+                        HeaderValue::from_static("text/event-stream"),
+                    );
+                }
+                headers.insert("content-length", raw.len().into());
+                headers.append("content-encoding", HeaderValue::from_static("identity"));
+                headers.append(
+                    "content-encoding",
+                    HeaderValue::from_bytes(encoding).unwrap(),
+                );
+                headers.insert("x-hop", HeaderValue::from_static("drop"));
+                headers.insert("connection", HeaderValue::from_static("X-Hop"));
+                if listed {
+                    headers.append(
+                        "connection",
+                        HeaderValue::from_bytes(b"\xff, Content-Encoding").unwrap(),
+                    );
+                }
+                let chunks = futures::stream::iter([Ok(raw.slice(..2)), Ok(raw.slice(2..))]);
+                let response = ProxyResponse::streamed(StatusCode::OK, headers.clone(), chunks)
+                    .with_success_terminal_hook(Box::new(|| {
+                        panic!("opaque SSE triggered success")
+                    }));
+                let guard = Some(ActiveConnectionGuard::acquire(state.status.clone()).await);
+                let result = match route {
+                    "generic" => {
+                        process_response(response, &ctx, &state, &parser, true, guard).await
+                    }
+                    "compaction" => {
+                        handle_codex_native_compaction_response(response, &ctx, &state, guard).await
+                    }
+                    "repair" => {
+                        handle_codex_late_arguments_repair(response, &ctx, &state, true, guard)
+                            .await
+                    }
+                    "xai" => {
+                        handle_codex_xai_native_responses_rewrite(
+                            response,
+                            &ctx,
+                            &state,
+                            true,
+                            guard,
+                            Default::default(),
+                            NativeResponsesRewriteOptions {
+                                restore_namespaces: false,
+                                xai_sanitize: true,
+                                grokbuild_compat: false,
+                            },
+                        )
+                        .await
+                    }
+                    _ => unreachable!(),
+                };
+                let response = result.unwrap_or_else(IntoResponse::into_response);
+                if listed {
+                    assert_eq!(response.status(), StatusCode::BAD_GATEWAY, "{route}");
+                    assert!(!response.headers().contains_key("content-encoding"));
+                } else {
+                    assert_eq!(response.status(), StatusCode::OK, "{route}");
+                    assert_eq!(state.status.read().await.active_connections, 1);
+                    headers.remove("connection");
+                    headers.remove("x-hop");
+                    assert_eq!(response.headers(), &headers, "{route}");
+                    assert_eq!(
+                        response.into_body().collect().await.unwrap().to_bytes(),
+                        raw,
+                        "{route}"
+                    );
+                }
+                assert_eq!(state.status.read().await.active_connections, 0);
+            }
+        }
+    }
+
+    #[tokio::test]
+    async fn identity_sse_keeps_terminal_settlement_when_connection_names_the_coding() {
+        use std::sync::atomic::{AtomicBool, Ordering};
+
+        let (state, ctx) = context(true).await;
+        state.config.write().await.enable_logging = false;
+        let fired = Arc::new(AtomicBool::new(false));
+        let hook = fired.clone();
+        let mut headers = axum::http::HeaderMap::new();
+        headers.insert("content-type", "text/event-stream".parse().unwrap());
+        headers.insert("connection", "Content-Encoding".parse().unwrap());
+        headers.insert("content-encoding", "Identity, identity".parse().unwrap());
+        let terminal = terminal_summary_event();
+        let response = ProxyResponse::buffered(StatusCode::OK, headers, terminal.clone())
+            .with_success_terminal_hook(Box::new(move || {
+                Box::pin(async move { hook.store(true, Ordering::Relaxed) })
+            }));
+        let result = process_response(response, &ctx, &state, &CODEX_PARSER_CONFIG, true, None)
+            .await
+            .unwrap();
+        assert_eq!(result.status(), StatusCode::OK);
+        assert!(!result.headers().contains_key("content-encoding"));
+        assert_eq!(
+            result.into_body().collect().await.unwrap().to_bytes(),
+            terminal
+        );
+        assert!(fired.load(Ordering::Relaxed));
+    }
+
+    #[tokio::test]
+    async fn protocol_bridges_reject_opaque_bytes_before_conversion() {
+        let (state, ctx) = context(false).await;
+        for stream in [false, true] {
+            let upstream = || {
+                let mut headers = axum::http::HeaderMap::new();
+                let ty = if stream {
+                    "text/event-stream"
+                } else {
+                    "application/json"
+                };
+                headers.insert("content-type", ty.parse().unwrap());
+                headers.insert("content-encoding", "gzip".parse().unwrap());
+                ProxyResponse::buffered(
+                    StatusCode::OK,
+                    headers,
+                    Bytes::from_static(TERMINAL_SUMMARY),
+                )
+                .with_success_terminal_hook(Box::new(|| panic!("opaque input triggered success")))
+            };
+            for result in [
+                handle_codex_chat_to_responses_transform(
+                    upstream(),
+                    &ctx,
+                    &state,
+                    stream,
+                    None,
+                    Default::default(),
+                )
+                .await,
+                handle_codex_anthropic_to_responses_transform(
+                    upstream(),
+                    &ctx,
+                    &state,
+                    stream,
+                    None,
+                    Default::default(),
+                )
+                .await,
+                handle_claude_transform(
+                    upstream(),
+                    &ctx,
+                    &state,
+                    ClaudeResponseContext::from_request(&json!({})),
+                    stream,
+                    "openai_responses",
+                    None,
+                )
+                .await,
+            ] {
+                assert_eq!(
+                    result.unwrap_err().into_response().status(),
+                    StatusCode::BAD_GATEWAY
+                );
+            }
+        }
+    }
+
+    #[tokio::test]
+    async fn opaque_nonstream_skips_usage_and_terminal_and_requires_forwardable_encoding() {
+        use crate::proxy::handler_config::UsageParserConfig;
+        use axum::http::{HeaderMap, HeaderValue};
+
+        let (state, ctx) = context(true).await;
+        state.config.write().await.enable_logging = true;
+        let parser = UsageParserConfig {
+            response_parser: |_| panic!("opaque response reached usage parser"),
+            ..CODEX_PARSER_CONFIG
+        };
+        for native in [false, true] {
+            for listed in [false, true] {
+                let mut headers = HeaderMap::new();
+                headers.insert("content-type", HeaderValue::from_static("application/json"));
+                headers.insert("content-encoding", HeaderValue::from_static("gzip"));
+                if listed {
+                    headers.append(
+                        "connection",
+                        HeaderValue::from_bytes(b"\xff, cOnTeNt-EnCoDiNg").unwrap(),
+                    );
+                }
+                let upstream = ProxyResponse::buffered(
+                    StatusCode::OK,
+                    headers,
+                    Bytes::from_static(TERMINAL_SUMMARY),
+                )
+                .with_success_terminal_hook(Box::new(|| panic!("opaque bytes triggered success")));
+                let response = if native {
+                    handle_codex_xai_native_responses_rewrite(
+                        upstream,
+                        &ctx,
+                        &state,
+                        false,
+                        None,
+                        Default::default(),
+                        NativeResponsesRewriteOptions {
+                            restore_namespaces: false,
+                            xai_sanitize: true,
+                            grokbuild_compat: false,
+                        },
+                    )
+                    .await
+                } else {
+                    process_response(upstream, &ctx, &state, &parser, false, None).await
+                }
+                .unwrap_or_else(IntoResponse::into_response);
+                if listed {
+                    assert_eq!(response.status(), StatusCode::BAD_GATEWAY);
+                    assert!(!response.headers().contains_key("content-encoding"));
+                } else {
+                    assert_eq!(response.status(), StatusCode::OK);
+                    assert_eq!(response.headers()["content-encoding"], "gzip");
+                    let bytes = response.into_body().collect().await.unwrap().to_bytes();
+                    assert_eq!(bytes.as_ref(), TERMINAL_SUMMARY);
+                }
+            }
+        }
+    }
+
+    #[tokio::test]
+    async fn connection_named_encoding_allows_fully_decoded_responses() {
+        let (state, ctx) = context(true).await;
+        let mut headers = axum::http::HeaderMap::new();
+        headers.insert("content-type", "application/json".parse().unwrap());
+        headers.insert(
+            "connection",
+            axum::http::HeaderValue::from_bytes(b"\xff, Content-Encoding").unwrap(),
+        );
+        headers.append("content-encoding", "gzip".parse().unwrap());
+        headers.append("content-encoding", "GZip".parse().unwrap());
+        let body = gzip_bytes(&gzip_bytes(TERMINAL_SUMMARY));
+        headers.insert("content-length", body.len().into());
+        let upstream = ProxyResponse::buffered(StatusCode::OK, headers, body);
+        let response = process_response(upstream, &ctx, &state, &CODEX_PARSER_CONFIG, false, None)
+            .await
+            .unwrap();
+        assert_eq!(response.status(), StatusCode::OK);
+        for name in ["content-length", "connection", "content-encoding"] {
+            assert!(!response.headers().contains_key(name));
+        }
+        assert_eq!(
+            response
+                .into_body()
+                .collect()
+                .await
+                .unwrap()
+                .to_bytes()
+                .as_ref(),
+            TERMINAL_SUMMARY
+        );
+    }
+
+    #[tokio::test]
+    async fn opaque_chat_error_keeps_its_status_and_wire_body() {
+        let (_, ctx) = context(false).await;
+        let mut headers = axum::http::HeaderMap::new();
+        headers.insert("content-encoding", "gzip".parse().unwrap());
+        let body = Bytes::from_static(br#"{"error":{"code":"context_length_exceeded"}}"#);
+        let status = StatusCode::BAD_REQUEST;
+        let upstream = ProxyResponse::buffered(status, headers, body.clone());
+        let response = handle_codex_chat_error_response(upstream, &ctx, status, true)
+            .await
+            .unwrap();
+        assert_eq!(response.status(), status);
+        assert_eq!(response.headers()["content-encoding"], "gzip");
+        assert_eq!(
+            response.into_body().collect().await.unwrap().to_bytes(),
+            body
+        );
+    }
+
+    #[tokio::test]
+    async fn native_nonstream_passthrough_keeps_opaque_bytes_and_encoding_order() {
+        use std::sync::atomic::{AtomicBool, Ordering};
+
+        let (state, ctx) = context(true).await;
+        let json_like = Bytes::from_static(TERMINAL_SUMMARY);
+        let cases: [(&[&[u8]], Bytes); 6] = [
+            (&[b"x-unknown"], Bytes::from_static(b"\x80\x02\x00\xff")),
+            (&[b"gzip"], Bytes::from_static(b"\x1f\x8b\x08\x00broken")),
+            (&[b"GZip", b"x-unknown"], json_like.clone()),
+            (&[b"gzip"], json_like.clone()),
+            (&[b"\xff"], json_like),
+            (&[b"gzip", b"\xff"], gzip_bytes(TERMINAL_SUMMARY)),
+        ];
+        for (encodings, input) in cases {
+            let mut headers = axum::http::HeaderMap::new();
+            headers.insert("content-type", "application/octet-stream".parse().unwrap());
+            headers.insert("content-length", input.len().into());
+            headers.insert(
+                "connection",
+                axum::http::HeaderValue::from_bytes(b"X-Hop, \xff").unwrap(),
+            );
+            headers.insert("x-hop", "discard".parse().unwrap());
+            headers.append("x-tag", "first".parse().unwrap());
+            headers.append("x-tag", "second".parse().unwrap());
+            for encoding in encodings {
+                headers.append(
+                    "content-encoding",
+                    axum::http::HeaderValue::from_bytes(encoding).unwrap(),
+                );
+            }
+            let fired = Arc::new(AtomicBool::new(false));
+            let hook = fired.clone();
+            let status = StatusCode::ACCEPTED;
+            let upstream = ProxyResponse::buffered(status, headers, input.clone())
+                .with_success_terminal_hook(Box::new(move || {
+                    Box::pin(async move { hook.store(true, Ordering::Relaxed) })
+                }));
+            let response = native_nonstream_response(upstream, &state, &ctx).await;
+            assert_eq!(response.status(), status);
+            let headers = response.headers();
+            assert_eq!(headers["content-type"], "application/octet-stream");
+            assert_eq!(
+                headers["content-length"].to_str().unwrap(),
+                input.len().to_string()
+            );
+            assert!(!headers.contains_key("connection"));
+            assert!(!headers.contains_key("x-hop"));
+            for (name, expected) in [
+                ("content-encoding", encodings),
+                ("x-tag", &[b"first".as_slice(), b"second".as_slice()][..]),
+            ] {
+                let values = headers.get_all(name);
+                let actual: Vec<_> = values.iter().map(|v| v.as_bytes()).collect();
+                assert_eq!(actual, expected, "{name}");
+            }
+            assert!(!fired.load(Ordering::Relaxed));
+            assert_eq!(
+                response.into_body().collect().await.unwrap().to_bytes(),
+                input
+            );
+        }
+    }
+
+    async fn native_nonstream_response(
+        upstream: ProxyResponse,
+        state: &ProxyState,
+        ctx: &RequestContext,
+    ) -> axum::response::Response {
+        handle_codex_xai_native_responses_rewrite(
+            upstream,
+            ctx,
+            state,
+            false,
+            None,
+            grok_namespace_restore_map(),
+            NativeResponsesRewriteOptions {
+                restore_namespaces: true,
+                xai_sanitize: true,
+                grokbuild_compat: false,
+            },
+        )
+        .await
+        .unwrap()
+    }
+
+    #[tokio::test]
+    async fn gzip_settlement_requires_the_entire_response_across_members() {
+        use std::sync::atomic::{AtomicBool, Ordering};
+
+        let (state, ctx) = context(true).await;
+        state.config.write().await.enable_logging = false;
+        let (left, right) = TERMINAL_SUMMARY.split_at(20);
+        let split = Bytes::from([gzip_bytes(left).as_ref(), gzip_bytes(right).as_ref()].concat());
+        let first = gzip_bytes(TERMINAL_SUMMARY);
+        let second = gzip_bytes(b"{}");
+        let extra = Bytes::from([first.as_ref(), second.as_ref()].concat());
+        let truncated = extra.slice(..extra.len() - 1);
+        for (wire, expected, opaque, settled) in [
+            (split, Bytes::from_static(TERMINAL_SUMMARY), false, true),
+            (
+                extra,
+                Bytes::from([TERMINAL_SUMMARY, b"{}"].concat()),
+                false,
+                false,
+            ),
+            (truncated.clone(), truncated, true, false),
+        ] {
+            let mut headers = axum::http::HeaderMap::new();
+            headers.insert("content-type", "application/json".parse().unwrap());
+            headers.insert("content-encoding", "gzip".parse().unwrap());
+            let fired = Arc::new(AtomicBool::new(false));
+            let hook = fired.clone();
+            let upstream = ProxyResponse::buffered(StatusCode::OK, headers, wire)
+                .with_success_terminal_hook(Box::new(move || {
+                    Box::pin(async move { hook.store(true, Ordering::Relaxed) })
+                }));
+            let response =
+                process_response(upstream, &ctx, &state, &CODEX_PARSER_CONFIG, false, None)
+                    .await
+                    .unwrap();
+            assert_eq!(response.status(), StatusCode::OK);
+            assert_eq!(response.headers().contains_key("content-encoding"), opaque);
+            assert_eq!(
+                response.into_body().collect().await.unwrap().to_bytes(),
+                expected
+            );
+            assert_eq!(fired.load(Ordering::Relaxed), settled);
+        }
+    }
+
+    #[tokio::test]
+    async fn native_nonstream_plain_and_decoded_bodies_keep_responses_contract() {
+        use std::sync::atomic::{AtomicBool, Ordering};
+
+        let (state, ctx) = context(true).await;
+        for (plain, is_json, gzip) in [
+            (b"not JSON\n".as_slice(), false, false),
+            (b"not JSON\n".as_slice(), false, true),
+            (TERMINAL_SUMMARY, true, false),
+            (TERMINAL_SUMMARY, true, true),
+        ] {
+            let mut headers = axum::http::HeaderMap::new();
+            headers.insert("content-type", "text/plain".parse().unwrap());
+            let wire = if gzip {
+                headers.insert("content-encoding", "gzip".parse().unwrap());
+                gzip_bytes(plain)
+            } else {
+                if is_json {
+                    headers.insert("content-encoding", "Identity".parse().unwrap());
+                }
+                Bytes::from_static(plain)
+            };
+            headers.insert("content-length", wire.len().into());
+            let fired = Arc::new(AtomicBool::new(false));
+            let hook = fired.clone();
+            let upstream = ProxyResponse::buffered(StatusCode::OK, headers, wire)
+                .with_success_terminal_hook(Box::new(move || {
+                    Box::pin(async move { hook.store(true, Ordering::Relaxed) })
+                }));
+            let response = native_nonstream_response(upstream, &state, &ctx).await;
+            assert!(!response.headers().contains_key("content-encoding"));
+            assert!(!response.headers().contains_key("content-length"));
+            assert_eq!(fired.load(Ordering::Relaxed), is_json);
+            assert_eq!(response.headers()["content-type"], "application/json");
+            let body = response.into_body().collect().await.unwrap().to_bytes();
+            if is_json {
+                assert_eq!(
+                    serde_json::from_slice::<Value>(&body).unwrap(),
+                    serde_json::from_slice::<Value>(plain).unwrap()
+                );
+            } else {
+                assert_eq!(body.as_ref(), plain);
+            }
+        }
+    }
+
     #[tokio::test]
     async fn copilot_grok_nonstream_restores_names_and_preserves_usage() {
         let (state, mut ctx) = context(true).await;
@@ -6297,21 +6804,12 @@ mod copilot_grok_responses_tests {
         headers.insert("connection", "X-Hop, Content-Type".parse().unwrap());
         headers.insert("x-hop", "discard".parse().unwrap());
         headers.insert("x-request-id", "upstream-request".parse().unwrap());
-        let response = handle_codex_xai_native_responses_rewrite(
+        let response = native_nonstream_response(
             ProxyResponse::buffered(StatusCode::OK, headers, Bytes::from(input.to_string())),
-            &ctx,
             &state,
-            false,
-            None,
-            grok_namespace_restore_map(),
-            NativeResponsesRewriteOptions {
-                restore_namespaces: true,
-                xai_sanitize: true,
-                grokbuild_compat: false,
-            },
+            &ctx,
         )
-        .await
-        .unwrap();
+        .await;
         assert_eq!(response.status(), StatusCode::OK);
         assert_eq!(response.headers()["x-request-id"], "upstream-request");
         assert!(!response.headers().contains_key("x-hop"));
@@ -6330,25 +6828,16 @@ mod copilot_grok_responses_tests {
     async fn copilot_grok_rewrite_passes_error_bodies_through() {
         let (state, ctx) = context(true).await;
         let input = Bytes::from_static(br#"{"error":{"message":"upstream rejected request"}}"#);
-        let response = handle_codex_xai_native_responses_rewrite(
+        let response = native_nonstream_response(
             ProxyResponse::buffered(
                 StatusCode::UNPROCESSABLE_ENTITY,
                 axum::http::HeaderMap::new(),
                 input.clone(),
             ),
-            &ctx,
             &state,
-            false,
-            None,
-            grok_namespace_restore_map(),
-            NativeResponsesRewriteOptions {
-                restore_namespaces: true,
-                xai_sanitize: true,
-                grokbuild_compat: false,
-            },
+            &ctx,
         )
-        .await
-        .unwrap();
+        .await;
         assert_eq!(response.status(), StatusCode::UNPROCESSABLE_ENTITY);
         assert_eq!(
             response.into_body().collect().await.unwrap().to_bytes(),
@@ -7156,6 +7645,35 @@ mod stack_tests {
             .expect_err("body exceeding limit must be rejected");
         assert!(matches!(err, ProxyError::RequestBodyTooLarge(1024)));
         assert_eq!(err.into_response().status(), StatusCode::PAYLOAD_TOO_LARGE);
+    }
+
+    #[test]
+    fn codex_request_checks_all_gzip_members_with_request_error_statuses() {
+        use crate::proxy::content_encoding::gzip_bytes;
+
+        let json = br#"{"input":"hello"}"#;
+        let (left, right) = json.split_at(10);
+        let wire = Bytes::from([gzip_bytes(left).as_ref(), gzip_bytes(right).as_ref()].concat());
+        let decode = |bytes: Bytes, limit| {
+            let mut headers = axum::http::HeaderMap::new();
+            headers.insert("content-encoding", "gzip".parse().unwrap());
+            decode_codex_request_body_with_limit(&mut headers, bytes, limit)
+        };
+        assert_eq!(decode(wire.clone(), json.len()).unwrap().as_ref(), json);
+        assert_eq!(
+            decode(wire.clone(), json.len() - 1)
+                .unwrap_err()
+                .into_response()
+                .status(),
+            StatusCode::PAYLOAD_TOO_LARGE
+        );
+        assert_eq!(
+            decode(wire.slice(..wire.len() - 1), json.len())
+                .unwrap_err()
+                .into_response()
+                .status(),
+            StatusCode::BAD_REQUEST
+        );
     }
 
     #[test]

@@ -2,6 +2,7 @@
 //! semantic failure inside an HTTP 2xx can still fail over.
 
 use super::*;
+use crate::proxy::response_representation::response_encoding;
 
 /// A semantic failure envelope extracted from an upstream body that arrived on
 /// an HTTP-2xx success path (Responses `status:failed` / Anthropic
@@ -298,53 +299,27 @@ impl RequestForwarder {
         Ok(ProxyResponse::buffered(status, headers, body))
     }
 
-    /// Some Anthropic-compatible gateways return an Anthropic error envelope with
-    /// HTTP 2xx. Validate it inside the retry loop so the request can fail over to
-    /// the next provider; the response transformer runs too late for that.
-    pub(super) async fn validate_codex_anthropic_success_response(
-        &self,
+    /// Only a readable 2xx error envelope can trigger semantic failover.
+    /// Preserve the original representation for subsequent processing.
+    async fn validate_buffered_success_response(
         response: ProxyResponse,
+        codex_responses_to_anthropic: bool,
     ) -> Result<ProxyResponse, ProxyError> {
         let status = response.status();
         let headers = response.headers().clone();
-        let encoding = get_content_encoding(&headers);
         let raw = response.bytes_with_limit(MAX_RESPONSE_BODY_BYTES).await?;
-        let decoded = match encoding {
-            Some(encoding) => {
-                match decompress_body_with_limit(&encoding, &raw, MAX_RESPONSE_BODY_BYTES) {
-                    Ok(Some(decompressed)) => decompressed,
-                    _ => raw.to_vec(),
-                }
-            }
-            None => raw.to_vec(),
+        let Some(decoded) = response_encoding(&headers)
+            .decode(raw.clone(), MAX_RESPONSE_BODY_BYTES)?
+            .into_readable()
+        else {
+            return Ok(ProxyResponse::buffered(status, headers, raw));
         };
 
-        if let Some(envelope) = codex_anthropic_failure_envelope(&decoded) {
-            return Err(upstream_failure_on_success_path(&envelope));
-        }
-
-        Ok(ProxyResponse::buffered(status, headers, raw))
-    }
-
-    pub(super) async fn validate_responses_success_response(
-        &self,
-        response: ProxyResponse,
-    ) -> Result<ProxyResponse, ProxyError> {
-        let status = response.status();
-        let headers = response.headers().clone();
-        let encoding = get_content_encoding(&headers);
-        let raw = response.bytes_with_limit(MAX_RESPONSE_BODY_BYTES).await?;
-        let decoded = match encoding {
-            Some(encoding) => {
-                match decompress_body_with_limit(&encoding, &raw, MAX_RESPONSE_BODY_BYTES) {
-                    Ok(Some(decompressed)) => decompressed,
-                    _ => raw.to_vec(),
-                }
+        if codex_responses_to_anthropic {
+            if let Some(envelope) = codex_anthropic_failure_envelope(&decoded) {
+                return Err(upstream_failure_on_success_path(&envelope));
             }
-            None => raw.to_vec(),
-        };
-
-        if let Some(envelope) = responses_failure_envelope(&decoded) {
+        } else if let Some(envelope) = responses_failure_envelope(&decoded) {
             if let Some(rejection) = responses_envelope_opaque_rejection(&decoded) {
                 return Err(rejection);
             }
@@ -559,31 +534,34 @@ impl RequestForwarder {
         opaque_state_request: Option<&Value>,
         deadline: Option<tokio::time::Instant>,
     ) -> Result<ProxyResponse, ProxyError> {
-        let mut response = self
+        let response = self
             .prepare_success_response_for_failover(response, request_is_streaming, deadline)
             .await?;
         // Streaming requests normally return SSE. If a compatible gateway
         // explicitly returns JSON instead, buffer and validate it inside the retry
         // loop as well so a 2xx Anthropic error envelope can still fail over. Do
         // not buffer unknown content types: some gateways omit the SSE header.
-        if codex_responses_to_anthropic && (!request_is_streaming || response.is_json()) {
-            response = self
-                .validate_codex_anthropic_success_response(response)
-                .await?;
-        } else if matches!(resolved_claude_api_format, Some("openai_responses")) {
-            if !request_is_streaming || response.is_json() {
-                // Claude→Responses gateways can also return a semantic failure in an
-                // HTTP 2xx Response object. Validate buffered/JSON bodies inside the
-                // retry loop so an early failure can still select another provider.
-                response = self.validate_responses_success_response(response).await?;
-            } else {
-                // Delay committing the downstream stream until the upstream emits
-                // either productive output or a valid non-failure terminal event.
-                // A response.failed/error before output remains failover-safe.
-                response = self.validate_responses_stream_start(response).await?;
-            }
-        } else if let Some(request) = opaque_state_request.filter(|_| !response.is_json()) {
-            response = self.hold_opaque_state_stream(response, request).await?;
+        let openai_responses = matches!(resolved_claude_api_format, Some("openai_responses"));
+        if (codex_responses_to_anthropic || openai_responses)
+            && (!request_is_streaming || response.is_json())
+        {
+            return Self::validate_buffered_success_response(
+                response,
+                codex_responses_to_anthropic,
+            )
+            .await;
+        }
+        // Preserve transport priming above. Scanning encoded chunks as SSE
+        // could fabricate a failure and resend a request already delivered.
+        if response_encoding(response.headers()).is_encoded() {
+            return Ok(response);
+        }
+        if openai_responses {
+            // A response.failed/error before output remains failover-safe.
+            return self.validate_responses_stream_start(response).await;
+        }
+        if let Some(request) = opaque_state_request.filter(|_| !response.is_json()) {
+            return self.hold_opaque_state_stream(response, request).await;
         }
         Ok(response)
     }
@@ -598,10 +576,7 @@ pub(super) async fn upstream_error(
     method: &http::Method,
 ) -> Result<ProxyError, ProxyError> {
     let status_code = response.status().as_u16();
-    // 错误响应同样可能被上游压缩（content-encoding）。reqwest 未启用任何
-    // 自动解压 feature，这里拿到的是原始字节；不解压的话，压缩过的错误体会
-    // 在 from_utf8 处变成非 UTF-8 而被丢弃，隐藏掉上游的限流/鉴权等详情。
-    let encoding = get_content_encoding(response.headers());
+    let encoding = response_encoding(response.headers());
     let read = response.bytes_with_limit(MAX_RESPONSE_BODY_BYTES);
     // Headers already tell us whether to fail over. A stalled diagnostic
     // body must not keep the next provider waiting indefinitely.
@@ -627,18 +602,15 @@ pub(super) async fn upstream_error(
             })
         }
     };
-    let decoded = match encoding {
-        Some(encoding) => {
-            match decompress_body_with_limit(&encoding, &raw, MAX_RESPONSE_BODY_BYTES) {
-                Ok(Some(decompressed)) => decompressed,
-                // 不支持的编码 / 解压失败 / 解压后超限：退回（已有上限的）
-                // 原始字节，尽量保留可读信息
-                _ => raw.to_vec(),
-            }
-        }
-        None => raw.to_vec(),
+    // Keep the HTTP status for status-only policies. A diagnostic can drive a
+    // request rewrite or retry only after complete, bounded decoding.
+    let body_text = match encoding.decode(raw, MAX_RESPONSE_BODY_BYTES) {
+        Ok(body) => body
+            .into_readable()
+            .and_then(|bytes| String::from_utf8(bytes.into()).ok()),
+        Err(ProxyError::ResponseBodyTooLarge(_)) => None,
+        Err(error) => return Err(error),
     };
-    let body_text = String::from_utf8(decoded).ok();
 
     Ok(ProxyError::UpstreamError {
         status: status_code,

@@ -355,6 +355,62 @@ async fn non_streaming_client_gets_json_from_sse_upstream_even_without_header() 
 }
 
 #[tokio::test]
+async fn local_media_type_survives_connection_filtering_in_both_directions() {
+    use crate::proxy::{
+        content_encoding::gzip_bytes, response_representation::passthrough_response_builder,
+    };
+
+    let sample = sample_response();
+    let json = "application/json";
+    let sse = "text/event-stream";
+    for (stream, original, expected, text) in [
+        (true, json, sse, sample.to_string()),
+        (false, sse, json, responses_to_sse(&sample)),
+    ] {
+        let wire = gzip_bytes(text.as_bytes());
+        let mut headers = HeaderMap::new();
+        headers.append("content-type", HeaderValue::from_static(original));
+        headers.append("content-type", HeaderValue::from_static("text/plain"));
+        headers.insert("content-encoding", HeaderValue::from_static("gzip"));
+        headers.insert("content-length", wire.len().into());
+        headers.append(
+            "connection",
+            HeaderValue::from_static("X-Hop, Content-Encoding"),
+        );
+        headers.append(
+            "connection",
+            HeaderValue::from_bytes(b"\xff, cOnTeNt-TyPe").unwrap(),
+        );
+        headers.insert("x-hop", HeaderValue::from_static("remove"));
+        headers.append("set-cookie", HeaderValue::from_static("a=1"));
+        headers.append("set-cookie", HeaderValue::from_static("b=2"));
+        let response = ProxyResponse::buffered(StatusCode::OK, headers, wire);
+        let restored = restore_client_shape(response, stream, UpstreamWire::OpenAiResponses, None)
+            .await
+            .unwrap();
+        // Both streaming and buffered delivery run this second filtering pass.
+        let delivered = passthrough_response_builder(restored.status(), restored.headers().clone())
+            .body(body_text(restored).await)
+            .unwrap();
+        let headers = delivered.headers();
+        assert_eq!(headers.get_all("content-type").iter().count(), 1);
+        assert_eq!(headers["content-type"], expected);
+        for name in ["connection", "x-hop", "content-encoding", "content-length"] {
+            assert!(!headers.contains_key(name), "{name}");
+        }
+        let kept = headers.get_all("set-cookie");
+        let cookies: Vec<_> = kept.iter().map(|v| v.to_str().unwrap()).collect();
+        assert_eq!(cookies, ["a=1", "b=2"]);
+        let value = if stream {
+            sse_to_json(UpstreamWire::OpenAiResponses, delivered.body()).unwrap()
+        } else {
+            serde_json::from_str(delivered.body()).unwrap()
+        };
+        assert_eq!(value, sample);
+    }
+}
+
+#[tokio::test]
 async fn gzip_json_is_decoded_before_synthesis() {
     use flate2::{write::GzEncoder, Compression};
     use std::io::Write;
@@ -384,16 +440,62 @@ async fn gzip_json_is_decoded_before_synthesis() {
 }
 
 #[tokio::test]
+async fn malformed_coding_stack_preserves_wire_bytes_headers_and_hook_in_both_directions() {
+    use flate2::{write::GzEncoder, Compression};
+    use std::io::Write;
+
+    let message = sample_anthropic_message();
+    for client_streaming in [true, false] {
+        let mut headers = json_headers();
+        let plain = if client_streaming {
+            message.to_string()
+        } else {
+            headers.insert(
+                "content-type",
+                HeaderValue::from_static("text/event-stream"),
+            );
+            anthropic_message_to_sse(&message)
+        };
+        let mut encoder = GzEncoder::new(Vec::new(), Compression::default());
+        encoder.write_all(plain.as_bytes()).unwrap();
+        let raw = Bytes::from(encoder.finish().unwrap());
+        headers.insert("content-length", raw.len().into());
+        headers.append("content-encoding", HeaderValue::from_static("gzip"));
+        headers.append(
+            "content-encoding",
+            HeaderValue::from_bytes(b"\xff").unwrap(),
+        );
+        let upstream = ProxyResponse::buffered(StatusCode::OK, headers.clone(), raw.clone())
+            .with_success_terminal_hook(Box::new(|| panic!("restore must not settle a response")));
+        let restored = restore_client_shape(
+            upstream,
+            client_streaming,
+            UpstreamWire::AnthropicMessages,
+            None,
+        )
+        .await
+        .unwrap();
+        let (response, hook) = restored.take_success_terminal_hook();
+        assert!(hook.is_some());
+        assert_eq!(response.headers(), &headers);
+        assert_eq!(response.bytes_with_limit(raw.len()).await.unwrap(), raw);
+    }
+}
+
+#[tokio::test]
 async fn unparseable_body_is_handed_back_unchanged() {
+    let mut headers = json_headers();
+    headers.insert("connection", HeaderValue::from_static("Content-Type"));
     let response = ProxyResponse::buffered(
         StatusCode::OK,
-        json_headers(),
+        headers.clone(),
         Bytes::from_static(b"<html>oops</html>"),
     );
     let restored = restore_client_shape(response, true, UpstreamWire::OpenAiChat, None)
         .await
         .unwrap();
     assert!(restored.is_json());
+    assert_eq!(restored.headers(), &headers);
     assert_eq!(body_text(restored).await, "<html>oops</html>");
 }
 
