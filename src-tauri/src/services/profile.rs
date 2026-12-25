@@ -24,6 +24,11 @@ use crate::prompt::Prompt;
 use crate::services::{McpService, PromptService, ProviderService, SkillService};
 use crate::store::AppState;
 
+/// 项目的写入口（这里的命令和托盘的两项）互相串行：主线程不再替它们排队。`apply` 收尾才写
+/// 当前项目指针、自动保存会整行回写旧项目，期间的清除 / 重命名 / 删除会被盖掉；新建的快照会
+/// 拍到切到一半的状态。
+pub(crate) static PROFILE_LOCK: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
+
 /// Profile 操作的应用分组：项目实体全应用共享，但快照/应用/当前指针按组进行。
 ///
 /// Claude Code 与 Claude Desktop 的供应商在 cc-switch 中是独立切换的，

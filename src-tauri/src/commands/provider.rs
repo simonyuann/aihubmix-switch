@@ -1073,19 +1073,6 @@ pub async fn get_universal_providers(
 /// 连点「复制」会读到同一份旧映射、后写者覆盖前者，同步与删除交错会留下孤儿子供应商。
 pub(super) static UNIVERSAL_LOCK: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
 
-pub(super) async fn universal_mutation<T, E, F>(
-    state: &State<'_, AppState>,
-    task: F,
-) -> Result<T, String>
-where
-    T: Send + 'static,
-    E: Into<String> + Send + 'static,
-    F: FnOnce(&AppState) -> Result<T, E> + Send + 'static,
-{
-    let _serial = UNIVERSAL_LOCK.lock().await;
-    state.run_db_task(task).await
-}
-
 #[tauri::command]
 pub async fn upsert_universal_provider(
     app: AppHandle,
@@ -1093,10 +1080,11 @@ pub async fn upsert_universal_provider(
     provider: UniversalProvider,
 ) -> Result<bool, String> {
     let id = provider.id.clone();
-    let result = universal_mutation(&state, move |state| {
-        ProviderService::upsert_universal(state, provider)
-    })
-    .await?;
+    let result = state
+        .run_serial_db_task(&UNIVERSAL_LOCK, move |state| {
+            ProviderService::upsert_universal(state, provider)
+        })
+        .await?;
 
     emit_universal_provider_synced(&app, "upsert", &id);
 
@@ -1110,10 +1098,11 @@ pub async fn delete_universal_provider(
     id: String,
 ) -> Result<bool, String> {
     let target = id.clone();
-    let result = universal_mutation(&state, move |state| {
-        ProviderService::delete_universal(state, &target)
-    })
-    .await?;
+    let result = state
+        .run_serial_db_task(&UNIVERSAL_LOCK, move |state| {
+            ProviderService::delete_universal(state, &target)
+        })
+        .await?;
 
     emit_universal_provider_synced(&app, "delete", &id);
 
@@ -1127,10 +1116,11 @@ pub async fn sync_universal_provider(
     id: String,
 ) -> Result<bool, String> {
     let target = id.clone();
-    let result = universal_mutation(&state, move |state| {
-        ProviderService::sync_universal_to_apps(state, &target)
-    })
-    .await?;
+    let result = state
+        .run_serial_db_task(&UNIVERSAL_LOCK, move |state| {
+            ProviderService::sync_universal_to_apps(state, &target)
+        })
+        .await?;
 
     emit_universal_provider_synced(&app, "sync", &id);
 

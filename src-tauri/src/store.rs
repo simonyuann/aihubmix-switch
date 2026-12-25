@@ -70,6 +70,27 @@ impl AppState {
             .map_err(Into::into)
     }
 
+    /// Queue before occupying a blocking thread. Once dispatched, the job
+    /// keeps the lock until the entire read-modify-write operation finishes,
+    /// even if the awaiting IPC future goes away.
+    pub(crate) async fn run_serial_db_task<T, E, F>(
+        &self,
+        gate: &'static tokio::sync::Mutex<()>,
+        task: F,
+    ) -> Result<T, String>
+    where
+        T: Send + 'static,
+        E: Into<String> + Send + 'static,
+        F: FnOnce(&AppState) -> Result<T, E> + Send + 'static,
+    {
+        let guard = gate.lock().await;
+        self.run_db_task(move |state| {
+            let _guard = guard;
+            task(state)
+        })
+        .await
+    }
+
     /// 创建新的应用状态
     pub fn new(db: Arc<Database>) -> Self {
         let codex_oauth_manager =
@@ -111,5 +132,31 @@ mod tests {
             })
             .await;
         assert_eq!(result, Err("job failed".into()));
+    }
+
+    #[tokio::test(flavor = "current_thread")]
+    #[serial_test::serial]
+    async fn cancelling_a_command_does_not_unlock_its_running_write() {
+        use std::time::Duration;
+
+        static GATE: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
+        let _home = crate::test_support::TestHome::new();
+        let state = AppState::new(Arc::new(Database::memory().unwrap()));
+        let (started, ready) = tokio::sync::oneshot::channel();
+        let (finish, worker) = std::sync::mpsc::channel();
+        let deadline = Duration::from_secs(5);
+        let mut command = Box::pin(state.run_serial_db_task(&GATE, move |_| {
+            started.send(()).unwrap();
+            worker.recv_timeout(deadline).unwrap();
+            Ok::<_, String>(())
+        }));
+        tokio::select! {
+            result = &mut command => panic!("write unexpectedly finished: {result:?}"),
+            result = tokio::time::timeout(deadline, ready) => result.unwrap().unwrap(),
+        }
+        drop(command);
+        assert!(GATE.try_lock().is_err(), "write was still running");
+        finish.send(()).unwrap();
+        drop(tokio::time::timeout(deadline, GATE.lock()).await.unwrap());
     }
 }

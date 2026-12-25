@@ -5,7 +5,7 @@ use serde::Serialize;
 use tauri::{Emitter, State};
 
 use crate::database::Profile;
-use crate::services::profile::{ProfilePayload, ProfileScope, ProfileService};
+use crate::services::profile::{ProfilePayload, ProfileScope, ProfileService, PROFILE_LOCK};
 use crate::store::AppState;
 
 #[derive(Debug, Serialize)]
@@ -124,21 +124,6 @@ fn list_profiles_blocking(state: &AppState) -> Result<ProfilesResponse, String> 
     })
 }
 
-/// 项目的写入口（这里的命令和托盘的两项）互相串行：主线程不再替它们排队。`apply` 收尾才写
-/// 当前项目指针、自动保存会整行回写旧项目，期间的清除 / 重命名 / 删除会被盖掉；新建的快照会
-/// 拍到切到一半的状态。
-pub(crate) static PROFILE_LOCK: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
-
-async fn profile_mutation<T, E, F>(state: &State<'_, AppState>, task: F) -> Result<T, String>
-where
-    T: Send + 'static,
-    E: Into<String> + Send + 'static,
-    F: FnOnce(&AppState) -> Result<T, E> + Send + 'static,
-{
-    let _serial = PROFILE_LOCK.lock().await;
-    state.run_db_task(task).await
-}
-
 #[tauri::command]
 pub async fn create_profile(
     state: State<'_, AppState>,
@@ -146,10 +131,11 @@ pub async fn create_profile(
     scope: String,
 ) -> Result<ProfileDto, String> {
     let scope = ProfileScope::parse(&scope)?;
-    profile_mutation(&state, move |state| {
-        ProfileService::create(state, &name, scope).map(ProfileDto::from)
-    })
-    .await
+    state
+        .run_serial_db_task(&PROFILE_LOCK, move |state| {
+            ProfileService::create(state, &name, scope).map(ProfileDto::from)
+        })
+        .await
 }
 
 #[tauri::command]
@@ -161,16 +147,21 @@ pub async fn update_profile(
     scope: Option<String>,
 ) -> Result<ProfileDto, String> {
     let scope = scope.map(|s| ProfileScope::parse(&s)).transpose()?;
-    profile_mutation(&state, move |state| {
-        ProfileService::update(state, &id, name, resnapshot.unwrap_or(false), scope)
-            .map(ProfileDto::from)
-    })
-    .await
+    state
+        .run_serial_db_task(&PROFILE_LOCK, move |state| {
+            ProfileService::update(state, &id, name, resnapshot.unwrap_or(false), scope)
+                .map(ProfileDto::from)
+        })
+        .await
 }
 
 #[tauri::command]
 pub async fn delete_profile(state: State<'_, AppState>, id: String) -> Result<(), String> {
-    profile_mutation(&state, move |state| ProfileService::delete(state, &id)).await
+    state
+        .run_serial_db_task(&PROFILE_LOCK, move |state| {
+            ProfileService::delete(state, &id)
+        })
+        .await
 }
 
 #[tauri::command]
@@ -179,10 +170,11 @@ pub async fn clear_current_profile(
     scope: String,
 ) -> Result<(), String> {
     let scope = ProfileScope::parse(&scope)?;
-    profile_mutation(&state, move |state| {
-        state.db.set_current_profile_id(scope.as_str(), None)
-    })
-    .await
+    state
+        .run_serial_db_task(&PROFILE_LOCK, move |state| {
+            state.db.set_current_profile_id(scope.as_str(), None)
+        })
+        .await
 }
 
 /// 应用项目快照（只作用于发起页所属分组内的应用）。
@@ -197,10 +189,11 @@ pub async fn apply_profile(
     scope: String,
 ) -> Result<Vec<String>, String> {
     let scope = ProfileScope::parse(&scope)?;
-    profile_mutation(&state, move |state| {
-        let warnings = ProfileService::apply(state, &id, scope)?;
-        emit_profile_apply_events(&app, state, &id, scope);
-        Ok::<_, AppError>(warnings)
-    })
-    .await
+    state
+        .run_serial_db_task(&PROFILE_LOCK, move |state| {
+            let warnings = ProfileService::apply(state, &id, scope)?;
+            emit_profile_apply_events(&app, state, &id, scope);
+            Ok::<_, AppError>(warnings)
+        })
+        .await
 }

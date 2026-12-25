@@ -449,19 +449,19 @@ fn profile_and_universal_mutations_wait_for_their_serial_locks() {
     }
 
     while_serialized(
-        &super::profile::PROFILE_LOCK,
+        &crate::services::profile::PROFILE_LOCK,
         "clear_current_profile",
         super::clear_current_profile(app.state(), "claude".into()),
     )
     .unwrap();
     let profile = while_serialized(
-        &super::profile::PROFILE_LOCK,
+        &crate::services::profile::PROFILE_LOCK,
         "create_profile",
         super::create_profile(app.state(), "Serialized".into(), "claude".into()),
     )
     .unwrap();
     while_serialized(
-        &super::profile::PROFILE_LOCK,
+        &crate::services::profile::PROFILE_LOCK,
         "delete_profile",
         super::delete_profile(app.state(), profile.id),
     )
@@ -480,7 +480,7 @@ fn profile_and_universal_mutations_wait_for_their_serial_locks() {
     assert!(while_serialized(
         &super::provider::UNIVERSAL_LOCK,
         "upsert_universal_provider",
-        super::provider::universal_mutation(&state, move |state| {
+        state.run_serial_db_task(&super::provider::UNIVERSAL_LOCK, move |state| {
             crate::services::ProviderService::upsert_universal(state, universal)
         }),
     )
