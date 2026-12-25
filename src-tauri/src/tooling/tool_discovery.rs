@@ -3245,5 +3245,4 @@ fn mise_shim_target(
 }
 
 #[cfg(test)]
-#[path = "tool_discovery/tests.rs"]
 mod tests;

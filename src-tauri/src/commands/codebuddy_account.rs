@@ -12,7 +12,7 @@ use crate::store::AppState;
 /// 终端里跑的命令：没登录时 CLI 直接进登录界面。优先用解析出的绝对路径，绕开终端 PATH 里
 /// 已失效的版本管理器 shim；找不到安装时退回裸命令名。
 fn login_command() -> String {
-    let program = crate::commands::misc::tool_discovery::locate_cli_for_terminal("codebuddy");
+    let program = crate::tooling::locate_cli_for_terminal("codebuddy");
     login_command_for(program.as_deref())
 }
 

@@ -12,8 +12,6 @@ use std::process::{Command, Output, Stdio};
 use std::sync::{Arc, LazyLock, Mutex};
 use std::time::{Duration, Instant};
 
-pub(super) const TOOL_LIFECYCLE_PROGRESS_EVENT: &str = "tool-lifecycle-progress";
-
 /// 一行输出最多保留的字符数；界面上只显示一行，再长也看不全。
 const MAX_LINE_CHARS: usize = 200;
 /// 两次推送输出之间的最短间隔：带 `\r` 的进度条一秒能刷几十行。
@@ -49,30 +47,6 @@ pub(super) struct ToolLifecycleProgress {
 }
 
 impl ToolLifecycleProgress {
-    pub fn from_app<R: tauri::Runtime>(app: tauri::AppHandle<R>, tools: &[&str]) -> Self {
-        use tauri::Emitter;
-        Self::with_sink(
-            tools,
-            Arc::new(move |payload| {
-                match payload.stage {
-                    ToolLifecycleStage::Queued => {
-                        log::info!(
-                            "[tool-lifecycle] {:?} 排队等待前一个写入结束",
-                            payload.tools
-                        )
-                    }
-                    ToolLifecycleStage::Running => {
-                        log::info!("[tool-lifecycle] {:?} 开始执行", payload.tools)
-                    }
-                    ToolLifecycleStage::Output => {}
-                }
-                if let Err(e) = app.emit(TOOL_LIFECYCLE_PROGRESS_EVENT, payload) {
-                    log::debug!("推送工具安装进度失败: {e}");
-                }
-            }),
-        )
-    }
-
     pub fn with_sink(tools: &[&str], sink: Sink) -> Self {
         Self {
             tools: tools.iter().map(|tool| tool.to_string()).collect(),
@@ -296,30 +270,6 @@ mod tests {
             Arc::new(move |payload| sink_events.lock().unwrap().push(payload)),
         );
         (progress, events)
-    }
-
-    #[test]
-    fn from_app_emits_events_listeners_receive() {
-        use tauri::Listener;
-        let app = tauri::test::mock_app();
-        let received = Arc::new(Mutex::new(Vec::new()));
-        let sink = received.clone();
-        app.listen_any(TOOL_LIFECYCLE_PROGRESS_EVENT, move |event| {
-            sink.lock().unwrap().push(event.payload().to_string());
-        });
-        let progress = ToolLifecycleProgress::from_app(app.handle().clone(), &["gemini"]);
-        progress.queued();
-        progress.running();
-        progress.output("added 1 package".into());
-        let received = received.lock().unwrap();
-        assert_eq!(
-            *received,
-            [
-                r#"{"tools":["gemini"],"stage":"queued"}"#,
-                r#"{"tools":["gemini"],"stage":"running"}"#,
-                r#"{"tools":["gemini"],"stage":"output","line":"added 1 package"}"#,
-            ]
-        );
     }
 
     #[test]

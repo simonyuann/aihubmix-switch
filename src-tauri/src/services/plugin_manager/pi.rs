@@ -109,7 +109,7 @@ fn name_from_source(source: &str) -> String {
 pub(super) fn can_pass_to_cli(source: &str) -> bool {
     !source.starts_with('-')
         && !matches!(source, "pi" | "self")
-        && crate::commands::is_safe_tool_command_arg(source)
+        && crate::tooling::is_safe_tool_command_arg(source)
 }
 
 /// 前端传来的插件 id：就是 `settings.json` 里的来源字符串。

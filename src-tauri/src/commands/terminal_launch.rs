@@ -1,6 +1,6 @@
-use super::misc::{is_valid_shell, shell_single_quote};
 use crate::app_config::AppType;
 use crate::services::ProviderService;
+use crate::tooling::{is_valid_shell, shell_single_quote};
 use std::path::{Path, PathBuf};
 use std::str::FromStr;
 use tauri::State;
@@ -9,9 +9,9 @@ use tauri::State;
 use std::os::windows::process::CommandExt;
 
 #[cfg(target_os = "macos")]
-use super::misc::decode_command_output;
+use crate::tooling::decode_command_output;
 #[cfg(target_os = "windows")]
-use super::misc::{
+use crate::tooling::{
     effective_path_string, is_valid_wsl_distro_name, windows_cmd_double_quote_arg,
     windows_shell_compatible_path, wsl_auto_shell_command, wsl_distro_for_tool, CREATE_NO_WINDOW,
 };
@@ -2770,7 +2770,7 @@ fn launch_terminal_with_script(
 mod tests {
     use super::*;
     #[cfg(target_os = "windows")]
-    use crate::commands::misc::{decode_command_output, merge_path_segments_win};
+    use crate::tooling::{decode_command_output, merge_path_segments_win};
 
     #[cfg(target_os = "windows")]
     #[test]

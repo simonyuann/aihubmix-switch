@@ -149,7 +149,7 @@ async fn connect(
                 // GUI launches can inherit only launchd's minimal PATH. The
                 // login-shell PATH is resolved once per process, off the executor.
                 let login_path =
-                    tokio::task::spawn_blocking(crate::commands::cached_login_shell_path)
+                    tokio::task::spawn_blocking(crate::tooling::cached_login_shell_path)
                         .await
                         .ok()
                         .flatten();
@@ -260,7 +260,7 @@ fn apply_login_shell_path(command: &mut Command, login_path: Option<&str>, inher
     if let Some(login_path) = login_path {
         command.env(
             "PATH",
-            crate::commands::merge_path_segments(login_path, inherited),
+            crate::tooling::merge_path_segments(login_path, inherited),
         );
     }
 }

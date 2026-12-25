@@ -921,18 +921,18 @@ pub(crate) fn agy_bin_for_cc_switch_with(
 ) -> Result<Option<PathBuf>, String> {
     let (_, disabled) = crate::settings::cli_installation_policy("agy");
     let deadline =
-        crate::commands::CommandDeadline::from_timeout(Some(std::time::Duration::from_secs(10)));
+        crate::tooling::CommandDeadline::from_timeout(Some(std::time::Duration::from_secs(10)));
     let mut eligible = |path: &Path| {
         (!cfg!(windows)
             || path
                 .extension()
                 .is_some_and(|ext| ext.eq_ignore_ascii_case("exe")))
             && is_real_binary(path)
-            && crate::commands::agy_installation_is_runnable(path, deadline)
+            && crate::tooling::agy_installation_is_runnable(path, deadline)
     };
-    match crate::commands::locate_cli_for_cc_switch_typed("agy", deadline, &mut eligible) {
+    match crate::tooling::locate_cli_for_cc_switch_typed("agy", deadline, &mut eligible) {
         Ok(path) => Ok(Some(path)),
-        Err(crate::commands::CliLookupError::Missing) => Ok(fallback().filter(|path| {
+        Err(crate::tooling::CliLookupError::Missing) => Ok(fallback().filter(|path| {
             let real = path.canonicalize().ok();
             !disabled.iter().any(|saved| {
                 crate::settings::matches_cli_installation(saved, path, real.as_deref())

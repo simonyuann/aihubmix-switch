@@ -1149,7 +1149,7 @@ mod tests {
         let mut command = std::process::Command::new("/bin/sleep");
         command.arg("5");
         let err =
-            crate::commands::probe_command_output(command, Duration::from_millis(100)).unwrap_err();
+            crate::tooling::probe_command_output(command, Duration::from_millis(100)).unwrap_err();
         assert_eq!(err.kind(), std::io::ErrorKind::TimedOut);
     }
     #[tokio::test(start_paused = true)]

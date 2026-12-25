@@ -54,13 +54,12 @@ mod workbuddy_account;
 mod workspace;
 mod zcode;
 
-pub(crate) use misc::tool_process::probe_command_output;
-
 #[cfg(test)]
 mod provider_concurrency_tests;
 #[cfg(test)]
 mod startup_tests;
 
+pub use crate::tooling::ipc::*;
 pub use account_state::*;
 pub use agy_account::*;
 pub use auth::*;
@@ -132,15 +131,3 @@ where
         .map_err(|error| format!("数据库任务失败: {error}"))?
         .map_err(Into::into)
 }
-
-#[cfg(not(target_os = "windows"))]
-pub(crate) use misc::tool_discovery::{cached_login_shell_path, merge_path_segments};
-pub(crate) use misc::tool_process::{
-    detected_tool_command, is_safe_tool_command_arg, locate_detected_tool,
-    run_detected_tool_command_with_timeout, terminate_child_tree, AGY_CONFIG_DIR_ENV,
-};
-pub(crate) use misc::tool_version::local_tool_version;
-
-// Shared CLI policy for native runtime callers outside the commands module.
-pub(crate) use misc::tool_discovery::{agy_installation_is_runnable, CliLookupError};
-pub(crate) use misc::tool_process::{locate_cli_for_cc_switch_typed, CommandDeadline};

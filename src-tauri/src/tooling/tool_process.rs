@@ -760,7 +760,7 @@ mod tests {
         std::fs::write(&cli, format!("#!/bin/sh\ntouch '{}'\n", marker.display())).unwrap();
         std::fs::set_permissions(&cli, std::fs::Permissions::from_mode(0o755)).unwrap();
         let installs = serde_json::to_value(
-            crate::commands::tool_discovery::list_tool_install_locations("agy"),
+            crate::tooling::tool_discovery::list_tool_install_locations("agy"),
         )
         .unwrap();
         assert!(installs
@@ -776,9 +776,7 @@ mod tests {
             )
             .unwrap();
         }
-        assert!(crate::commands::model_fetch::get_agy_models(None, None)
-            .await
-            .is_err());
+        assert!(crate::commands::get_agy_models(None, None).await.is_err());
         assert!(!marker.exists());
     }
 

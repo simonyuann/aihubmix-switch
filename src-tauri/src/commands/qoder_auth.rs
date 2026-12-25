@@ -73,7 +73,7 @@ async fn command_at(
 ) -> Result<Command, String> {
     let tool = qoder_config::command(app);
     let mut native = tokio::task::spawn_blocking(move || {
-        super::detected_tool_command(tool, &args, std::time::Duration::from_secs(15))
+        crate::tooling::detected_tool_command(tool, &args, std::time::Duration::from_secs(15))
     })
     .await
     .map_err(|error| error.to_string())??;

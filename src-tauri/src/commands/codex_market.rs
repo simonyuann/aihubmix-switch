@@ -694,7 +694,7 @@ async fn run_cli(executable_path: Option<&str>, args: &[String]) -> Result<Value
             command.args(&refs);
             command
         } else {
-            crate::commands::detected_tool_command("codex", &refs, Duration::from_secs(8))
+            crate::tooling::detected_tool_command("codex", &refs, Duration::from_secs(8))
                 .map_err(|_| "找不到可用的 Codex 命令行，请先安装或更新 Codex".to_string())?
         };
         #[cfg(windows)]

@@ -1621,7 +1621,7 @@ fn mise_shim_target_resolves_shim_through_mise_which() {
     )
     .unwrap();
     assert_eq!(
-        crate::commands::tool_process::locate_cli_for_cc_switch("claude", None, |_| true).unwrap(),
+        crate::tooling::tool_process::locate_cli_for_cc_switch("claude", None, |_| true).unwrap(),
         target
     );
 }

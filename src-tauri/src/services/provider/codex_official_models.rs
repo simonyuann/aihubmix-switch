@@ -157,7 +157,7 @@ impl Env {
         Self {
             codex_version: Box::new(|| {
                 newest_codex_version(
-                    crate::commands::local_tool_version("codex"),
+                    crate::tooling::local_tool_version("codex"),
                     recent_thread_versions()
                         .into_iter()
                         .chain(codex_desktop_cli_versions())

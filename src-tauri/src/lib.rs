@@ -83,6 +83,7 @@ mod sync_utils;
 #[cfg(test)]
 mod test_support;
 
+mod tooling;
 mod tray;
 #[cfg(target_os = "windows")]
 mod tray_compat;
@@ -122,6 +123,12 @@ pub use settings::{update_settings, AppSettings, WorkBuddyEdition};
 pub use store::AppState;
 use tauri_plugin_deep_link::DeepLinkExt;
 use tauri_plugin_dialog::{DialogExt, MessageDialogButtons, MessageDialogKind};
+pub use tooling::{
+    InstallMethod, OfficialDesktopInstallation, PreferredToolInstallation,
+    ToolInstallationOverview, ToolInstallationReport, ToolInstallationUpdate,
+    ToolUninstallCandidate, ToolUninstallPlan, ToolUpdatePlan, ToolVersion,
+    WslShellPreferenceInput,
+};
 
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
