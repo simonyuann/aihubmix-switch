@@ -1,6 +1,4 @@
-use crate::commands::{
-    agy_account::AgyAccountState, copilot::CopilotAuthState, xai_oauth::XaiOAuthState,
-};
+use crate::commands::account_state::{AgyAccountState, CopilotAuthState, XaiOAuthState};
 use indexmap::IndexMap;
 use tauri::{Emitter, Manager, State};
 

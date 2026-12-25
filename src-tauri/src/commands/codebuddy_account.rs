@@ -1,18 +1,13 @@
-//! CodeBuddy 官方账号的状态与专用命令（列号、删号走授权中心的通用 `auth_*` 命令；
+//! CodeBuddy 官方账号专用命令（列号、删号走授权中心的通用 `auth_*` 命令；
 //! 切号由供应商列表里官方登录卡的「添加」发起，见 [`codebuddy_account_switch_provider`]；
 //! 授权中心账号「⋯」里的切号走通用的 `auth_set_default_account`，两边落到同一个 `switch_to`）。
 
-use std::sync::Arc;
-
 use crate::app_config::AppType;
-use crate::commands::auth::{map_codebuddy_account, ManagedAuthAccount};
+use crate::commands::account_state::CodebuddyAccountState;
+use crate::commands::managed_account::{map_codebuddy_account, ManagedAuthAccount};
 use crate::error::AppError;
-use crate::services::codebuddy_account::{
-    CodebuddyAccountManager, CodebuddyLiveSummary, CodebuddyQuota,
-};
+use crate::services::codebuddy_account::{CodebuddyLiveSummary, CodebuddyQuota};
 use crate::store::AppState;
-
-pub struct CodebuddyAccountState(pub Arc<CodebuddyAccountManager>);
 
 /// 终端里跑的命令：没登录时 CLI 直接进登录界面。优先用解析出的绝对路径，绕开终端 PATH 里
 /// 已失效的版本管理器 shim；找不到安装时退回裸命令名。

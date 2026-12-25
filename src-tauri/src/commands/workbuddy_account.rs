@@ -1,34 +1,19 @@
-//! WorkBuddy 官方账号的状态与专用命令。列表、切换、删除走授权中心的通用 `auth_*` 命令
+//! WorkBuddy 官方账号专用命令。列表、切换、删除走授权中心的通用 `auth_*` 命令
 //! （provider id `workbuddy_account`），这里只放 WorkBuddy 特有的：收录当前登录、准备登录
 //! 另一个账号、查运行状态、打开 WorkBuddy。另有自定义模型表单用的 models.json 占用查询。
 
 use std::sync::Arc;
 
-use crate::commands::auth::{map_workbuddy_account, ManagedAuthAccount};
+use crate::commands::account_state::WorkBuddyAccountState;
+use crate::commands::managed_account::{map_workbuddy_account, ManagedAuthAccount};
 use crate::error::AppError;
-use crate::services::workbuddy_account::{
-    WorkBuddyAccountManager, WorkBuddyEdition, WorkBuddyLiveState, WorkBuddyQuota,
-};
-
-pub struct WorkBuddyAccountState(pub Arc<WorkBuddyAccountManager>);
+use crate::services::workbuddy_account::{WorkBuddyEdition, WorkBuddyLiveState, WorkBuddyQuota};
 
 #[derive(Debug, Clone, serde::Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct WorkBuddyImportResult {
     pub account: ManagedAuthAccount,
     pub created: bool,
-}
-
-/// 账号管理器全是同步文件操作（外加 `ps` 之类的子进程），放到阻塞线程池里跑。
-pub(crate) async fn run_workbuddy<T: Send + 'static>(
-    manager: &Arc<WorkBuddyAccountManager>,
-    job: impl FnOnce(&WorkBuddyAccountManager) -> Result<T, AppError> + Send + 'static,
-) -> Result<T, String> {
-    let manager = Arc::clone(manager);
-    tokio::task::spawn_blocking(move || job(&manager))
-        .await
-        .map_err(|error| error.to_string())?
-        .map_err(|error| error.to_string())
 }
 
 /// models.json 里已有的模型 id 及归属：WorkBuddy 里一个模型 id 只能属于一张卡，
@@ -47,7 +32,9 @@ pub async fn workbuddy_account_live_state(
     state: tauri::State<'_, WorkBuddyAccountState>,
 ) -> Result<WorkBuddyLiveState, String> {
     let edition = crate::workbuddy_config::current_edition();
-    run_workbuddy(&state.0, move |manager| Ok(manager.live_state_for(edition))).await
+    state
+        .run_blocking(move |manager| Ok(manager.live_state_for(edition)))
+        .await
 }
 
 /// 收录当前选中版本 WorkBuddy / WorkBuddy AI 当前登录的账号（已收录的就更新副本）。
@@ -59,15 +46,16 @@ pub async fn workbuddy_account_import_current(
     app_state: tauri::State<'_, crate::store::AppState>,
 ) -> Result<WorkBuddyImportResult, String> {
     let edition = edition.unwrap_or_else(crate::workbuddy_config::current_edition);
-    let imported = run_workbuddy(&state.0, move |manager| {
-        let outcome = manager.import_current_edition(edition)?;
-        let current = manager.status_for(edition)?.current_account_id;
-        Ok(WorkBuddyImportResult {
-            account: map_workbuddy_account(outcome.account, current.as_deref()),
-            created: outcome.created,
+    let imported = state
+        .run_blocking(move |manager| {
+            let outcome = manager.import_current_edition(edition)?;
+            let current = manager.status_for(edition)?.current_account_id;
+            Ok(WorkBuddyImportResult {
+                account: map_workbuddy_account(outcome.account, current.as_deref()),
+                created: outcome.created,
+            })
         })
-    })
-    .await?;
+        .await?;
     crate::commands::official_cards_sync::sync_official_cards_and_emit(
         &app,
         app_state.inner(),
@@ -91,13 +79,12 @@ pub async fn workbuddy_account_prepare_new_login(
     app_state: tauri::State<'_, crate::store::AppState>,
 ) -> Result<Option<ManagedAuthAccount>, String> {
     let fallback_edition = crate::workbuddy_config::current_edition();
-    let captured = run_workbuddy(&state.0, move |manager| {
-        match reauth_account_id.as_deref() {
+    let captured = state
+        .run_blocking(move |manager| match reauth_account_id.as_deref() {
             Some(account_id) => manager.prepare_reauth(account_id),
             None => manager.prepare_new_login_edition(edition.unwrap_or(fallback_edition)),
-        }
-    })
-    .await?;
+        })
+        .await?;
     if let Some(account) = &captured {
         crate::commands::official_cards_sync::sync_official_cards_and_emit(
             &app,
@@ -207,28 +194,4 @@ pub async fn workbuddy_account_quota(
     )
     .await
     .map_err(|error| error.to_string())
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[tokio::test(flavor = "current_thread")]
-    async fn shared_account_runner_uses_the_registered_manager_off_the_runtime_thread() {
-        let dir = tempfile::tempdir().unwrap();
-        let manager = Arc::new(WorkBuddyAccountManager::new(dir.path().to_path_buf()));
-        let state = WorkBuddyAccountState(manager.clone());
-        let caller = std::thread::current().id();
-        let worker = run_workbuddy(&state.0, move |registered| {
-            assert!(std::ptr::eq(registered, manager.as_ref()));
-            Ok(std::thread::current().id())
-        })
-        .await
-        .unwrap();
-        assert_ne!(caller, worker);
-        let error = AppError::Config("fixture failure".into());
-        let expected = error.to_string();
-        let result = run_workbuddy(&state.0, move |_| Err::<(), _>(error)).await;
-        assert_eq!(result.unwrap_err(), expected);
-    }
 }

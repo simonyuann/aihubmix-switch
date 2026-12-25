@@ -1,16 +1,13 @@
-//! xAI OAuth state and xAI-specific commands.
+//! xAI-specific commands.
 
+use crate::commands::account_state::XaiOAuthState;
 use crate::proxy::providers::xai_oauth_auth::{XaiOAuthError, XaiOAuthManager};
 use crate::proxy::providers::XAI_API_BASE_URL;
 use crate::services::model_fetch::FetchedModel;
 use crate::services::subscription::{CredentialStatus, SubscriptionQuota};
 use serde::Deserialize;
-use std::sync::Arc;
 use std::time::Duration;
 use tauri::State;
-use tokio::sync::RwLock;
-
-pub struct XaiOAuthState(pub Arc<RwLock<XaiOAuthManager>>);
 
 /// 要用的账号：显式指定的 > 默认账号 > 没有
 async fn resolve_account_id(
@@ -212,8 +209,10 @@ fn is_transient_token_error(error: &XaiOAuthError) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::sync::Arc;
     use tokio::io::{AsyncReadExt, AsyncWriteExt};
     use tokio::net::TcpListener;
+    use tokio::sync::RwLock;
 
     async fn serve_single_http_response(
         status_line: &'static str,

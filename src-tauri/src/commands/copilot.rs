@@ -2,15 +2,11 @@
 //!
 //! 提供 Copilot OAuth 认证相关的 Tauri 命令，支持多账号管理。
 
+use crate::commands::account_state::CopilotAuthState;
 use crate::proxy::providers::copilot_auth::{
-    CopilotAuthManager, CopilotModelOptions, CopilotUsageResponse, GitHubAccount,
+    CopilotModelOptions, CopilotUsageResponse, GitHubAccount,
 };
-use std::sync::Arc;
 use tauri::State;
-use tokio::sync::RwLock;
-
-/// Copilot 认证状态
-pub struct CopilotAuthState(pub Arc<RwLock<CopilotAuthManager>>);
 
 // ==================== 设备码流程 ====================
 

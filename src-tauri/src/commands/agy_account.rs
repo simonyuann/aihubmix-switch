@@ -1,15 +1,16 @@
-//! Antigravity 官方账号的状态与专用命令（加号、切号走授权中心的通用 `auth_*` 命令）。
+//! Antigravity 官方账号专用命令（加号、切号走授权中心的通用 `auth_*` 命令）。
 
 use std::future::Future;
 use std::path::{Path, PathBuf};
-use std::sync::{Arc, LazyLock};
+use std::sync::LazyLock;
 use std::time::{Duration, Instant};
 
 use serde::Serialize;
 use tauri::Emitter;
 use tokio::sync::Mutex;
 
-use crate::commands::auth::map_agy_account;
+use crate::commands::account_state::AgyAccountState;
+use crate::commands::managed_account::{map_agy_account, ManagedAuthAccount};
 use crate::error::AppError;
 use crate::services::agy_account::{AgyAccountManager, LoginSnapshot};
 use crate::services::subscription::SubscriptionQuota;
@@ -92,8 +93,6 @@ pub(crate) fn effective_interactive_reuse(max_age_secs: Option<u64>) -> Duration
         .saturating_sub(INTERACTIVE_REUSE_SKEW_MARGIN)
 }
 
-pub struct AgyAccountState(pub Arc<AgyAccountManager>);
-
 /// 上一次 `/usage` 的结果：查的时候 agy 登着哪个号、什么时候查的。查询期间持锁，
 /// 同时来的请求排队等这一次的结果，不另起 agy。
 struct LiveQuery {
@@ -154,7 +153,7 @@ pub async fn agy_account_import_current(
     app: tauri::AppHandle,
     app_state: tauri::State<'_, crate::store::AppState>,
     state: tauri::State<'_, AgyAccountState>,
-) -> Result<crate::commands::auth::ManagedAuthAccount, String> {
+) -> Result<ManagedAuthAccount, String> {
     let account = state.0.import_current().await.map_err(|e| e.to_string())?;
     super::official_cards_sync::sync_official_cards_and_emit(
         &app,
@@ -675,6 +674,7 @@ mod tests {
     use super::*;
     use crate::services::subscription::{CredentialStatus, QuotaTier};
     use std::sync::atomic::{AtomicUsize, Ordering};
+    use std::sync::Arc;
 
     fn ok_quota(utilization: f64) -> SubscriptionQuota {
         SubscriptionQuota {

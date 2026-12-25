@@ -1,3 +1,4 @@
+mod account_state;
 mod agy_account;
 mod auth;
 mod balance;
@@ -20,6 +21,7 @@ mod global_proxy;
 mod hermes;
 mod import_export;
 mod kimi_oauth;
+mod managed_account;
 mod mcp;
 mod misc;
 mod model_fetch;
@@ -59,6 +61,7 @@ mod provider_concurrency_tests;
 #[cfg(test)]
 mod startup_tests;
 
+pub use account_state::*;
 pub use agy_account::*;
 pub use auth::*;
 pub use balance::*;
@@ -80,6 +83,7 @@ pub use global_proxy::*;
 pub use hermes::*;
 pub use import_export::*;
 pub use kimi_oauth::*;
+pub use managed_account::ManagedAuthAccount;
 pub use mcp::*;
 pub use misc::*;
 pub use model_fetch::*;

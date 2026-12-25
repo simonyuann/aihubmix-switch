@@ -1,57 +1,27 @@
 use tauri::State;
 
 use crate::app_config::AppType;
-use crate::commands::agy_account::{AgyAccountState, LoginSurface};
-use crate::commands::claude_account::ClaudeAccountState;
-use crate::commands::codebuddy_account::CodebuddyAccountState;
-use crate::commands::codex_oauth::CodexOAuthState;
-use crate::commands::copilot::CopilotAuthState;
-use crate::commands::workbuddy_account::{run_workbuddy, WorkBuddyAccountState};
-use crate::commands::xai_oauth::XaiOAuthState;
+use crate::commands::account_state::{
+    AgyAccountState, ClaudeAccountState, CodebuddyAccountState, CodexOAuthState, CopilotAuthState,
+    WorkBuddyAccountState, XaiOAuthState,
+};
+use crate::commands::agy_account::LoginSurface;
+use crate::commands::managed_account::{
+    map_account, map_agy_account, map_claude_account, map_codebuddy_account, map_workbuddy_account,
+    map_xai_account,
+};
+use crate::commands::ManagedAuthAccount;
 use crate::error::AppError;
 use crate::proxy::providers::codex_oauth_auth::CodexOAuthError;
-use crate::proxy::providers::copilot_auth::{
-    CopilotAuthError, GitHubAccount, GitHubDeviceCodeResponse,
-};
-use crate::proxy::providers::xai_oauth_auth::{XaiOAuthAccount, XaiOAuthError};
-use crate::services::agy_account::AgyAccount;
-use crate::services::claude_account::ClaudeAccount;
-use crate::services::codebuddy_account::CodebuddyAccount;
+use crate::proxy::providers::copilot_auth::{CopilotAuthError, GitHubDeviceCodeResponse};
+use crate::proxy::providers::xai_oauth_auth::XaiOAuthError;
 use crate::services::provider::agy_direct;
 use crate::services::provider::official_account_cards::{
     AUTH_PROVIDER_AGY_OAUTH, AUTH_PROVIDER_CLAUDE_OFFICIAL, AUTH_PROVIDER_CODEBUDDY_OAUTH,
     AUTH_PROVIDER_CODEX_OAUTH, AUTH_PROVIDER_GITHUB_COPILOT, AUTH_PROVIDER_WORKBUDDY_ACCOUNT,
     AUTH_PROVIDER_XAI_OAUTH,
 };
-use crate::services::workbuddy_account::WorkBuddyAccount;
 use crate::store::AppState;
-
-#[derive(Debug, Clone, serde::Serialize)]
-pub struct ManagedAuthAccount {
-    pub id: String,
-    pub provider: String,
-    pub login: String,
-    pub avatar_url: Option<String>,
-    pub authenticated_at: i64,
-    pub is_default: bool,
-    pub github_domain: String,
-    /// Codex 专用：旧账号缺少写入原生 Codex auth.json 所需的 id_token。
-    pub reauth_required: bool,
-    /// xAI 专用：refresh token 已失效，账号不可再用于请求。
-    pub requires_reauth: bool,
-    /// WorkBuddy 专用：版型 / 套餐（明文画像的 `editionType`），没有时退回账号类型（`account.type`）
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub account_kind: Option<String>,
-    /// Claude 官方专用：不在 Claude Code 默认登录里的账号，登录约什么时候过期（毫秒）
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub login_expires_at: Option<i64>,
-    /// Claude 官方专用：套餐（`pro` / `max` / `team` / `enterprise`）
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub plan: Option<String>,
-    /// Claude 官方专用：凭据里的 `rateLimitTier`，区分 Max 5x / 20x
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub rate_limit_tier: Option<String>,
-}
 
 #[derive(Debug, Clone, serde::Serialize)]
 pub struct ManagedAuthStatus {
@@ -93,138 +63,6 @@ fn ensure_auth_provider(auth_provider: &str) -> Result<&'static str, String> {
         AUTH_PROVIDER_CODEBUDDY_OAUTH => Ok(AUTH_PROVIDER_CODEBUDDY_OAUTH),
         AUTH_PROVIDER_CLAUDE_OFFICIAL => Ok(AUTH_PROVIDER_CLAUDE_OFFICIAL),
         _ => Err(format!("Unsupported auth provider: {auth_provider}")),
-    }
-}
-
-fn map_account(
-    provider: &str,
-    account: GitHubAccount,
-    default_account_id: Option<&str>,
-) -> ManagedAuthAccount {
-    ManagedAuthAccount {
-        is_default: default_account_id == Some(account.id.as_str()),
-        reauth_required: account.reauth_required,
-        requires_reauth: false,
-        login_expires_at: None,
-        plan: None,
-        rate_limit_tier: None,
-        id: account.id,
-        provider: provider.to_string(),
-        login: account.login,
-        avatar_url: account.avatar_url,
-        authenticated_at: account.authenticated_at,
-        github_domain: account.github_domain,
-        account_kind: None,
-    }
-}
-
-fn map_xai_account(
-    account: XaiOAuthAccount,
-    default_account_id: Option<&str>,
-) -> ManagedAuthAccount {
-    ManagedAuthAccount {
-        is_default: default_account_id == Some(account.id.as_str()),
-        id: account.id,
-        provider: AUTH_PROVIDER_XAI_OAUTH.to_string(),
-        login: account.login,
-        avatar_url: account.avatar_url,
-        authenticated_at: account.authenticated_at,
-        github_domain: account.github_domain,
-        reauth_required: false,
-        requires_reauth: account.requires_reauth,
-        account_kind: None,
-        login_expires_at: None,
-        plan: None,
-        rate_limit_tier: None,
-    }
-}
-
-pub(crate) fn map_agy_account(
-    account: AgyAccount,
-    current_account_id: Option<&str>,
-) -> ManagedAuthAccount {
-    ManagedAuthAccount {
-        is_default: current_account_id == Some(account.id.as_str()),
-        login: account.label(),
-        avatar_url: None,
-        authenticated_at: account.authenticated_at,
-        github_domain: "google.com".to_string(),
-        reauth_required: false,
-        requires_reauth: account.requires_reauth,
-        login_expires_at: None,
-        plan: None,
-        rate_limit_tier: None,
-        provider: AUTH_PROVIDER_AGY_OAUTH.to_string(),
-        id: account.id,
-        account_kind: None,
-    }
-}
-
-/// WorkBuddy 的「默认」是对应版本桌面端现在登着的那个号；
-/// 明文刷新期限已过的标成需要重新登录。`github_domain` 存放版本标识（`workbuddy` / `workbuddy-ai`）。
-pub(crate) fn map_workbuddy_account(
-    account: WorkBuddyAccount,
-    current_account_id: Option<&str>,
-) -> ManagedAuthAccount {
-    let is_default = current_account_id == Some(account.id.as_str());
-    ManagedAuthAccount {
-        is_default,
-        login: account.label(),
-        avatar_url: None,
-        authenticated_at: account.added_at,
-        github_domain: account.edition.auth_domain().to_string(),
-        reauth_required: false,
-        requires_reauth: account.expired,
-        provider: AUTH_PROVIDER_WORKBUDDY_ACCOUNT.to_string(),
-        // 优先显示版型 / 套餐（editionType，如 free / pro），没有时退回账号类型（personal 等）。
-        // 两者都是 WorkBuddy 明文字段，前端按已知 code 本地化、未知 code 原样显示。
-        account_kind: account.plan.or(account.kind),
-        login_expires_at: None,
-        plan: None,
-        rate_limit_tier: None,
-        id: account.id,
-    }
-}
-
-/// CodeBuddy 账号：`github_domain` 放 `auth.domain`（国内版 / 国际版），`requires_reauth` 表示
-/// refresh token 已过期。
-pub(crate) fn map_codebuddy_account(
-    account: CodebuddyAccount,
-    current_account_id: Option<&str>,
-) -> ManagedAuthAccount {
-    ManagedAuthAccount {
-        is_default: current_account_id == Some(account.id.as_str()),
-        login: account.label(),
-        avatar_url: None,
-        authenticated_at: account.authenticated_at,
-        github_domain: account.domain.clone().unwrap_or_default(),
-        reauth_required: false,
-        requires_reauth: account.expired,
-        login_expires_at: None,
-        plan: None,
-        rate_limit_tier: None,
-        account_kind: None,
-        provider: AUTH_PROVIDER_CODEBUDDY_OAUTH.to_string(),
-        id: account.id,
-    }
-}
-
-/// Claude 官方账号没有「默认账号」：用哪个号由绑定它的官方卡决定。
-fn map_claude_account(account: ClaudeAccount) -> ManagedAuthAccount {
-    ManagedAuthAccount {
-        is_default: false,
-        login: account.label(),
-        avatar_url: None,
-        authenticated_at: account.authenticated_at,
-        github_domain: "claude.ai".to_string(),
-        reauth_required: false,
-        requires_reauth: account.requires_reauth,
-        login_expires_at: account.login_expires_at,
-        plan: account.plan.clone(),
-        rate_limit_tier: account.rate_limit_tier.clone(),
-        provider: AUTH_PROVIDER_CLAUDE_OFFICIAL.to_string(),
-        account_kind: None,
-        id: account.id,
     }
 }
 
@@ -704,10 +542,9 @@ pub async fn auth_get_status(
         // 「默认账号」是当前选中版本桌面端当前登录的号
         AUTH_PROVIDER_WORKBUDDY_ACCOUNT => {
             let edition = crate::workbuddy_config::current_edition();
-            let status = run_workbuddy(&workbuddy_state.0, move |manager| {
-                manager.status_for(edition)
-            })
-            .await?;
+            let status = workbuddy_state
+                .run_blocking(move |manager| manager.status_for(edition))
+                .await?;
             crate::commands::official_cards_sync::sync_official_cards_and_emit(
                 &app,
                 app_state.inner(),
@@ -858,10 +695,10 @@ pub(crate) async fn remove_account_and_cards<R: tauri::Runtime>(
         }
         AppType::WorkBuddy => {
             let id = account_id.to_owned();
-            run_workbuddy(&handle.state::<WorkBuddyAccountState>().0, move |manager| {
-                manager.remove(&id)
-            })
-            .await?;
+            handle
+                .state::<WorkBuddyAccountState>()
+                .run_blocking(move |manager| manager.remove(&id))
+                .await?;
         }
         AppType::Codebuddy => {
             handle
@@ -947,10 +784,9 @@ pub async fn auth_set_default_account(
         // 还原这个账号的那组凭据文件（要求对应版本已退出，且属于当前选中的版本）
         AUTH_PROVIDER_WORKBUDDY_ACCOUNT => {
             let edition = crate::workbuddy_config::current_edition();
-            run_workbuddy(&workbuddy_state.0, move |manager| {
-                manager.switch_to_in_edition(&account_id, edition)
-            })
-            .await
+            workbuddy_state
+                .run_blocking(move |manager| manager.switch_to_in_edition(&account_id, edition))
+                .await
         }
         // 切 CodeBuddy 的全局登录（写凭据文件，运行中的 CLI 会自己换号）
         AUTH_PROVIDER_CODEBUDDY_OAUTH => codebuddy_state
@@ -1047,86 +883,4 @@ pub(crate) async fn logout_codex_oauth_with_switch_lock(
             format!("托管账号已登出，但 Codex 供应商解绑失败；请切换其他账号卡片或前往授权中心重新登录: {error}")
         })?;
     Ok(())
-}
-
-#[cfg(test)]
-mod account_contract_tests {
-    use super::*;
-    use crate::workbuddy_config::WorkBuddyEdition;
-    use serde_json::json;
-
-    #[test]
-    fn shared_account_import_and_auth_status_use_the_same_wire_fields() {
-        let agy = AgyAccount {
-            id: "account-a".into(),
-            email: Some("fixture@example.test".into()),
-            name: Some("Display".into()),
-            authenticated_at: 21,
-            requires_reauth: true,
-        };
-        let mapped = map_agy_account(agy, Some("account-a"));
-        assert_eq!(
-            serde_json::to_value(mapped).unwrap(),
-            json!({
-                "id": "account-a", "provider": "agy_oauth", "login": "fixture@example.test",
-                "avatar_url": null, "authenticated_at": 21, "is_default": true,
-                "github_domain": "google.com", "reauth_required": false, "requires_reauth": true
-            })
-        );
-        let codebuddy = CodebuddyAccount {
-            id: "42@domain".into(),
-            uid: "42".into(),
-            domain: Some("domain".into()),
-            nickname: Some(String::new()),
-            refresh_expires_at: None,
-            authenticated_at: 22,
-            expired: true,
-        };
-        let mapped = map_codebuddy_account(codebuddy, Some("42"));
-        assert_eq!(
-            serde_json::to_value(mapped).unwrap(),
-            json!({
-                "id": "42@domain", "provider": "codebuddy_oauth", "login": "42",
-                "avatar_url": null, "authenticated_at": 22, "is_default": false,
-                "github_domain": "domain", "reauth_required": false, "requires_reauth": true
-            })
-        );
-    }
-
-    #[test]
-    fn shared_account_workbuddy_keeps_edition_plan_and_current_account() {
-        for (edition, domain, id, plan, expected) in [
-            (WorkBuddyEdition::Cn, "workbuddy", "42", None, "personal"),
-            (
-                WorkBuddyEdition::Global,
-                "workbuddy-ai",
-                "ai:42",
-                Some("pro"),
-                "pro",
-            ),
-        ] {
-            let account = WorkBuddyAccount {
-                id: id.into(),
-                edition,
-                kind: Some("personal".into()),
-                nickname: None,
-                plan: plan.map(str::to_owned),
-                expires_at: None,
-                refresh_expires_at: None,
-                added_at: 23,
-                captured_at: 24,
-                expired: true,
-            };
-            let mapped = map_workbuddy_account(account, Some("42"));
-            assert_eq!(
-                serde_json::to_value(mapped).unwrap(),
-                json!({
-                    "id": id, "provider": "workbuddy_account", "login": "42",
-                    "avatar_url": null, "authenticated_at": 23, "is_default": id == "42",
-                    "github_domain": domain, "reauth_required": false, "requires_reauth": true,
-                    "account_kind": expected
-                })
-            );
-        }
-    }
 }

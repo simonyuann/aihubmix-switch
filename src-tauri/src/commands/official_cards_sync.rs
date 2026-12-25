@@ -1,13 +1,10 @@
 use tauri::{Emitter, Manager};
 
 use crate::app_config::AppType;
-use crate::commands::agy_account::AgyAccountState;
-use crate::commands::claude_account::ClaudeAccountState;
-use crate::commands::codebuddy_account::CodebuddyAccountState;
-use crate::commands::codex_oauth::CodexOAuthState;
-use crate::commands::copilot::CopilotAuthState;
-use crate::commands::workbuddy_account::{run_workbuddy, WorkBuddyAccountState};
-use crate::commands::xai_oauth::XaiOAuthState;
+use crate::commands::account_state::{
+    AgyAccountState, ClaudeAccountState, CodebuddyAccountState, CodexOAuthState, CopilotAuthState,
+    WorkBuddyAccountState, XaiOAuthState,
+};
 use crate::services::provider::official_account_cards::{
     ensure_agy_native_login_card, release_hidden_current, sync_app_cards, OfficialAccountEntry,
     OFFICIAL_CARD_APPS,
@@ -160,7 +157,8 @@ pub(super) async fn collect_saved_official_accounts<R: tauri::Runtime>(
         AppType::WorkBuddy => {
             let state = app_handle.try_state::<WorkBuddyAccountState>()?;
             let edition = edition.unwrap_or_else(crate::workbuddy_config::current_edition);
-            run_workbuddy(&state.0, move |manager| Ok(manager.list_for(edition)))
+            state
+                .run_blocking(move |manager| Ok(manager.list_for(edition)))
                 .await
                 .map(|accounts| {
                     accounts
@@ -219,7 +217,7 @@ mod tests {
     fn shared_account_state_distinguishes_unavailable_and_empty_snapshots() {
         use crate::services::workbuddy_account::{WorkBuddyAccountManager, WorkBuddyEdition};
 
-        let dir = TestHome::new();
+        let dir = tempfile::tempdir().unwrap();
         let app = tauri::test::mock_builder()
             .build(tauri::test::mock_context(tauri::test::noop_assets()))
             .unwrap();
