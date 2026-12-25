@@ -612,6 +612,50 @@ mod tests {
     }
 
     #[test]
+    fn rollup_malformed_price_and_unrelated_valid_models() -> Result<(), AppError> {
+        let db = Database::memory()?;
+        let old = chrono::Utc::now().timestamp() - 40 * 86400;
+        {
+            let conn = crate::database::lock_conn!(db.conn);
+            conn.execute_batch(
+                "INSERT INTO model_pricing (model_id, display_name, input_cost_per_million,
+                    output_cost_per_million, cache_read_cost_per_million, cache_creation_cost_per_million)
+                 VALUES ('fixture-good', 'Good', '2', '1', '0', '0'),
+                        ('fixture-bad', 'Bad', '9', '1', '0', 'broken');",
+            )?;
+            conn.execute(
+                "INSERT INTO proxy_request_logs (request_id, provider_id, app_type, model,
+                    request_model, pricing_model, input_tokens, cost_multiplier, total_cost_usd,
+                    latency_ms, status_code, created_at)
+                 VALUES ('before', 'p', 'claude', 'a', 'fixture-good', 'fixture-good',
+                          1000000, '1', '0', 0, 200, ?1),
+                        ('bad', 'p', 'claude', 'fixture-good', 'fixture-good', 'fixture-bad',
+                          1000000, '1', '0', 0, 200, ?1),
+                        ('after', 'p', 'claude', 'b', 'fixture-good', 'fixture-good',
+                          1000000, '0.5', '0', 0, 200, ?1),
+                        ('existing', 'p', 'claude', 'c', 'fixture-good', 'fixture-bad',
+                          1000000, '1', '7', 0, 200, ?1)",
+                [old],
+            )?;
+        }
+        assert_eq!(db.rollup_and_prune(30)?, 4);
+        let conn = crate::database::lock_conn!(db.conn);
+        let cost = |model: &str| -> rusqlite::Result<f64> {
+            conn.query_row(
+                "SELECT CAST(total_cost_usd AS REAL) FROM usage_daily_rollups WHERE model = ?1",
+                [model],
+                |row| row.get(0),
+            )
+        };
+        // Baseline: a single decimal parse error rolls back every new cost before pruning.
+        assert_eq!(cost("a")?, 0.0);
+        assert_eq!(cost("b")?, 0.0);
+        assert_eq!(cost("fixture-good")?, 0.0);
+        assert_eq!(cost("c")?, 7.0);
+        Ok(())
+    }
+
+    #[test]
     fn test_rollup_noop_when_no_old_data() -> Result<(), AppError> {
         let db = Database::memory()?;
         assert_eq!(db.rollup_and_prune(30)?, 0);

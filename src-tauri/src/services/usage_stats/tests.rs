@@ -841,6 +841,88 @@ fn test_backfill_missing_usage_costs_uses_new_gpt_5_5_pricing() -> Result<(), Ap
 }
 
 #[test]
+fn ordinary_backfill_and_log_reads_still_report_a_malformed_price() -> Result<(), AppError> {
+    let db = Database::memory()?;
+    {
+        let conn = lock_conn!(db.conn);
+        conn.execute_batch(
+            "INSERT INTO model_pricing (model_id, display_name, input_cost_per_million,
+                output_cost_per_million)
+             VALUES ('fixture-valid', 'Good', '2', '1'), ('fixture-invalid', 'Bad', 'broken', '1');",
+        )?;
+        for model in ["fixture-valid", "fixture-invalid"] {
+            insert_usage_log(
+                &conn, model, "claude", "p", model, "proxy", 1, 100, 0, 0, 0, 200, "0",
+            )?;
+        }
+    }
+    for error in [
+        db.backfill_missing_usage_costs().unwrap_err(),
+        db.backfill_missing_usage_costs_for_model("fixture-invalid")
+            .unwrap_err(),
+        db.get_request_detail("fixture-invalid").unwrap_err(),
+    ] {
+        assert!(
+            matches!(error, AppError::Database(message) if message.contains("解析输入价格失败"))
+        );
+    }
+    let conn = lock_conn!(db.conn);
+    assert!(conn.is_autocommit());
+    let untouched: i64 = conn.query_row(
+        "SELECT COUNT(*) FROM proxy_request_logs WHERE total_cost_usd = '0'",
+        [],
+        |row| row.get(0),
+    )?;
+    assert_eq!(untouched, 2);
+    Ok(())
+}
+
+#[test]
+fn pre_prune_backfill_keeps_database_failures_atomic() -> Result<(), AppError> {
+    let db = Database::memory()?;
+    let conn = lock_conn!(db.conn);
+    conn.execute_batch(
+        "INSERT INTO model_pricing (model_id, display_name, input_cost_per_million,
+            output_cost_per_million) VALUES ('fixture-valid', 'Valid', '2', '1');
+         CREATE TRIGGER fail_second_cost BEFORE UPDATE OF total_cost_usd ON proxy_request_logs
+         WHEN EXISTS(SELECT 1 FROM proxy_request_logs WHERE total_cost_usd <> '0')
+         BEGIN SELECT RAISE(ABORT, 'blocked second cost'); END;",
+    )?;
+    for id in ["first", "second"] {
+        insert_usage_log(
+            &conn,
+            id,
+            "claude",
+            "p",
+            "fixture-valid",
+            "proxy",
+            1,
+            100,
+            0,
+            0,
+            0,
+            200,
+            "0",
+        )?;
+    }
+    let error = Database::backfill_missing_usage_costs_on_conn(&conn, None).unwrap_err();
+    assert!(error.to_string().contains("blocked second cost"), "{error}");
+    assert!(conn.is_autocommit());
+    let untouched: i64 = conn.query_row(
+        "SELECT COUNT(*) FROM proxy_request_logs WHERE total_cost_usd = '0' AND input_cost_usd = '0'",
+        [],
+        |row| row.get(0),
+    )?;
+    assert_eq!(untouched, 2);
+
+    conn.execute_batch("DROP TRIGGER fail_second_cost; DROP TABLE model_pricing;")?;
+    let error = Database::backfill_missing_usage_costs_on_conn(&conn, None).unwrap_err();
+    assert!(error.to_string().contains("model_pricing"), "{error}");
+    assert!(conn.is_autocommit());
+    Ok(())
+}
+
+#[test]
 fn test_backfill_new_model_pricing_after_upgrade() -> Result<(), AppError> {
     let db = Database::memory()?;
     let cases = [
