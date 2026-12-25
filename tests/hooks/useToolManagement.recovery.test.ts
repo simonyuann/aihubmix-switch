@@ -193,6 +193,69 @@ describe("tool detection recovery", () => {
     expect(api.getToolVersions).toHaveBeenCalledTimes(toolCount + 1);
   });
 
+  it("shares an Apps scan when the startup check arrives after partial results", async () => {
+    const { checkToolUpdatesInBackground } = await import(
+      "@/hooks/useToolInstallState"
+    );
+    const pending = deferred<ToolVersion[]>();
+    api.getToolVersions.mockImplementation(([tool]: string[]) =>
+      tool === "grok" ? pending.promise : Promise.resolve([version(tool)]),
+    );
+    const page = await mountTools();
+    expect(page.result.current.loadingTools.grok).toBe(true);
+    expect(page.result.current.loadingTools.claude).toBe(false);
+
+    let background!: Promise<void>;
+    await act(async () => {
+      background = checkToolUpdatesInBackground();
+    });
+    await act(async () => {
+      pending.resolve([version("grok")]);
+      await background;
+    });
+    expect(page.result.current.loadingTools.grok).toBe(false);
+    expect(page.result.current.isLoadingTools).toBe(false);
+    expect(api.getToolVersions).toHaveBeenCalledTimes(toolCount);
+  });
+
+  it("reuses partial results when reopening Apps during the first scan", async () => {
+    const pending = deferred<ToolVersion[]>();
+    api.getToolVersions.mockImplementation(([tool]: string[]) =>
+      tool === "grok" ? pending.promise : Promise.resolve([version(tool)]),
+    );
+    const first = await mountTools();
+    first.unmount();
+    const second = await mountTools();
+    expect(second.result.current.isLoadingTools).toBe(true);
+    await act(async () => pending.resolve([version("grok")]));
+    expect(second.result.current.isLoadingTools).toBe(false);
+    expect(api.getToolVersions).toHaveBeenCalledTimes(toolCount);
+  });
+
+  it("keeps a pending manual probe when starting a background refresh", async () => {
+    const { checkToolUpdatesInBackground } = await import(
+      "@/hooks/useToolInstallState"
+    );
+    const page = await mountTools();
+    await advance(600_001);
+    const pending = deferred<ToolVersion[]>();
+    api.getToolVersions.mockClear().mockReturnValueOnce(pending.promise);
+    let manual!: Promise<ToolVersion[]>;
+    act(() => {
+      manual = page.result.current.retryToolDetection("grok");
+    });
+    await act(async () => checkToolUpdatesInBackground());
+    await act(async () => {
+      pending.resolve([version("grok")]);
+      await manual;
+    });
+    expect(page.result.current.loadingTools.grok).toBe(false);
+    expect(page.result.current.toolVersionByName.get("grok")?.version).toBe(
+      "1.0.0",
+    );
+    expect(api.getToolVersions).toHaveBeenCalledTimes(toolCount);
+  });
+
   it("recovers failures cached by the startup background check", async () => {
     const { checkToolUpdatesInBackground } = await import(
       "@/hooks/useToolInstallState"

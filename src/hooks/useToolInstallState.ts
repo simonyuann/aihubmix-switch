@@ -249,17 +249,20 @@ function staleToolNames(force = false): ToolName[] {
     toolVersionsCache: cache,
     failedToolProbes,
     busyTools,
+    pendingToolVersionRequests,
   } = toolManagementState;
   const now = Date.now();
   return TOOL_NAMES.filter((name) => {
     if (busyTools.has(name)) return false;
+    if (!force && pendingToolVersionRequests.has(name)) return false;
     if (force || !cache || !cache.data.some((tool) => tool.name === name)) {
       return true;
     }
     const failure = failedToolProbes.get(name);
-    return failure
-      ? now - failure.at >= FAILED_TOOL_PROBE_TTL_MS
-      : now - cache.at >= TOOL_VERSIONS_CACHE_TTL_MS;
+    if (failure) return now - failure.at >= FAILED_TOOL_PROBE_TTL_MS;
+    // Completed cards in the first scan still have at=0 until the last reply.
+    if (!cache.at && inflightToolVersionsLoad) return false;
+    return now - cache.at >= TOOL_VERSIONS_CACHE_TTL_MS;
   });
 }
 
@@ -410,8 +413,8 @@ function commitToolVersionResults(
       });
     }
   }
-  // 只有全量加载完成才能更新时间戳。首次探测中的部分结果以 at=0 标记为过期，
-  // 这样中途切走再回来仍会补查。单工具刷新也要沿用上次全量加载的时间。
+  // 只有全量加载完成才能更新时间戳。首次探测中的部分结果以 at=0 标记，
+  // 单工具刷新也要沿用上次全量加载的时间。
   updateToolManagementState({
     toolVersionsCache: {
       data: mergeToolVersions(cache?.data ?? [], current),
@@ -478,6 +481,9 @@ export function checkToolUpdatesInBackground(): Promise<void> {
 }
 
 async function runBackgroundToolCheck(): Promise<void> {
+  // The Apps page can start before the startup preference arrives. Let its
+  // scan publish the cache timestamp before deciding which tools are stale.
+  if (inflightToolVersionsLoad) await inflightToolVersionsLoad;
   const cache = toolManagementState.toolVersionsCache;
   const refreshCacheTime =
     !cache || Date.now() - cache.at >= TOOL_VERSIONS_CACHE_TTL_MS;
@@ -666,17 +672,7 @@ export function useToolVersionProbes({
       const cache = toolManagementState.toolVersionsCache;
       const refreshCacheTime =
         force || !cache || Date.now() - cache.at >= TOOL_VERSIONS_CACHE_TTL_MS;
-      const stale = staleToolNames(force);
-      if (stale.length === 0) {
-        if (pendingVersionLoads.current === 0) setIsLoadingTools(false);
-        return;
-      }
-
-      const names = force
-        ? stale
-        : stale.filter(
-            (name) => !toolManagementState.pendingToolVersionRequests.has(name),
-          );
+      const names = staleToolNames(force);
       if (names.length === 0) {
         // 快速重挂（含 StrictMode）复用已在途的全量探测，避免重复触发。
         if (!force && inflightToolVersionsLoad) {
