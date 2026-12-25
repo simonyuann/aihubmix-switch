@@ -150,6 +150,8 @@ fn missing_and_legacy_snapshots_keep_their_defaults_and_expiry() {
 
     std::fs::write(&path, b"{}").unwrap();
     assert!(load_state(&fx.data).unwrap().journal.is_none());
+    std::fs::write(&path, br#"{"journal":null}"#).unwrap();
+    assert!(load_state(&fx.data).unwrap().journal.is_none());
     let pending =
         br#"{"journal":{"target":"work:","targetDir":"old","targetAccount":"fp","step":"parked"}}"#;
     std::fs::write(&path, pending).unwrap();
@@ -181,6 +183,9 @@ fn uncertain_snapshot_never_becomes_an_empty_writable_state() {
         b"[]",
         br#"{"unexpected":"private-marker"}"#,
         br#"{"journal":{"step":"private-marker"}}"#,
+        br#"{"journal":["work:","private-marker",null,"fp",null,null,"done"]}"#,
+        br#"{"journal":{"target":"work:","targetDir":"old","targetAccount":"fp","step":"done","version":2}}"#,
+        br#"{"journal":{"target":"private-marker","target":"work:","targetDir":"old","targetAccount":"fp","step":"done"}}"#,
         br#"{"journal":{"target":"work:","targetDir":"","targetAccount":"fp","step":"done"}}"#,
         br#"{"journal":null,"journal":null}"#,
         br#"{"loginExpiry":{"me:":"private-marker"}}"#,

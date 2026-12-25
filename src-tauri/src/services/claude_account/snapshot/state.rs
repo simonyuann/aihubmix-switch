@@ -5,7 +5,8 @@ use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 use std::sync::Mutex;
 
-use serde::{Deserialize, Serialize};
+use serde::de::{value::MapAccessDeserializer, MapAccess, Visitor};
+use serde::{Deserialize, Deserializer, Serialize};
 
 use crate::error::AppError;
 
@@ -15,12 +16,39 @@ const STATE_FILENAME: &str = "claude-account-snapshot.json";
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct State {
     /// 最近一次切换的日志：没做完、或做完了还没确认卡片写成
-    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[serde(
+        default,
+        deserialize_with = "journal_object",
+        skip_serializing_if = "Option::is_none"
+    )]
     pub journal: Option<Journal>,
     /// 不在默认槽位的账号（账号 key）登录什么时候过期（毫秒）：收回、登录时从凭据里记下来，
     /// 只用来提示，不是令牌。账号在自己的目录里被 Claude Code 刷新过时会偏早
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub login_expiry: BTreeMap<String, i64>,
+}
+
+// 只接受对象或旧文件中的 null。直接交给 Journal 检查字段，避免先转 Value 时丢掉重复键。
+fn journal_object<'de, D: Deserializer<'de>>(deserializer: D) -> Result<Option<Journal>, D::Error> {
+    struct JournalObject;
+
+    impl<'de> Visitor<'de> for JournalObject {
+        type Value = Option<Journal>;
+
+        fn expecting(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+            formatter.write_str("a journal object or null")
+        }
+
+        fn visit_unit<E>(self) -> Result<Self::Value, E> {
+            Ok(None)
+        }
+
+        fn visit_map<A: MapAccess<'de>>(self, map: A) -> Result<Self::Value, A::Error> {
+            Journal::deserialize(MapAccessDeserializer::new(map)).map(Some)
+        }
+    }
+
+    deserializer.deserialize_any(JournalObject)
 }
 
 /// 一次切换的日志，只有指纹和账号 key，没有令牌。按 [`Step`] 推进，确认后删除。
