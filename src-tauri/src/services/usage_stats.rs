@@ -3,7 +3,10 @@
 //! 提供使用量数据的聚合查询功能
 
 use crate::database::usage::dedup::{data_source_expr, effective_usage_log_filter_for_range};
-use crate::database::usage::logs::LogFilters;
+use crate::database::usage::logs::{
+    provider_name_coalesce, providers_join, row_to_request_log_detail, unpriced_request_logs,
+    LogFilters, RequestLogDetail, RequestLogQuery,
+};
 use crate::database::usage::pricing::{
     is_placeholder_pricing_model, PricingCatalog, PricingLookup, PricingScope,
 };
@@ -351,120 +354,6 @@ pub struct PaginatedLogs {
     pub page_size: u32,
 }
 
-/// 请求日志详情
-#[derive(Debug, Clone, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
-pub struct RequestLogDetail {
-    pub request_id: String,
-    pub provider_id: String,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub provider_name: Option<String>,
-    pub app_type: String,
-    pub model: String,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub request_model: Option<String>,
-    pub cost_multiplier: String,
-    pub input_tokens: u32,
-    pub output_tokens: u32,
-    pub cache_read_tokens: u32,
-    pub cache_creation_tokens: u32,
-    /// Internal storage semantics; omitted from the UI/API payload.
-    #[serde(skip)]
-    pub input_token_semantics: i64,
-    pub fresh_input_tokens: u32,
-    pub input_cost_usd: String,
-    pub output_cost_usd: String,
-    pub cache_read_cost_usd: String,
-    pub cache_creation_cost_usd: String,
-    pub total_cost_usd: String,
-    pub is_streaming: bool,
-    pub latency_ms: u64,
-    pub first_token_ms: Option<u64>,
-    pub duration_ms: Option<u64>,
-    pub status_code: u16,
-    pub error_message: Option<String>,
-    pub created_at: i64,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub data_source: Option<String>,
-    /// 写入时实际用于计价的模型名。None = v11 前的历史行，"" = 未计价的错误行。
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub pricing_model: Option<String>,
-}
-
-/// 把 27 列的查询结果映射为 `RequestLogDetail`。
-///
-/// 调用方的 SELECT **必须**按以下顺序返回 27 列：
-/// `request_id, provider_id, provider_name, app_type, model, request_model,
-///  cost_multiplier, input_tokens, output_tokens, cache_read_tokens,
-///  cache_creation_tokens, input_cost_usd, output_cost_usd, cache_read_cost_usd,
-///  cache_creation_cost_usd, total_cost_usd, is_streaming, latency_ms,
-///  first_token_ms, duration_ms, status_code, error_message, created_at,
-///  data_source, pricing_model, input_token_semantics, fresh_input_sql(..)`
-///
-/// 不需要 provider_name 时（如 backfill）SELECT `NULL AS provider_name` 占位即可。
-fn row_to_request_log_detail(row: &rusqlite::Row<'_>) -> rusqlite::Result<RequestLogDetail> {
-    Ok(RequestLogDetail {
-        request_id: row.get(0)?,
-        provider_id: row.get(1)?,
-        provider_name: row.get(2)?,
-        app_type: row.get(3)?,
-        model: row.get(4)?,
-        request_model: row.get(5)?,
-        cost_multiplier: row
-            .get::<_, Option<String>>(6)?
-            .unwrap_or_else(|| "1".to_string()),
-        input_tokens: row.get::<_, i64>(7)? as u32,
-        output_tokens: row.get::<_, i64>(8)? as u32,
-        cache_read_tokens: row.get::<_, i64>(9)? as u32,
-        cache_creation_tokens: row.get::<_, i64>(10)? as u32,
-        input_cost_usd: row.get(11)?,
-        output_cost_usd: row.get(12)?,
-        cache_read_cost_usd: row.get(13)?,
-        cache_creation_cost_usd: row.get(14)?,
-        total_cost_usd: row.get(15)?,
-        is_streaming: row.get::<_, i64>(16)? != 0,
-        latency_ms: row.get::<_, i64>(17)? as u64,
-        first_token_ms: row.get::<_, Option<i64>>(18)?.map(|v| v as u64),
-        duration_ms: row.get::<_, Option<i64>>(19)?.map(|v| v as u64),
-        status_code: row.get::<_, i64>(20)? as u16,
-        error_message: row.get(21)?,
-        created_at: row.get(22)?,
-        data_source: row.get(23)?,
-        pricing_model: row.get(24)?,
-        input_token_semantics: row.get::<_, i64>(25)?,
-        fresh_input_tokens: row.get::<_, i64>(26)? as u32,
-    })
-}
-
-/// SQL fragment: resolve provider_name with fallback for session-based entries.
-/// Session logs use placeholder provider_ids (e.g., `_session`, `_<app>_session`)
-/// that don't exist in the providers table — the CASE expression below is the
-/// authoritative mapping from placeholder to readable name.
-fn provider_name_coalesce(log_alias: &str, provider_alias: &str) -> String {
-    format!(
-        "COALESCE({provider_alias}.name, CASE {log_alias}.provider_id \
-         WHEN '_session' THEN 'Claude (Session)' \
-         WHEN '_codex_session' THEN 'Codex (Session)' \
-         WHEN '_gemini_session' THEN 'Gemini (Session)' \
-         WHEN '_opencode_session' THEN 'OpenCode (Session)' \
-         WHEN '_grok_session' THEN 'Grok Build (Session)' \
-         WHEN '_agy_session' THEN 'Antigravity (Session)' \
-         WHEN '_kimi_session' THEN 'Kimi Code (Session)' \
-         WHEN '_copilot_session' THEN 'Copilot CLI (Session)' \
-         WHEN '_workbuddy_session' THEN 'WorkBuddy (Session)' \
-         WHEN '_codebuddy_session' THEN 'CodeBuddy (Session)' \
-         WHEN '_dsh_session' THEN 'DeepSeek Harness (Session)' \
-         WHEN '_dsh_account_session' THEN 'DeepSeek Harness (OAuth)' \
-         WHEN '_qoder_session' THEN 'Qoder CLI (Session)' \
-         WHEN '_qoder_cn_session' THEN 'Qoder CLI CN (Session)' \
-         WHEN '_mcode_session' THEN 'MiniMax Code (Session)' \
-         WHEN '_pi_session' THEN 'Pi (Session)' \
-         WHEN '_zcode_session' THEN 'ZCode (Session)' \
-         WHEN '_omp_session' THEN 'Oh My Pi (Session)' \
-         ELSE {log_alias}.provider_id END)"
-    )
-}
-
 /// SQL 标量表达式：把 Claude Desktop 网关的 `claude-desktop` app_type 在“展示口径”
 /// 上折叠进 `claude`，其余 app_type 原样返回。
 ///
@@ -482,18 +371,6 @@ fn provider_name_coalesce(log_alias: &str, provider_alias: &str) -> String {
 /// `database::usage::dedup` 中的匹配规则。
 fn folded_app_type_sql(column: &str) -> String {
     format!("CASE WHEN {column} = 'claude-desktop' THEN 'claude' ELSE {column} END")
-}
-
-/// SQL 片段：把日志/汇总行 LEFT JOIN 到 providers 表以取得供应商名称。
-/// `proxy_request_logs` 与 `usage_daily_rollups` 的 (provider_id, app_type)
-/// 形状相同，两者皆可作为 `log_alias`。providers 主键即 (id, app_type)，
-/// 连接至多 1:1，不会放大行数。
-fn providers_join(log_alias: &str, provider_alias: &str) -> String {
-    format!(
-        "LEFT JOIN providers {provider_alias} \
-         ON {log_alias}.provider_id = {provider_alias}.id \
-         AND {log_alias}.app_type = {provider_alias}.app_type"
-    )
 }
 
 /// SQL 标量表达式：行的「有效计价模型」—— pricing_model 非空优先，NULL/'' 回落
@@ -1340,6 +1217,8 @@ impl Database {
         // UNION detail logs + rollup data, then aggregate
         let detail_pname = provider_name_coalesce("l", "p");
         let rollup_pname = provider_name_coalesce("r", "p2");
+        let detail_provider_join = providers_join("l", "p");
+        let rollup_provider_join = providers_join("r", "p2");
         let real_total_detail = real_total_tokens_sql("l");
         let real_total_rollup = real_total_tokens_sql("r");
         let speed_ok = speed_eligible_sql("l");
@@ -1377,7 +1256,7 @@ impl Database {
                     COALESCE(SUM(l.cache_read_tokens), 0) as cache_read,
                     COALESCE(SUM(({fresh_input_detail}) + l.cache_creation_tokens + l.cache_read_tokens), 0) as cacheable
                 FROM proxy_request_logs l
-                LEFT JOIN providers p ON l.provider_id = p.id AND l.app_type = p.app_type
+                {detail_provider_join}
                 {detail_where}
                 GROUP BY l.provider_id, l.app_type
                 UNION ALL
@@ -1395,7 +1274,7 @@ impl Database {
                     COALESCE(SUM(r.cache_read_tokens), 0),
                     COALESCE(SUM(({fresh_input_rollup}) + r.cache_creation_tokens + r.cache_read_tokens), 0)
                 FROM usage_daily_rollups r
-                LEFT JOIN providers p2 ON r.provider_id = p2.id AND r.app_type = p2.app_type
+                {rollup_provider_join}
                 {rollup_where}
                 GROUP BY r.provider_id, r.app_type
             )
@@ -1714,12 +1593,11 @@ impl Database {
         }
         let (where_clause, mut params) = conditions.into_where();
 
-        let join = providers_join("l", "p");
-        let from_sql = format!("FROM proxy_request_logs l {join} {where_clause}");
+        let query = RequestLogQuery::new(&where_clause);
         let total = self.count_request_logs(
             &conn,
             filters,
-            &from_sql,
+            &query,
             rusqlite::params_from_iter(params.iter().map(|p| p.as_ref())),
         )?;
 
@@ -1728,21 +1606,10 @@ impl Database {
         params.push(Box::new(page_size as i64));
         params.push(Box::new(offset as i64));
 
-        let logs_pname = provider_name_coalesce("l", "p");
-        let logs_fresh_input = fresh_input_sql("l");
         let sql = format!(
-            "SELECT l.request_id, l.provider_id, {logs_pname} as provider_name, l.app_type, l.model,
-                    l.request_model, l.cost_multiplier,
-                    l.input_tokens, l.output_tokens, l.cache_read_tokens, l.cache_creation_tokens,
-                    l.input_cost_usd, l.output_cost_usd, l.cache_read_cost_usd, l.cache_creation_cost_usd, l.total_cost_usd,
-                    l.is_streaming, l.latency_ms, l.first_token_ms, l.duration_ms,
-                    l.status_code, l.error_message, l.created_at, l.data_source, l.pricing_model,
-                    l.input_token_semantics, {logs_fresh_input} AS fresh_input_tokens
-             {from_sql}
-             ORDER BY l.created_at DESC
-             LIMIT ? OFFSET ?"
+            "{} ORDER BY l.created_at DESC LIMIT ? OFFSET ?",
+            query.select_sql()
         );
-
         let mut stmt = conn.prepare(&sql)?;
         let params_refs: Vec<&dyn rusqlite::ToSql> = params.iter().map(|p| p.as_ref()).collect();
         let rows = stmt.query_map(params_refs.as_slice(), row_to_request_log_detail)?;
@@ -1771,20 +1638,7 @@ impl Database {
     ) -> Result<Option<RequestLogDetail>, AppError> {
         let conn = lock_conn!(self.conn);
 
-        let detail_pname = provider_name_coalesce("l", "p");
-        let detail_fresh_input = fresh_input_sql("l");
-        let detail_sql = format!(
-            "SELECT l.request_id, l.provider_id, {detail_pname} as provider_name, l.app_type, l.model,
-                    l.request_model, l.cost_multiplier,
-                    l.input_tokens, l.output_tokens, l.cache_read_tokens, l.cache_creation_tokens,
-                    l.input_cost_usd, l.output_cost_usd, l.cache_read_cost_usd, l.cache_creation_cost_usd, l.total_cost_usd,
-                    l.is_streaming, l.latency_ms, l.first_token_ms, l.duration_ms,
-                    l.status_code, l.error_message, l.created_at, l.data_source, l.pricing_model,
-                    l.input_token_semantics, {detail_fresh_input} AS fresh_input_tokens
-             FROM proxy_request_logs l
-             LEFT JOIN providers p ON l.provider_id = p.id AND l.app_type = p.app_type
-             WHERE l.request_id = ?"
-        );
+        let detail_sql = RequestLogQuery::new("WHERE l.request_id = ?").select_sql();
         let result = conn.query_row(&detail_sql, [request_id], row_to_request_log_detail);
 
         match result {
@@ -1819,27 +1673,7 @@ impl Database {
         conn: &Connection,
         only_model_id: Option<&str>,
     ) -> Result<u64, AppError> {
-        let fresh_input = fresh_input_sql("");
-        let base_sql = format!(
-            "SELECT request_id, provider_id, NULL AS provider_name, app_type, model, request_model,
-                        cost_multiplier,
-                        input_tokens, output_tokens, cache_read_tokens, cache_creation_tokens,
-                        input_cost_usd, output_cost_usd, cache_read_cost_usd,
-                        cache_creation_cost_usd, total_cost_usd, is_streaming, latency_ms,
-                        first_token_ms, duration_ms, status_code, error_message, created_at,
-                        data_source, pricing_model, input_token_semantics,
-                        {fresh_input} AS fresh_input_tokens
-             FROM proxy_request_logs
-             WHERE CAST(total_cost_usd AS REAL) <= 0
-               AND (input_tokens > 0 OR output_tokens > 0
-                    OR cache_read_tokens > 0 OR cache_creation_tokens > 0)"
-        );
-
-        let mut logs = {
-            let mut stmt = conn.prepare(&base_sql)?;
-            let rows = stmt.query_map([], row_to_request_log_detail)?;
-            rows.collect::<Result<Vec<_>, _>>()?
-        };
+        let mut logs = unpriced_request_logs(conn)?;
 
         // 精准回填的行筛选必须与查价层共用 candidates 归一化：SQL 精确匹配会漏掉
         // 以原始别名落库的行（如 openrouter/anthropic/claude-sonnet-4.5:free），
