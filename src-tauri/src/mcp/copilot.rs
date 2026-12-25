@@ -270,6 +270,7 @@ pub(crate) fn discover_ids() -> Result<Vec<String>, AppError> {
 }
 
 pub fn import(state: &AppState, selection: super::ImportSelection<'_>) -> Result<usize, AppError> {
+    let _guard = crate::sync_utils::lock_file_operation(&WRITE_LOCK);
     let document = read(&crate::copilot_config::mcp_config_path())?;
     let disabled = disabled_servers();
     let app = &AppType::Copilot;

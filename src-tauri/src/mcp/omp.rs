@@ -214,6 +214,8 @@ pub(crate) fn import(
     state: &AppState,
     selection: super::ImportSelection<'_>,
 ) -> Result<usize, AppError> {
+    // read_document takes the separate OMP document lock internally.
+    let _guard = crate::sync_utils::lock_file_operation(&WRITE_LOCK);
     let document = read_document()?;
     let app = &AppType::Omp;
     super::import::merge_json(

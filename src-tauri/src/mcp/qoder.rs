@@ -118,7 +118,11 @@ pub(crate) fn discover_ids() -> Result<Vec<String>, AppError> {
 
 pub fn import(state: &AppState, selection: super::ImportSelection<'_>) -> Result<usize, AppError> {
     let app = &AppType::Qoder;
-    let source = read(&settings_path(current_edition()))?;
+    let edition = current_edition();
+    let _guard = write_lock(edition)
+        .lock()
+        .map_err(|e| AppError::Message(e.to_string()))?;
+    let source = read(&settings_path(edition))?;
     let document = source.value();
     super::import::merge_json(
         &state.db,
@@ -165,6 +169,34 @@ fn unified_spec(native: &Value) -> Value {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    #[serial_test::serial]
+    fn import_holds_the_current_edition_settings_lock_through_commit() {
+        use crate::test_support::{EnvVars, TestHome};
+        use std::sync::{Arc, TryLockError};
+
+        let home = TestHome::new();
+        let _env = EnvVars::new()
+            .set("QODER_CONFIG_DIR", home.path().join("global"))
+            .set("QODERCN_CONFIG_DIR", home.path().join("cn"));
+        let edition = current_edition();
+        let path = settings_path(edition);
+        fs::create_dir_all(path.parent().unwrap()).unwrap();
+        let native = r#"{"mcpServers":{"shared":{"command":"node"}}}"#;
+        fs::write(&path, native).unwrap();
+        let state = AppState::new(Arc::new(crate::database::Database::memory().unwrap()));
+        state.db.conn.lock().unwrap().commit_hook(Some(move || {
+            !matches!(
+                write_lock(edition).try_lock(),
+                Err(TryLockError::WouldBlock)
+            )
+        }));
+
+        assert_eq!(import(&state, None).unwrap(), 1);
+        assert!(write_lock(edition).try_lock().is_ok());
+        assert_eq!(fs::read_to_string(path).unwrap(), native);
+    }
 
     #[test]
     fn qoder_mcp_preserves_settings_and_native_options_and_converts_transports() {

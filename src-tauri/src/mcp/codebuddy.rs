@@ -206,6 +206,9 @@ pub(crate) fn discover_ids() -> Result<Vec<String>, AppError> {
 }
 
 pub fn import(state: &AppState, selection: super::ImportSelection<'_>) -> Result<usize, AppError> {
+    let _guard = WRITE_LOCK
+        .lock()
+        .map_err(|e| AppError::Message(e.to_string()))?;
     let document = read(&config_path())?;
     let disabled: Vec<&str> = document
         .get("disabledMcpServers")

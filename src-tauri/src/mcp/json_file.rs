@@ -113,6 +113,9 @@ impl JsonMcpFile {
         state: &AppState,
         selection: super::ImportSelection<'_>,
     ) -> Result<usize, AppError> {
+        // Keep the same file-before-database order as sync_and_commit. Otherwise
+        // an overlapping disable can be undone by an earlier file snapshot.
+        let _guard = crate::sync_utils::lock_file_operation(&self.lock);
         let document = self.read(&(self.path)())?;
         super::import::merge_json(
             &state.db,
@@ -174,5 +177,47 @@ impl JsonMcpFile {
             native["transport"] = json!("sse");
         }
         native
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::sync::{Arc, TryLockError};
+
+    #[test]
+    #[serial_test::serial]
+    fn import_holds_the_writer_lock_from_path_resolution_through_commit() {
+        static FILE: JsonMcpFile = JsonMcpFile {
+            label: "MCode",
+            import_label: "MiniMax Code",
+            app: AppType::Mcode,
+            path: || {
+                assert!(matches!(
+                    FILE.lock.try_lock(),
+                    Err(TryLockError::WouldBlock)
+                ));
+                crate::config::get_home_dir().join("mcp.json")
+            },
+            transport_key: false,
+            lock: Mutex::new(()),
+        };
+        let home = crate::test_support::TestHome::new();
+        let path = home.path().join("mcp.json");
+        let native = r#"{"mcpServers":{"shared":{"command":"node"}}}"#;
+        fs::write(&path, native).unwrap();
+        let state = AppState::new(Arc::new(crate::database::Database::memory().unwrap()));
+        // SQLite vetoes the commit if a concurrent writer could take the lock.
+        state.db.conn.lock().unwrap().commit_hook(Some(|| {
+            !matches!(FILE.lock.try_lock(), Err(TryLockError::WouldBlock))
+        }));
+
+        assert_eq!(FILE.import(&state, None).unwrap(), 1);
+        assert!(FILE.lock.try_lock().is_ok());
+        assert!(state.db.get_all_mcp_servers().unwrap()["shared"].apps.mcode);
+        assert_eq!(fs::read_to_string(&path).unwrap(), native);
+        fs::write(path, "{").unwrap();
+        assert!(FILE.import(&state, None).is_err());
+        assert!(FILE.lock.try_lock().is_ok());
     }
 }
