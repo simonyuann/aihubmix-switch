@@ -586,10 +586,15 @@ impl ClaudeAccountManager {
     // ---------- 列表、删除、解析 ----------
 
     pub async fn list(&self) -> Vec<ClaudeAccount> {
+        self.try_list().await.unwrap_or_default()
+    }
+
+    /// 官方卡同步会根据缺少的账号改动当前指针，只有成功读取的列表才能用于判断。
+    pub(crate) async fn try_list(&self) -> Result<Vec<ClaudeAccount>, AppError> {
         let accounts: Vec<(String, AccountData)> = {
             let mut store = self.store.lock().await;
             // 别处（记套餐等）可能直接改过磁盘上的账号表
-            *store = read_account_index(&self.data_dir, IndexAccess::Read).unwrap_or_default();
+            *store = read_account_index(&self.data_dir, IndexAccess::Read)?;
             store
                 .accounts
                 .iter()
@@ -617,7 +622,7 @@ impl ClaudeAccountManager {
             list
         })
         .await
-        .unwrap_or_default()
+        .map_err(|_| unreadable_index())
     }
 
     /// 从 CC Switch 删掉这个账号：删目录和钥匙串里的条目。不吊销、不登出，服务端的令牌到期自然失效。

@@ -93,8 +93,9 @@ pub(super) async fn collect_saved_official_accounts<R: tauri::Runtime>(
             let state = app_handle.try_state::<ClaudeAccountState>()?;
             state
                 .0
-                .list()
+                .try_list()
                 .await
+                .ok()?
                 .into_iter()
                 .map(|account| OfficialAccountEntry {
                     login: account.label(),
@@ -270,6 +271,63 @@ mod tests {
                 .await
                 .unwrap();
             assert!(accounts.is_empty());
+        });
+    }
+
+    #[test]
+    #[serial_test::serial]
+    fn claude_card_sync_distinguishes_unavailable_and_empty_indexes() {
+        use crate::mode::current::direct_provider;
+        use crate::services::claude_account::ClaudeAccountManager;
+        use crate::services::provider::official_account_cards::{
+            bound_official_account_id, official_account_card_id,
+        };
+
+        let home = TestHome::new();
+        let state = AppState::new(Arc::new(Database::memory().unwrap()));
+        let manager = Arc::new(ClaudeAccountManager::new(home.path().to_path_buf()));
+        let app = tauri::test::mock_builder()
+            .manage(ClaudeAccountState(manager.clone()))
+            .build(tauri::test::mock_context(tauri::test::noop_assets()))
+            .unwrap();
+        let claude = AppType::Claude;
+        let account = OfficialAccountEntry {
+            id: "account:org".into(),
+            login: "test@example.test".into(),
+        };
+        let id = official_account_card_id(&claude, &account.id);
+        sync_app_cards(&state.db, &claude, &[account]).unwrap();
+        state.db.set_current_provider(&claude, &id).unwrap();
+        crate::settings::set_current_provider(&claude, Some(&id)).unwrap();
+        let current = || direct_provider(&state.db, &claude).unwrap().unwrap();
+        let index = home.path().join("claude_accounts.json");
+
+        tauri::async_runtime::block_on(async {
+            let collect = || collect_saved_official_accounts(app.handle(), &claude, None);
+            let sync = || sync_saved_accounts(app.handle(), &state, &claude, None);
+            let assert_unavailable = || async {
+                assert!(manager.list().await.is_empty());
+                assert!(collect().await.is_none());
+                assert_eq!(sync().await.unwrap().1, 0);
+                assert_eq!(current().id, id);
+                assert_eq!(state.db.get_all_providers(&claude).unwrap().len(), 1);
+            };
+
+            assert!(collect().await.unwrap().is_empty());
+            std::fs::create_dir(&index).unwrap();
+            assert_unavailable().await;
+            std::fs::remove_dir(&index).unwrap();
+            for json in ["{", r#"{"version":2,"accounts":{}}"#] {
+                std::fs::write(&index, json).unwrap();
+                assert_unavailable().await;
+                assert_eq!(std::fs::read_to_string(&index).unwrap(), json);
+            }
+
+            std::fs::write(&index, r#"{"version":1,"accounts":{}}"#).unwrap();
+            assert!(collect().await.unwrap().is_empty());
+            assert_eq!(sync().await.unwrap().1, 1);
+            assert_eq!(bound_official_account_id(&claude, &current()), None);
+            assert_eq!(sync().await.unwrap().1, 0);
         });
     }
 
