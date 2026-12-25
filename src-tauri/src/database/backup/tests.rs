@@ -643,8 +643,8 @@ fn import_clears_custom_icons_that_fail_validation() -> Result<(), AppError> {
     // 保存时会拒绝的图标，可以直接写进别人给的 SQL 备份或云端快照：导入时要清掉
     let too_long = format!(
         "{}{}",
-        crate::services::provider::icon::CUSTOM_ICON_PREFIX,
-        "A".repeat(crate::services::provider::icon::MAX_CUSTOM_ICON_LENGTH)
+        crate::provider::icon::CUSTOM_ICON_PREFIX,
+        "A".repeat(crate::provider::icon::MAX_CUSTOM_ICON_LENGTH)
     );
     let source = Database::memory()?;
     {
@@ -692,6 +692,49 @@ fn import_clears_custom_icons_that_fail_validation() -> Result<(), AppError> {
         .expect("universal provider survives the import");
     assert_eq!(universal.name, "Universal");
     assert_eq!(universal.icon, None);
+    Ok(())
+}
+
+#[test]
+#[serial]
+fn sync_import_cleans_icons_by_app_and_preserves_unreadable_settings() -> Result<(), AppError> {
+    let _test_home = TestHomeGuard::new();
+    let source = Database::memory()?;
+    {
+        let conn = crate::database::lock_conn!(source.conn);
+        conn.execute_batch(
+            "INSERT INTO providers (id, app_type, name, settings_config, meta, icon, icon_color)
+             VALUES ('shared', 'claude', 'A', '{}', '{}', 'data:broken', '#123'),
+                    ('shared', 'codex', 'B', '{}', '{}', 'legacy-name', '#456');",
+        )?;
+    }
+    let unreadable = " { invalid json ";
+    source.set_setting("universal_providers", unreadable)?;
+    source.set_setting(
+        "custom_icons",
+        r#"[{"id":"bad","name":"Bad","data":"legacy-name"}]"#,
+    )?;
+
+    let target = Database::memory()?;
+    target.import_sql_string_for_sync(&source.export_sql_string_for_sync()?)?;
+    assert_eq!(
+        target.get_setting("universal_providers")?.as_deref(),
+        Some(unreadable)
+    );
+    assert_eq!(target.get_setting("custom_icons")?.as_deref(), Some("[]"));
+    let conn = crate::database::lock_conn!(target.conn);
+    let icon = |app: &str| -> rusqlite::Result<(Option<String>, Option<String>)> {
+        conn.query_row(
+            "SELECT icon, icon_color FROM providers WHERE id = 'shared' AND app_type = ?1",
+            [app],
+            |row| Ok((row.get(0)?, row.get(1)?)),
+        )
+    };
+    assert_eq!(icon("claude")?, (None, None));
+    assert_eq!(
+        icon("codex")?,
+        (Some("legacy-name".into()), Some("#456".into()))
+    );
     Ok(())
 }
 

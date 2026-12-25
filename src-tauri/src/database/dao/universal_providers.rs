@@ -8,7 +8,7 @@ use crate::provider::UniversalProvider;
 use std::collections::HashMap;
 
 /// 统一供应商的 Settings Key
-const UNIVERSAL_PROVIDERS_KEY: &str = "universal_providers";
+pub(super) const UNIVERSAL_PROVIDERS_KEY: &str = "universal_providers";
 
 impl Database {
     /// 获取所有统一供应商

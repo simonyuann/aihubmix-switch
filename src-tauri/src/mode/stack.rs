@@ -68,7 +68,7 @@ pub fn allocate_key(stack: &mut StackState, provider: &Provider) -> String {
     let icon = provider
         .icon
         .as_deref()
-        .filter(|icon| !crate::services::provider::icon::is_custom_icon(icon));
+        .filter(|icon| !crate::provider::icon::is_custom_icon(icon));
     let base = [icon, Some(provider.name.as_str())]
         .into_iter()
         .flatten()

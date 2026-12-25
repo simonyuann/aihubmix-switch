@@ -6,6 +6,8 @@ use std::collections::HashMap;
 
 use crate::provider_kind::ProviderKind;
 
+pub(crate) mod icon;
+
 pub(crate) fn parse_billing_multiplier(raw: &str) -> Result<rust_decimal::Decimal, String> {
     let raw = raw.trim();
     let syntax_ok = !raw.is_empty() && raw.bytes().all(|c| c.is_ascii_digit() || c == b'.');

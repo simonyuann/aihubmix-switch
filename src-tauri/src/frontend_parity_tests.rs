@@ -256,9 +256,9 @@ fn backend_constants_match_shared_fixture() {
         "quotaWarnBelowPercent": crate::tray::WARN_BELOW_PERCENT,
         "exchangeRateCurrencies": crate::services::exchange_rates::TARGET_CURRENCIES,
         "customIcon": {
-            "prefix": crate::services::provider::icon::CUSTOM_ICON_PREFIX,
-            "maxLength": crate::services::provider::icon::MAX_CUSTOM_ICON_LENGTH,
-            "maxDimension": crate::services::provider::icon::MAX_CUSTOM_ICON_DIMENSION,
+            "prefix": crate::provider::icon::CUSTOM_ICON_PREFIX,
+            "maxLength": crate::provider::icon::MAX_CUSTOM_ICON_LENGTH,
+            "maxDimension": crate::provider::icon::MAX_CUSTOM_ICON_DIMENSION,
         },
         "profileScopeByApp": profile_scope,
         "userAgentValid": user_agent,
