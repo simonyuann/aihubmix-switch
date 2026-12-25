@@ -4,6 +4,7 @@
 //! Implements AWS Signature Version 4 request signing.
 //! The sync protocol logic lives in the upcoming `s3_sync` module.
 
+use reqwest::header::{HeaderMap, HeaderValue};
 use reqwest::StatusCode;
 use std::time::Duration;
 use url::Url;
@@ -149,18 +150,30 @@ fn uri_encode(input: &str, encode_slash: bool) -> String {
 
 // ─── AWS Signature V4 signing ────────────────────────────────
 
-/// Sign an HTTP request using AWS Signature Version 4.
-///
-/// Mutates `headers` by adding `host`, `x-amz-date`, `x-amz-content-sha256`,
-/// and the final `authorization` header.
-fn sign_request(
+fn header_value(value: &str) -> Result<HeaderValue, AppError> {
+    // Authorization can contain configuration values and a signature. Never echo it.
+    value.parse().map_err(|_| {
+        AppError::localized(
+            "s3.header.invalid",
+            "S3 请求头包含无效字符，请检查 Access Key ID 和区域设置。",
+            "Invalid S3 request header. Check the Access Key ID and region.",
+        )
+    })
+}
+
+/// Build the complete AWS Signature Version 4 header set before creating a request.
+fn build_signed_headers(
     method: &str,
     url: &Url,
-    headers: &mut reqwest::header::HeaderMap,
+    content_type: Option<&str>,
     body_hash: &str,
     creds: &S3Credentials,
     now: chrono::DateTime<chrono::Utc>,
-) {
+) -> Result<HeaderMap, AppError> {
+    let mut headers = HeaderMap::new();
+    if let Some(mime) = content_type {
+        headers.insert("content-type", header_value(mime)?);
+    }
     let timestamp = now.format("%Y%m%dT%H%M%SZ").to_string();
     let datestamp = now.format("%Y%m%d").to_string();
 
@@ -169,9 +182,9 @@ fn sign_request(
         Some(port) => format!("{}:{}", url.host_str().unwrap_or_default(), port),
         None => url.host_str().unwrap_or_default().to_string(),
     };
-    headers.insert("host", host_value.parse().unwrap());
-    headers.insert("x-amz-date", timestamp.parse().unwrap());
-    headers.insert("x-amz-content-sha256", body_hash.parse().unwrap());
+    headers.insert("host", header_value(&host_value)?);
+    headers.insert("x-amz-date", header_value(&timestamp)?);
+    headers.insert("x-amz-content-sha256", header_value(body_hash)?);
 
     // ── Step 2: Build canonical request ──
 
@@ -250,7 +263,10 @@ fn sign_request(
         "AWS4-HMAC-SHA256 Credential={}/{}, SignedHeaders={}, Signature={}",
         creds.access_key_id, scope, signed_headers, signature
     );
-    headers.insert("authorization", authorization.parse().unwrap());
+    let mut authorization = header_value(&authorization)?;
+    authorization.set_sensitive(true);
+    headers.insert("authorization", authorization);
+    Ok(headers)
 }
 
 // ─── Error helpers ───────────────────────────────────────────
@@ -283,17 +299,9 @@ pub(crate) async fn test_connection(creds: &S3Credentials) -> Result<(), AppErro
         )
     })?;
 
-    let client = http_client::get();
     let body_hash = sha256_hex(b"");
-    let mut headers = reqwest::header::HeaderMap::new();
-    sign_request(
-        "HEAD",
-        &url,
-        &mut headers,
-        &body_hash,
-        creds,
-        chrono::Utc::now(),
-    );
+    let headers = build_signed_headers("HEAD", &url, None, &body_hash, creds, chrono::Utc::now())?;
+    let client = http_client::get();
 
     let resp = client
         .head(url.as_str())
@@ -325,18 +333,16 @@ pub(crate) async fn put_object(
         )
     })?;
 
-    let client = http_client::get();
     let body_hash = sha256_hex(&bytes);
-    let mut headers = reqwest::header::HeaderMap::new();
-    headers.insert("content-type", content_type.parse().unwrap());
-    sign_request(
+    let headers = build_signed_headers(
         "PUT",
         &url,
-        &mut headers,
+        Some(content_type),
         &body_hash,
         creds,
         chrono::Utc::now(),
-    );
+    )?;
+    let client = http_client::get();
 
     let resp = client
         .put(url.as_str())
@@ -370,17 +376,9 @@ pub(crate) async fn get_object(
         )
     })?;
 
-    let client = http_client::get();
     let body_hash = sha256_hex(b"");
-    let mut headers = reqwest::header::HeaderMap::new();
-    sign_request(
-        "GET",
-        &url,
-        &mut headers,
-        &body_hash,
-        creds,
-        chrono::Utc::now(),
-    );
+    let headers = build_signed_headers("GET", &url, None, &body_hash, creds, chrono::Utc::now())?;
+    let client = http_client::get();
 
     let request = client.get(url.as_str()).headers(headers);
     S3.get(request, max_bytes, |status| s3_status_error("GET", status))
@@ -401,17 +399,9 @@ pub(crate) async fn head_object(
         )
     })?;
 
-    let client = http_client::get();
     let body_hash = sha256_hex(b"");
-    let mut headers = reqwest::header::HeaderMap::new();
-    sign_request(
-        "HEAD",
-        &url,
-        &mut headers,
-        &body_hash,
-        creds,
-        chrono::Utc::now(),
-    );
+    let headers = build_signed_headers("HEAD", &url, None, &body_hash, creds, chrono::Utc::now())?;
+    let client = http_client::get();
 
     let resp = client
         .head(url.as_str())
@@ -683,6 +673,58 @@ mod tests {
     // ── AWS Signature V4 signing ──
 
     #[test]
+    fn sig_v4_rejects_invalid_header_values_without_echoing_configuration() {
+        let now = chrono::Utc.with_ymd_and_hms(2024, 1, 1, 0, 0, 0).unwrap();
+        let url = Url::parse("https://storage.invalid/bucket/db.sql").unwrap();
+        let hash = sha256_hex(b"");
+        for (method, id, region, mime, body_hash) in [
+            (
+                "HEAD",
+                "private-id\nvalue",
+                "private-region",
+                None,
+                hash.as_str(),
+            ),
+            (
+                "GET",
+                "private-id",
+                "private-region\rvalue",
+                None,
+                hash.as_str(),
+            ),
+            (
+                "PUT",
+                "private-id",
+                "private-region",
+                Some("private-type\0value"),
+                hash.as_str(),
+            ),
+            (
+                "GET",
+                "private-id",
+                "private-region",
+                None,
+                "private-hash\x7fvalue",
+            ),
+        ] {
+            let mut creds = test_creds("storage.invalid", region, "bucket");
+            creds.access_key_id = id.into();
+            creds.secret_access_key = "private-secret".into();
+            let error =
+                build_signed_headers(method, &url, mime, body_hash, &creds, now).unwrap_err();
+            let AppError::Localized { key, zh, en } = &error else {
+                panic!("expected localized header validation error");
+            };
+            assert_eq!(*key, "s3.header.invalid");
+            assert!(zh.contains("请求头") && en.contains("header"));
+            let diagnostic = format!("{error} {error:?}");
+            for marker in ["private-", "storage.invalid", "Signature=", "Credential="] {
+                assert!(!diagnostic.contains(marker));
+            }
+        }
+    }
+
+    #[test]
     fn sig_v4_signing_against_aws_test_vector() {
         // Based on the AWS documentation example: GET /?lifecycle
         // https://docs.aws.amazon.com/AmazonS3/latest/API/sig-v4-header-based-auth.html
@@ -698,10 +740,12 @@ mod tests {
         let url = Url::parse("https://examplebucket.s3.amazonaws.com/?lifecycle").unwrap();
         let body_hash = sha256_hex(b"");
 
-        let mut headers = reqwest::header::HeaderMap::new();
-        sign_request("GET", &url, &mut headers, &body_hash, &creds, now);
+        let headers = build_signed_headers("GET", &url, None, &body_hash, &creds, now).unwrap();
 
-        let auth = headers.get("authorization").unwrap().to_str().unwrap();
+        let auth = headers.get("authorization").unwrap();
+        assert!(auth.is_sensitive());
+        assert!(!format!("{headers:?}").contains("Credential="));
+        let auth = auth.to_str().unwrap();
 
         // Verify credential scope
         assert!(
@@ -738,9 +782,15 @@ mod tests {
         let url = Url::parse("https://b.s3.us-east-1.amazonaws.com/key.json").unwrap();
         let body_hash = sha256_hex(b"{}");
 
-        let mut headers = reqwest::header::HeaderMap::new();
-        headers.insert("content-type", "application/json".parse().unwrap());
-        sign_request("PUT", &url, &mut headers, &body_hash, &creds, now);
+        let headers = build_signed_headers(
+            "PUT",
+            &url,
+            Some("application/json"),
+            &body_hash,
+            &creds,
+            now,
+        )
+        .unwrap();
 
         let auth = headers.get("authorization").unwrap().to_str().unwrap();
         // content-type must appear in the signed headers
