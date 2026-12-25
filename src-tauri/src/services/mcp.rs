@@ -2,7 +2,7 @@ use indexmap::IndexMap;
 use std::collections::HashSet;
 use std::sync::{Arc, Mutex};
 
-use crate::app_config::{AppType, McpServer, MultiAppConfig};
+use crate::app_config::{AppType, McpApps, McpServer, MultiAppConfig};
 use crate::database::UnreadableEntry;
 use crate::error::AppError;
 use crate::mcp;
@@ -223,19 +223,59 @@ impl McpService {
 
     /// 添加或更新 MCP 服务器
     pub fn upsert_server(state: &AppState, server: McpServer) -> Result<(), AppError> {
-        let _mutation = crate::sync_utils::lock_file_operation(&MCP_MUTATION);
-        // 读取旧状态：用于处理“编辑时取消勾选某个应用”的场景（需要从对应 live 配置中移除）。
-        // 别的服务器读不出来不影响；这个 id 本身读不出来就在写任何 live 之前拒绝。
-        let previous = state.db.get_mcp_server_rows()?.get(&server.id)?.cloned();
-        let prev_apps = previous
-            .as_ref()
-            .map(|s| s.apps.clone())
-            .unwrap_or_default();
+        let mutation = crate::sync_utils::lock_file_operation(&MCP_MUTATION);
+        let rows = state.db.get_mcp_server_rows()?;
+        Self::save_locked(&mutation, state, &server, rows.get(&server.id)?)
+    }
+
+    /// An import only adds app flags to an existing definition. Take one
+    /// snapshot for the distinct IDs after acquiring the same lock as edits
+    /// and keep it until the last native projection finishes. Preserve the
+    /// input order of both validation failures and per-entry write failures.
+    pub(crate) fn merge_imports(
+        state: &AppState,
+        apps: &McpApps,
+        specs: IndexMap<String, Result<&serde_json::Value, AppError>>,
+    ) -> Result<IndexMap<String, Result<(), AppError>>, AppError> {
+        let mutation = crate::sync_utils::lock_file_operation(&MCP_MUTATION);
+        let rows = state.db.get_mcp_server_rows()?;
+        let mut outcomes = IndexMap::new();
+        let enabled = apps.enabled_apps();
+        for (id, spec) in specs {
+            let outcome = spec.and_then(|spec| {
+                let previous = rows.get(&id)?;
+                let mut server = previous.cloned().unwrap_or_else(|| McpServer {
+                    id: id.clone(),
+                    name: id.clone(),
+                    server: spec.clone(),
+                    apps: McpApps::default(),
+                    description: None,
+                    homepage: None,
+                    docs: None,
+                    tags: vec!["imported".to_owned()],
+                });
+                for app in &enabled {
+                    server.apps.set_enabled_for(app, true);
+                }
+                Self::save_locked(&mutation, state, &server, previous)
+            });
+            outcomes.insert(id, outcome);
+        }
+        Ok(outcomes)
+    }
+
+    fn save_locked(
+        _mutation: &std::sync::MutexGuard<'_, ()>,
+        state: &AppState,
+        server: &McpServer,
+        previous: Option<&McpServer>,
+    ) -> Result<(), AppError> {
+        let prev_apps = previous.map(|s| s.apps.clone()).unwrap_or_default();
 
         // Keep our disabled OMP tombstone in step with edits while the checkbox is off.
         let managed_omp = server.apps.omp
             || prev_apps.omp
-            || previous.as_ref().is_some_and(|saved| {
+            || previous.is_some_and(|saved| {
                 mcp::omp::is_disabled_managed(&saved.id, &saved.server).unwrap_or(false)
             });
         // Native MCP writes and managed state commit together.
@@ -247,10 +287,10 @@ impl McpService {
                 mcp::copilot::sync_and_commit(
                     &server.id,
                     server.apps.copilot.then_some(&server.server),
-                    || state.db.save_mcp_server(&server),
+                    || state.db.save_mcp_server(server),
                 )
             } else {
-                state.db.save_mcp_server(&server)
+                state.db.save_mcp_server(server)
             }
         };
         let save_with_omp = || {
@@ -259,10 +299,7 @@ impl McpService {
                     &server.id,
                     mcp::omp::OmpChange::from_previous(
                         &server.server,
-                        previous
-                            .as_ref()
-                            .map(|s| &s.server)
-                            .unwrap_or(&server.server),
+                        previous.map(|s| &s.server).unwrap_or(&server.server),
                         server.apps.omp,
                     ),
                     save_with_copilot,
@@ -379,7 +416,7 @@ impl McpService {
         }
 
         // 同步到各个启用的应用
-        Self::sync_server_to_apps(&server)?;
+        Self::sync_server_to_apps(server)?;
 
         Ok(())
     }
@@ -715,6 +752,7 @@ impl McpService {
     /// 应用的 MCP 状态陈旧。全部跑完后若有失败，聚合成一个错误上报，
     /// 保留调用方的可见性。
     pub fn sync_all_enabled(state: &AppState) -> Result<(), AppError> {
+        let _mutation = crate::sync_utils::lock_file_operation(&MCP_MUTATION);
         let servers = Self::get_all_servers(state)?;
 
         let mut failures: Vec<String> = Vec::new();
@@ -739,6 +777,7 @@ impl McpService {
     /// 定向重投影，避免把无关应用的失败面（如 ~/.claude.json 坏 JSON）
     /// 牵连进目标应用的关键路径。
     pub fn sync_enabled_for_app(state: &AppState, app: &AppType) -> Result<(), AppError> {
+        let _mutation = crate::sync_utils::lock_file_operation(&MCP_MUTATION);
         let servers = Self::get_all_servers(state)?;
         Self::project_servers_to_app(&servers, app)
     }
@@ -776,7 +815,6 @@ impl McpService {
     /// 把数据库里的启用状态重新投影到一个应用的 live 配置，结果按应用报告。
     /// 调用方负责先拿这个应用的切换锁。
     pub fn resync_app(state: &AppState, app: &AppType) -> McpAppSyncOutcome {
-        let _mutation = crate::sync_utils::lock_file_operation(&MCP_MUTATION);
         match Self::sync_enabled_for_app(state, app) {
             Ok(()) => McpAppSyncOutcome {
                 app: app.as_str().to_string(),
@@ -951,7 +989,6 @@ impl McpService {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::app_config::McpApps;
     use crate::database::Database;
     use crate::test_support::{EnvVars, TestHome};
 
@@ -1108,6 +1145,71 @@ mod tests {
         McpService::toggle_app(&state, "vanished", AppType::Omp, true).unwrap();
         assert_eq!(std::fs::read_to_string(path).unwrap(), original);
         assert!(state.db.get_all_mcp_servers().unwrap().is_empty());
+    }
+
+    #[test]
+    #[serial_test::serial]
+    fn projections_and_deep_links_lock_before_the_first_server_read() {
+        use base64::prelude::*;
+        use rusqlite::hooks::{AuthAction, AuthContext, Authorization};
+        use std::sync::TryLockError;
+
+        let _home = TestHome::new();
+        let _agents = mcp::isolated_agent_dirs();
+        let state = AppState::new(Arc::new(Database::memory().unwrap()));
+
+        // Veto any unlocked preflight read, including one before a locked save.
+        state
+            .db
+            .conn
+            .lock()
+            .unwrap()
+            .authorizer(Some(|ctx: AuthContext<'_>| {
+                if matches!(
+                    ctx.action,
+                    AuthAction::Read {
+                        table_name: "mcp_servers",
+                        ..
+                    }
+                ) && !matches!(MCP_MUTATION.try_lock(), Err(TryLockError::WouldBlock))
+                {
+                    return Authorization::Deny;
+                }
+                Authorization::Allow
+            }));
+        McpService::sync_all_enabled(&state).unwrap();
+        McpService::sync_enabled_for_app(&state, &AppType::Claude).unwrap();
+        assert!(McpService::resync_app(&state, &AppType::Claude).ok);
+
+        let mut existing = server("saved");
+        existing.apps.claude = true;
+        existing.tags.push("user edit".to_owned());
+        McpService::upsert_server(&state, existing.clone()).unwrap();
+        let config = BASE64_URL_SAFE_NO_PAD.encode(
+            r#"{"mcpServers":{"saved":{"command":"ignore"},"new":{"command":"npx"},"unsafe":{"command":"bad","env_vars":["LOCAL"]}}}"#,
+        );
+        let request = crate::deeplink::parse_deeplink_url(&format!(
+            "ccswitch://v1/import?resource=mcp&apps=codex&config={config}"
+        ))
+        .unwrap();
+        let result = crate::deeplink::import_mcp_from_deeplink(&state, request).unwrap();
+        assert_eq!(result.imported_count, 2);
+        assert_eq!(result.failed.len(), 1);
+        assert_eq!(result.failed[0].id, "unsafe");
+        state
+            .db
+            .conn
+            .lock()
+            .unwrap()
+            .authorizer(None::<fn(AuthContext<'_>) -> Authorization>);
+        let servers = state.db.get_all_mcp_servers().unwrap();
+        assert_eq!(servers.len(), 2);
+        assert!(servers["new"].apps.codex);
+        let saved = &servers["saved"];
+        assert!(saved.apps.codex && saved.apps.claude);
+        assert_eq!(saved.tags, existing.tags);
+        assert_eq!(saved.name, existing.name);
+        assert_eq!(saved.server, existing.server);
     }
 
     #[test]
