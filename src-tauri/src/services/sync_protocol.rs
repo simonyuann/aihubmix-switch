@@ -590,8 +590,8 @@ fn validate_snapshot_size(artifact_name: &str, size: u64, max_bytes: u64) -> Res
         let limit = size_label(max_bytes);
         return Err(localized(
             "sync.artifact_too_large",
-            format!("artifact {artifact_name} 超过下载上限（{limit}）"),
-            format!("Artifact {artifact_name} exceeds download limit ({limit})"),
+            format!("{artifact_name} 超过同步文件大小上限（{limit}）"),
+            format!("{artifact_name} exceeds the sync file size limit ({limit})"),
         ));
     }
     Ok(())
@@ -1103,6 +1103,20 @@ mod tests {
             value.get("deviceId").is_none(),
             "manifest should not contain deviceId"
         );
+    }
+
+    #[test]
+    fn snapshot_size_errors_name_the_file_and_limit_in_both_languages() {
+        for name in [REMOTE_DB_SQL, REMOTE_SKILLS_ZIP, REMOTE_MANIFEST] {
+            let AppError::Localized { key, zh, en } =
+                validate_snapshot_size(name, 9, 8).unwrap_err()
+            else {
+                panic!("expected a localized sync file size error");
+            };
+            assert_eq!(key, "sync.artifact_too_large");
+            assert_eq!(zh, format!("{name} 超过同步文件大小上限（8 B）"));
+            assert_eq!(en, format!("{name} exceeds the sync file size limit (8 B)"));
+        }
     }
 
     #[test]
