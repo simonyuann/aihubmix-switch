@@ -5,6 +5,7 @@ pub mod balance;
 pub mod claude_account;
 pub(crate) mod code_assist_plan;
 pub mod codebuddy_account;
+pub(crate) mod codex_imagegen;
 pub mod codex_oauth_models;
 pub mod codex_session_compression;
 pub mod coding_plan;

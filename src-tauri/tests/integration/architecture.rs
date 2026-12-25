@@ -211,6 +211,8 @@ fn native_ownership() {
             "services::claude_account::snapshot::recover",
             &["services::claude_account::snapshot::switch"],
         ),
+        ("services::provider::codex_direct", &["commands"]),
+        ("services::codex_imagegen", &["commands", "tauri"]),
         ("commands::account_state", &["commands"]),
         ("commands::managed_account", &["commands"]),
         ("database::usage", &["services", "commands", "tauri"]),
