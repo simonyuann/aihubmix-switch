@@ -126,9 +126,21 @@ impl McpImport<'_> {
         Ok(matches!(self.read(id)?, Some(Err(_))))
     }
 
-    /// Pi also checks names other than the imported ID against the pre-import state.
-    pub(crate) fn readable_servers(&self) -> Result<IndexMap<String, McpServer>, AppError> {
-        Ok(Database::mcp_server_rows_on_conn(self.conn)?.readable)
+    /// Check aliases against the pre-import state without sorting or retaining
+    /// every configuration. Decode full rows so unreadable entries stay isolated.
+    pub(crate) fn readable_enabled_ids(&self) -> Result<Vec<String>, AppError> {
+        let mut stmt = self
+            .conn
+            .prepare_cached(&format!("SELECT {MCP_SERVER_COLUMNS} FROM mcp_servers"))?;
+        let mut ids = Vec::new();
+        for row in stmt.query_map([], |row| super::read_row(row, row_to_mcp_server))? {
+            if let Ok((id, server)) = row? {
+                if server.apps.is_enabled_for(self.app) {
+                    ids.push(id);
+                }
+            }
+        }
+        Ok(ids)
     }
 
     /// An unreadable ID never reaches the insert or update branch. For existing
@@ -163,10 +175,6 @@ impl Database {
     /// 能读的 MCP 服务器照常返回，读不出来的单独列出。
     pub fn get_mcp_server_rows(&self) -> Result<Rows<McpServer>, AppError> {
         let conn = lock_conn!(self.conn);
-        Self::mcp_server_rows_on_conn(&conn)
-    }
-
-    fn mcp_server_rows_on_conn(conn: &Connection) -> Result<Rows<McpServer>, AppError> {
         let mut stmt = conn
             .prepare(&format!(
                 "SELECT {MCP_SERVER_COLUMNS} FROM mcp_servers ORDER BY name ASC, id ASC"

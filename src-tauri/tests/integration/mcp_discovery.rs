@@ -492,6 +492,63 @@ fn import_total_counts_only_successful_apps_and_reports_partial_commits_separate
 }
 
 #[test]
+fn pi_selected_import_checks_unselected_aliases_and_only_readable_enabled_ids() {
+    let _guard = test_mutex().lock().unwrap();
+    let _sources = reset_sources();
+    let state = create_test_state().unwrap();
+    for (id, enabled) in [
+        ("off_line", false),
+        ("on_line", true),
+        ("bad_tags", true),
+        ("same", true),
+    ] {
+        let server: McpServer = serde_json::from_value(json!({
+            "id":id, "name":"local", "server":{"command":"node"}, "apps":{"pi":enabled}
+        }))
+        .unwrap();
+        state.db.save_mcp_server(&server).unwrap();
+    }
+    let conn = rusqlite::Connection::open(ensure_test_home().join(".aihubmix-switch/cc-switch.db"))
+        .unwrap();
+    conn.execute(
+        "UPDATE mcp_servers SET tags = '{}' WHERE id = 'bad_tags'",
+        [],
+    )
+    .unwrap();
+    write_source(
+        SOURCES[7],
+        r#"{"mcpServers":{
+            "same":{"command":"node"},
+            "off-line":{"command":"node"},
+            "on-line":{"command":"node","enabled":false},
+            "bad-tags":{"command":"node"},
+            "dev-tools":{"command":"node"},
+            "dev_tools":{"command":"node","enabled":false}
+        }}"#,
+    );
+    let selection =
+        HashSet::from(["same", "off-line", "on-line", "bad-tags", "dev-tools"].map(String::from));
+    let before = snapshots(ensure_test_home());
+    let discovery = McpService::scan_unmanaged(&state).unwrap();
+    assert_eq!(ids(&discovery), ["bad-tags", "off-line", "on-line"]);
+    let error = McpService::import_selected(&state, Some(&selection))
+        .unwrap_err()
+        .to_string();
+    assert!(error.contains("Imported 3 Pi MCP servers"), "{error}");
+    assert!(
+        error.contains("'dev-tools': same Pi server name as 'dev_tools'"),
+        "{error}"
+    );
+    assert!(!error.contains("'same'"), "{error}");
+    let rows = state.db.get_mcp_server_rows().unwrap();
+    assert_eq!(rows.unreadable.len(), 1);
+    assert_eq!(rows.readable.len(), 6);
+    assert!(rows.readable["same"].apps.pi && rows.readable["off-line"].apps.pi);
+    assert!(rows.readable["bad-tags"].apps.pi && !rows.readable["on-line"].apps.pi);
+    assert_eq!(snapshots(ensure_test_home()), before);
+}
+
+#[test]
 fn pi_import_checks_enabled_database_names_and_commits_nonconflicting_entries() {
     let _guard = test_mutex().lock().unwrap();
     let _sources = reset_sources();

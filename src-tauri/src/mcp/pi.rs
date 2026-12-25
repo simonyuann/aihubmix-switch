@@ -15,6 +15,7 @@ use crate::error::AppError;
 use crate::store::AppState;
 use serde_json::{json, Value};
 use std::{
+    collections::HashMap,
     fs,
     path::{Path, PathBuf},
     sync::Mutex,
@@ -95,6 +96,42 @@ fn normalized_name(id: &str) -> String {
     id.replace('-', "_")
 }
 
+// Batch checks need the first *other* spelling in source order, including
+// unselected names. The first two distinct spellings suffice for every lookup.
+struct NameIndex<'a>(HashMap<String, (&'a str, Option<&'a str>)>);
+
+impl<'a> NameIndex<'a> {
+    fn new(ids: impl Iterator<Item = &'a String>) -> Self {
+        let mut names = HashMap::new();
+        for id in ids {
+            let (first, second) = names
+                .entry(normalized_name(id))
+                .or_insert((id.as_str(), None));
+            if *first != id.as_str() && second.is_none() {
+                *second = Some(id.as_str());
+            }
+        }
+        Self(names)
+    }
+
+    fn other(&self, id: &str) -> Option<&'a str> {
+        let &(first, second) = self.0.get(&normalized_name(id))?;
+        if first == id {
+            second
+        } else {
+            Some(first)
+        }
+    }
+
+    fn check_enabled(&self, server: McpServer) -> Result<McpServer, String> {
+        if server.apps.pi && self.other(&server.id).is_some() {
+            Err("same Pi server name as an enabled server".into())
+        } else {
+            Ok(server)
+        }
+    }
+}
+
 /// `names` 里有和 `id` 只差 `-` / `_` 的另一个名字就拒绝
 fn check_name_collision<'a>(
     id: &str,
@@ -114,17 +151,11 @@ fn check_name_collision<'a>(
 
 /// 在 Pi 上启用前对照数据库里已勾选 Pi 的服务器查重名。
 /// Pi 没装时没有文件可对照，不查的话两个只差 - 和 _ 的服务器都能勾上，装上 Pi 后每次同步都报错
-fn check_enabled_name_collision(
-    id: &str,
-    servers: &indexmap::IndexMap<String, McpServer>,
-) -> Result<(), AppError> {
-    check_name_collision(
-        id,
-        servers
-            .iter()
-            .filter(|(_, server)| server.apps.pi)
-            .map(|(name, _)| name),
-    )
+fn enabled_names(servers: &indexmap::IndexMap<String, McpServer>) -> impl Iterator<Item = &String> {
+    servers
+        .iter()
+        .filter(|(_, server)| server.apps.pi)
+        .map(|(name, _)| name)
 }
 
 /// Pi 不接受的条目（不看文件里的其他条目）：非法名、SSE、无效连接
@@ -193,7 +224,8 @@ pub(crate) fn sync_and_commit<T>(
 ) -> Result<T, AppError> {
     let _guard = crate::sync_utils::lock_file_operation(&WRITE_LOCK);
     if let PiChange::Enable(_) = change {
-        check_enabled_name_collision(id, &db.get_mcp_server_rows()?.into_readable("Pi 重名检查"))?;
+        let servers = db.get_mcp_server_rows()?.into_readable("Pi 重名检查");
+        check_name_collision(id, enabled_names(&servers))?;
     }
     let Some(path) = installed_config_path()? else {
         validate_change(id, change)?;
@@ -246,25 +278,33 @@ fn sync_file(path: &Path, id: &str, change: PiChange<'_>) -> Result<(), AppError
     )
 }
 
+fn native_candidate(id: &str, native: &Value, names: &NameIndex<'_>) -> Result<McpServer, String> {
+    let mut spec = unified_spec(native);
+    validate_entry(id, &spec).map_err(|_| "not accepted by Pi".to_string())?;
+    if let Some(other) = names.other(id) {
+        return Err(format!("same Pi server name as '{other}'"));
+    }
+    let enabled = spec.as_object_mut().unwrap().remove("enabled") != Some(Value::Bool(false));
+    Ok(super::import::server(id, &AppType::Pi, spec, enabled))
+}
+
 /// 只读列出导入会收的名字：和 [`import`] 同一套 Pi 规则（非法名、SSE、只差 - / _ 的重名都不算），
 /// 否则提示「可导入」的条目导入时被跳过，提示永远消不掉。`managed` 是库里能读出来的服务器。
 pub(crate) fn discover_ids(
     managed: &indexmap::IndexMap<String, McpServer>,
 ) -> Result<Vec<String>, AppError> {
     let document = read(&config_path()?)?;
-    let natives = document["mcpServers"]
-        .as_object()
-        .cloned()
-        .unwrap_or_default();
+    let Some(natives) = document["mcpServers"].as_object() else {
+        return Ok(Vec::new());
+    };
+    let names = NameIndex::new(natives.keys());
+    let enabled = NameIndex::new(enabled_names(managed));
     Ok(natives
         .iter()
-        .filter(|(id, native)| {
-            validate_entry(id, &unified_spec(native)).is_ok()
-                && check_name_collision(id, natives.keys()).is_ok()
-                && (native.get("enabled").and_then(Value::as_bool) == Some(false)
-                    || check_enabled_name_collision(id, managed).is_ok())
+        .filter_map(|(id, native)| {
+            let server = native_candidate(id, native, &names).ok()?;
+            Some(enabled.check_enabled(server).ok()?.id)
         })
-        .map(|(id, _)| id.clone())
         .collect())
 }
 
@@ -284,37 +324,27 @@ pub fn import(state: &AppState, selection: super::ImportSelection<'_>) -> Result
     if selected.peek().is_none() {
         return Ok(0);
     }
+    let names = NameIndex::new(natives.keys());
+    let candidates: Vec<_> = selected
+        .map(|(id, native)| (id, native_candidate(id, native, &names)))
+        .collect();
     let mut skipped = Vec::new();
     let count = state.db.import_mcp_servers(&AppType::Pi, |batch| {
-        let before = batch.readable_servers()?;
-        for (id, native) in selected {
-            let mut spec = unified_spec(native);
-            let enabled = native
-                .get("enabled")
-                .and_then(Value::as_bool)
-                .unwrap_or(true);
-            let rejection = if validate_entry(id, &spec).is_err() {
-                Some("not accepted by Pi".to_string())
-            } else if let Some(other) = natives
-                .keys()
-                .find(|name| *name != id && normalized_name(name) == normalized_name(id))
-            {
-                Some(format!("same Pi server name as '{other}'"))
-            } else if enabled && check_enabled_name_collision(id, &before).is_err() {
-                Some("same Pi server name as an enabled server".to_string())
-            } else {
-                None
-            };
-            if let Some(reason) = rejection {
-                if batch.unreadable(id)? {
-                    skipped.push(format!("'{id}': stored server is unreadable"));
-                } else {
+        let before = batch.readable_enabled_ids()?;
+        let enabled = NameIndex::new(before.iter());
+        for (id, candidate) in candidates {
+            let server = match candidate.and_then(|server| enabled.check_enabled(server)) {
+                Ok(server) => server,
+                Err(reason) => {
+                    let reason = if batch.unreadable(id)? {
+                        "stored server is unreadable"
+                    } else {
+                        &reason
+                    };
                     skipped.push(format!("'{id}': {reason}"));
+                    continue;
                 }
-                continue;
-            }
-            spec.as_object_mut().unwrap().remove("enabled");
-            let server = super::import::server(id, &AppType::Pi, spec, enabled);
+            };
             let unreadable = batch.merge(&server, |stored| {
                 super::import::matching_transport(
                     stored,
@@ -370,6 +400,18 @@ pub(crate) fn unified_spec(native: &Value) -> Value {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn indexed_names_keep_the_first_other_spelling_in_source_order() {
+        let names = ["a_b-c", "a-b_c", "a-b-c", "only"].map(String::from);
+        let index = NameIndex::new(names.iter());
+        assert_eq!(index.other("a_b-c"), Some("a-b_c"));
+        assert_eq!(index.other("a-b_c"), Some("a_b-c"));
+        assert_eq!(index.other("a-b-c"), Some("a_b-c"));
+        assert_eq!(index.other("a_b_c"), Some("a_b-c"));
+        assert_eq!(index.other("only"), None);
+        assert_eq!(index.other("ONLY"), None);
+    }
 
     #[test]
     fn keeps_pi_fields_and_other_servers_when_replacing_the_transport() {
