@@ -39,27 +39,8 @@ const files = fileNames
     ),
   );
 
-// Eager cycles and architectural imports are different questions. Pure types
-// and deferred imports still couple their owners but do not run during startup.
-function typeOnly(node: ts.ImportDeclaration | ts.ExportDeclaration) {
-  let names;
-  if (ts.isImportDeclaration(node)) {
-    const clause = node.importClause;
-    if (clause?.isTypeOnly) return true;
-    if (!clause || clause.name) return false;
-    names = clause.namedBindings;
-  } else {
-    if (node.isTypeOnly) return true;
-    names = node.exportClause;
-  }
-  return (
-    !!names &&
-    (ts.isNamedImports(names) || ts.isNamedExports(names)) &&
-    names.elements.length > 0 &&
-    names.elements.every((name) => name.isTypeOnly)
-  );
-}
-
+// With verbatimModuleSyntax only a whole-clause 'import type' or
+// 'export type' is erased. Inline type names may leave a side-effect import.
 function importGraph() {
   const graph = new Map(
     files.map((file) => [relative(file.fileName), new Set<string>()]),
@@ -73,7 +54,9 @@ function importGraph() {
       let eager = false;
       if (ts.isImportDeclaration(node) || ts.isExportDeclaration(node)) {
         spec = node.moduleSpecifier;
-        eager = !typeOnly(node);
+        eager = ts.isImportDeclaration(node)
+          ? !node.importClause?.isTypeOnly
+          : !node.isTypeOnly;
       } else if (
         ts.isCallExpression(node) &&
         node.expression.kind === ts.SyntaxKind.ImportKeyword
@@ -130,6 +113,7 @@ describe("Renderer dependency direction", () => {
   });
 
   it("keeps eager imports and re-exports acyclic", () => {
+    expect(options.verbatimModuleSyntax).toBe(true);
     expect(graph.get("src/main.tsx")?.size).toBeGreaterThan(0);
     const visited = new Set<string>();
     const stack: string[] = [];
@@ -240,17 +224,19 @@ function isReferenced(
 
 // Index actual IPC calls. Translations, error codes and dead constants that
 // happen to spell a command do not prove the renderer calls it.
-function commandSites() {
+function commandSites(sources = files) {
   const sites = new Map<string, ts.CallExpression[]>();
   const violations: string[] = [];
-  for (const file of files) {
+  const core = "@tauri-apps/api/core";
+  for (const file of sources) {
+    if (!file.text.includes(core)) continue;
     const source = relative(file.fileName);
     const invokeNames = new Set<string>();
     for (const node of file.statements) {
       if (
         !ts.isImportDeclaration(node) ||
         !ts.isStringLiteral(node.moduleSpecifier) ||
-        node.moduleSpecifier.text !== "@tauri-apps/api/core"
+        node.moduleSpecifier.text !== core
       )
         continue;
       const bindings = node.importClause?.namedBindings;
@@ -264,8 +250,8 @@ function commandSites() {
           invokeNames.add(name.text);
       }
     }
-    if (!invokeNames.size) continue;
     if (
+      invokeNames.size &&
       !(
         source.startsWith("src/lib/") && !source.startsWith("src/lib/query/")
       ) &&
@@ -275,18 +261,32 @@ function commandSites() {
     }
     walk(file, (node) => {
       if (
-        !ts.isCallExpression(node) ||
-        !ts.isIdentifier(node.expression) ||
-        !invokeNames.has(node.expression.text)
+        ts.isStringLiteralLike(node) &&
+        node.text === core &&
+        (ts.isCallExpression(node.parent) ||
+          ts.isExportDeclaration(node.parent))
+      ) {
+        violations.push(source + " must import Tauri directly");
+        return;
+      }
+      if (
+        !ts.isIdentifier(node) ||
+        !invokeNames.has(node.text) ||
+        ts.isImportSpecifier(node.parent)
       )
         return;
-      const command = node.arguments[0];
+      const call = node.parent;
+      if (!ts.isCallExpression(call) || call.expression !== node) {
+        violations.push(source + " must call invoke directly");
+        return;
+      }
+      const command = call.arguments[0];
       if (!command || !ts.isStringLiteralLike(command)) {
         violations.push(source + " must use an explicit command name");
         return;
       }
       const calls = sites.get(command.text) ?? [];
-      calls.push(node);
+      calls.push(call);
       sites.set(command.text, calls);
     });
   }
@@ -296,6 +296,26 @@ function commandSites() {
 describe("Tauri command registry", () => {
   const registered = new Set(registeredCommands());
   const { sites, violations } = commandSites();
+
+  it("rejects indirect IPC even if the command name occurs in a string", () => {
+    const sample = ts.createSourceFile(
+      path.join(ROOT, "src/lib/api/sample.ts"),
+      [
+        'import { invoke as send } from "@tauri-apps/api/core";',
+        'const alias = send; alias("ghost");',
+        'send("reachable");',
+        'const native = import("@tauri-apps/api/core");',
+      ].join("\n"),
+      ts.ScriptTarget.Latest,
+      true,
+    );
+    const result = commandSites([sample]);
+    expect([...result.sites.keys()]).toEqual(["reachable"]);
+    expect(result.violations).toEqual([
+      "src/lib/api/sample.ts must call invoke directly",
+      "src/lib/api/sample.ts must import Tauri directly",
+    ]);
+  });
 
   it("keeps IPC in typed adapters and registers every command they call", () => {
     expect(violations).toEqual([]);

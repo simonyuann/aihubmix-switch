@@ -1,8 +1,4 @@
-import {
-  type MergedStep,
-  type TimelineStep,
-  type ToolStep,
-} from "@/lib/sessionTurns";
+import type { MergedStep, TimelineStep, ToolStep } from "@/lib/sessionTurns";
 import { memo, useMemo } from "react";
 import { ChevronRight } from "lucide-react";
 

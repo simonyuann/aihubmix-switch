@@ -1,4 +1,4 @@
-import { type TurnSummary } from "@/lib/sessionTurns";
+import type { TurnSummary } from "@/lib/sessionTurns";
 import { memo } from "react";
 import { ChevronRight, Copy } from "lucide-react";
 

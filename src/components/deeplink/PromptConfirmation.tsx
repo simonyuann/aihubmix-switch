@@ -1,7 +1,7 @@
 import { useMemo } from "react";
 import { useTranslation } from "react-i18next";
 import { getAppLabel } from "@/config/appConfig";
-import { DeepLinkImportRequest } from "../../lib/api/deeplink";
+import type { DeepLinkImportRequest } from "../../lib/api/deeplink";
 import { decodeBase64Utf8 } from "../../lib/utils/base64";
 import { Switch } from "../ui/switch";
 

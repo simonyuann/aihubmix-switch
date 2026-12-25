@@ -1,4 +1,4 @@
-import { type SessionTurn } from "@/lib/sessionTurns";
+import type { SessionTurn } from "@/lib/sessionTurns";
 import { memo } from "react";
 
 import type { SessionMessage } from "@/types";

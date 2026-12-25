@@ -1,8 +1,8 @@
 import { useState, useEffect, useMemo, useRef } from "react";
 import { listen } from "@tauri-apps/api/event";
 import {
-  DeepLinkImportRequest,
-  PendingDeepLink,
+  type DeepLinkImportRequest,
+  type PendingDeepLink,
   deeplinkApi,
 } from "@/lib/api/deeplink";
 import { providersApi } from "@/lib/api";

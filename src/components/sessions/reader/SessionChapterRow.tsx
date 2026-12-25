@@ -1,4 +1,4 @@
-import { type TurnChapter } from "@/lib/sessionTurns";
+import type { TurnChapter } from "@/lib/sessionTurns";
 import { memo } from "react";
 import { Bookmark } from "lucide-react";
 

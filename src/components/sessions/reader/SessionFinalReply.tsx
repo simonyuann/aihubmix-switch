@@ -1,4 +1,4 @@
-import { type TurnFinal } from "@/lib/sessionTurns";
+import type { TurnFinal } from "@/lib/sessionTurns";
 import { memo, useCallback, useMemo, useState } from "react";
 import { Copy } from "lucide-react";
 import { useTranslation } from "react-i18next";

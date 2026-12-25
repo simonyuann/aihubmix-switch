@@ -1,4 +1,4 @@
-import { type NoteStep } from "@/lib/sessionTurns";
+import type { NoteStep } from "@/lib/sessionTurns";
 import { memo } from "react";
 
 import { cn } from "@/lib/utils";

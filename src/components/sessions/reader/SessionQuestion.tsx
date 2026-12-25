@@ -1,4 +1,4 @@
-import { type TurnQuestion } from "@/lib/sessionTurns";
+import type { TurnQuestion } from "@/lib/sessionTurns";
 import { memo, useState } from "react";
 import { Copy } from "lucide-react";
 import { useTranslation } from "react-i18next";

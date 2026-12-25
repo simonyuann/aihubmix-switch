@@ -1,4 +1,4 @@
-import { type ThinkingStep } from "@/lib/sessionTurns";
+import type { ThinkingStep } from "@/lib/sessionTurns";
 import { memo } from "react";
 
 import { cn } from "@/lib/utils";
