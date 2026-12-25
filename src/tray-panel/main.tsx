@@ -6,10 +6,12 @@ import "./tray-panel.css";
 import { FrontendErrorBoundary } from "@/components/FrontendErrorBoundary";
 import { installGlobalErrorHandlers } from "@/lib/frontendLogger";
 import { disableContextMenu } from "@/lib/disableContextMenu";
+import { initializeInputModality } from "@/lib/inputModality";
 import { TrayPanel } from "./TrayPanel";
 
 installGlobalErrorHandlers();
 disableContextMenu();
+initializeInputModality();
 
 const queryClient = new QueryClient({
   defaultOptions: {

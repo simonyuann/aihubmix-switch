@@ -81,6 +81,7 @@ try {
 async function bootstrap() {
   // 界面密度和缩放要在任何界面渲染之前用上（含下面的数据库升级界面），首屏不会先按紧凑尺寸画一遍
   initializeInterfacePrefs();
+  initializeInputModality();
 
   // 等待当前语言的按需语言包加载完成（与下方初始化错误查询并行），首帧即显示正确文案
   const initErrorPromise = hostApi.getInitError().catch((e) => {
@@ -117,7 +118,6 @@ async function bootstrap() {
   }
 
   initializeWindowActivity();
-  initializeInputModality();
 
   // 首屏语言来自 localStorage 缓存；拿到后端保存的语言后再校正一次。
   // 与 useSettingsQuery 共用 ["settings"] 缓存，进设置页不会重复拉取。
