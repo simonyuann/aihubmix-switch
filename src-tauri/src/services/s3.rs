@@ -9,14 +9,17 @@ use std::time::Duration;
 use url::Url;
 
 use crate::error::AppError;
-use crate::log_safety::redact_url_for_log;
 use crate::proxy::http_client;
-use crate::services::sync_protocol::{
-    transfer_timeout, transport_failure_reason, TRANSFER_IDLE_TIMEOUT,
-};
-use futures::StreamExt;
+use crate::services::sync_protocol::transfer::{etag, transfer_timeout, HttpTransfer};
 
 const DEFAULT_TIMEOUT_SECS: u64 = 30;
+
+const S3: HttpTransfer = HttpTransfer {
+    service: "S3",
+    get_failed: "s3.get_failed",
+    read_failed: "s3.response_read_failed",
+    too_large: "s3.response_too_large",
+};
 
 // ─── Credentials ─────────────────────────────────────────────
 
@@ -252,34 +255,9 @@ fn sign_request(
 
 // ─── Error helpers ───────────────────────────────────────────
 
-fn s3_transport_error(
-    key: &'static str,
-    op_zh: &str,
-    op_en: &str,
-    err: reqwest::Error,
-) -> AppError {
-    let (zh_reason, en_reason) = transport_failure_reason(err);
-
-    AppError::localized(
-        key,
-        format!("S3 {op_zh}失败（{zh_reason}）"),
-        format!("S3 {op_en} failed ({en_reason})"),
-    )
-}
-
-fn s3_stalled_error(key: &'static str, op_zh: &str, op_en: &str) -> AppError {
-    let secs = TRANSFER_IDLE_TIMEOUT.as_secs();
-    AppError::localized(
-        key,
-        format!("S3 {op_zh}失败（{secs} 秒未收到数据）"),
-        format!("S3 {op_en} failed (no data received for {secs}s)"),
-    )
-}
-
-fn s3_status_error(op: &str, status: StatusCode, url: &str) -> AppError {
-    let safe_url = redact_url_for_log(url);
-    let mut zh = format!("S3 {op} 失败: {status} ({safe_url})");
-    let mut en = format!("S3 {op} failed: {status} ({safe_url})");
+fn s3_status_error(op: &str, status: StatusCode) -> AppError {
+    let mut zh = format!("S3 {op} 失败: {status}");
+    let mut en = format!("S3 {op} failed: {status}");
 
     if matches!(status, StatusCode::UNAUTHORIZED | StatusCode::FORBIDDEN) {
         zh.push_str("。请检查 Access Key ID 和 Secret Access Key。");
@@ -290,43 +268,6 @@ fn s3_status_error(op: &str, status: StatusCode, url: &str) -> AppError {
     }
 
     AppError::localized("s3.http.status", zh, en)
-}
-
-fn response_too_large_error(url: &str, max_bytes: usize) -> AppError {
-    let max_mb = max_bytes / 1024 / 1024;
-    AppError::localized(
-        "s3.response_too_large",
-        format!(
-            "S3 响应体超过上限（{} MB）: {}",
-            max_mb,
-            redact_url_for_log(url)
-        ),
-        format!(
-            "S3 response body exceeds limit ({} MB): {}",
-            max_mb,
-            redact_url_for_log(url)
-        ),
-    )
-}
-
-fn ensure_content_length_within_limit(
-    headers: &reqwest::header::HeaderMap,
-    max_bytes: usize,
-    url: &str,
-) -> Result<(), AppError> {
-    let Some(cl) = headers.get(reqwest::header::CONTENT_LENGTH) else {
-        return Ok(());
-    };
-    let Ok(raw) = cl.to_str() else {
-        return Ok(());
-    };
-    let Ok(value) = raw.parse::<u64>() else {
-        return Ok(());
-    };
-    if value > max_bytes as u64 {
-        return Err(response_too_large_error(url, max_bytes));
-    }
-    Ok(())
 }
 
 // ─── Transport functions ─────────────────────────────────────
@@ -360,12 +301,12 @@ pub(crate) async fn test_connection(creds: &S3Credentials) -> Result<(), AppErro
         .timeout(Duration::from_secs(DEFAULT_TIMEOUT_SECS))
         .send()
         .await
-        .map_err(|e| s3_transport_error("s3.connection_failed", "连接", "connection", e))?;
+        .map_err(|e| S3.request_error("s3.connection_failed", "连接", "connection", e))?;
 
     if resp.status().is_success() {
         return Ok(());
     }
-    Err(s3_status_error("HEAD bucket", resp.status(), &url_str))
+    Err(s3_status_error("HEAD bucket", resp.status()))
 }
 
 /// Upload bytes to an S3 object.
@@ -404,12 +345,12 @@ pub(crate) async fn put_object(
         .body(bytes)
         .send()
         .await
-        .map_err(|e| s3_transport_error("s3.put_failed", "PUT 请求", "PUT request", e))?;
+        .map_err(|e| S3.request_error("s3.put_failed", "PUT 请求", "PUT request", e))?;
 
     if resp.status().is_success() {
         return Ok(());
     }
-    Err(s3_status_error("PUT", resp.status(), &url_str))
+    Err(s3_status_error("PUT", resp.status()))
 }
 
 /// Download an S3 object. Returns `None` if the object does not exist (404).
@@ -441,49 +382,9 @@ pub(crate) async fn get_object(
         chrono::Utc::now(),
     );
 
-    let request = client
-        .get(url.as_str())
-        .headers(headers)
-        .timeout(transfer_timeout(max_bytes as u64));
-    let resp = tokio::time::timeout(TRANSFER_IDLE_TIMEOUT, request.send())
+    let request = client.get(url.as_str()).headers(headers);
+    S3.get(request, max_bytes, |status| s3_status_error("GET", status))
         .await
-        .map_err(|_| s3_stalled_error("s3.get_failed", "GET 请求", "GET request"))?
-        .map_err(|e| s3_transport_error("s3.get_failed", "GET 请求", "GET request", e))?;
-
-    if resp.status() == StatusCode::NOT_FOUND {
-        return Ok(None);
-    }
-    if !resp.status().is_success() {
-        return Err(s3_status_error("GET", resp.status(), &url_str));
-    }
-    ensure_content_length_within_limit(resp.headers(), max_bytes, &url_str)?;
-
-    let etag = resp
-        .headers()
-        .get("etag")
-        .and_then(|v| v.to_str().ok())
-        .map(|s| s.to_string());
-
-    let mut bytes = Vec::new();
-    let mut stream = resp.bytes_stream();
-    // Slow transfers may run long; only a stretch without any data fails them.
-    while let Some(chunk) = tokio::time::timeout(TRANSFER_IDLE_TIMEOUT, stream.next())
-        .await
-        .map_err(|_| s3_stalled_error("s3.response_read_failed", "读取响应", "response read"))?
-    {
-        let chunk = chunk.map_err(|e| {
-            AppError::localized(
-                "s3.response_read_failed",
-                format!("读取 S3 响应失败: {e}"),
-                format!("Failed to read S3 response: {e}"),
-            )
-        })?;
-        if bytes.len().saturating_add(chunk.len()) > max_bytes {
-            return Err(response_too_large_error(&url_str, max_bytes));
-        }
-        bytes.extend_from_slice(&chunk);
-    }
-    Ok(Some((bytes, etag)))
 }
 
 /// Retrieve the ETag of an S3 object via HEAD. Returns `None` on 404.
@@ -518,19 +419,15 @@ pub(crate) async fn head_object(
         .timeout(Duration::from_secs(DEFAULT_TIMEOUT_SECS))
         .send()
         .await
-        .map_err(|e| s3_transport_error("s3.head_failed", "HEAD 请求", "HEAD request", e))?;
+        .map_err(|e| S3.request_error("s3.head_failed", "HEAD 请求", "HEAD request", e))?;
 
     if resp.status() == StatusCode::NOT_FOUND {
         return Ok(None);
     }
     if !resp.status().is_success() {
-        return Err(s3_status_error("HEAD", resp.status(), &url_str));
+        return Err(s3_status_error("HEAD", resp.status()));
     }
-    Ok(resp
-        .headers()
-        .get("etag")
-        .and_then(|v| v.to_str().ok())
-        .map(|s| s.to_string()))
+    Ok(etag(resp.headers()))
 }
 
 // ─── Tests ───────────────────────────────────────────────────
@@ -538,6 +435,7 @@ pub(crate) async fn head_object(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::log_safety::redact_url_for_log;
     use chrono::TimeZone;
 
     // ── URL construction: virtual-hosted vs path-style ──
@@ -876,6 +774,19 @@ mod tests {
         assert_eq!(k_signing, k_signing2);
     }
 
+    #[test]
+    fn status_hints_distinguish_access_from_missing_bucket() {
+        let access = s3_status_error("GET", StatusCode::FORBIDDEN);
+        let AppError::Localized { key, zh, en } = access else {
+            panic!("expected a localized S3 error")
+        };
+        assert_eq!(key, "s3.http.status");
+        assert!(zh.contains("S3 GET") && en.contains("403"));
+        assert!(zh.contains("Access Key ID") && en.contains("Secret Access Key"));
+        let bucket = s3_status_error("HEAD bucket", StatusCode::NOT_FOUND);
+        assert!(bucket.to_string().contains("bucket name and region"));
+    }
+
     // ── Redact URL ──
 
     #[test]
@@ -893,27 +804,6 @@ mod tests {
     fn redact_url_preserves_path() {
         let r = redact_url_for_log("https://minio.local:9000/bucket/path/to/file.json");
         assert_eq!(r, "https://minio.local:9000/bucket/path/to/file.json");
-    }
-
-    // ── Content-length check ──
-
-    #[test]
-    fn ensure_content_length_within_limit_rejects_oversized() {
-        use reqwest::header::{HeaderMap, HeaderValue, CONTENT_LENGTH};
-        let mut h = HeaderMap::new();
-        h.insert(CONTENT_LENGTH, HeaderValue::from_static("2048"));
-        assert!(ensure_content_length_within_limit(&h, 1024, "https://example.com").is_err());
-    }
-
-    #[test]
-    fn ensure_content_length_within_limit_accepts_within_bounds() {
-        use reqwest::header::{HeaderMap, HeaderValue, CONTENT_LENGTH};
-        let mut h = HeaderMap::new();
-        h.insert(CONTENT_LENGTH, HeaderValue::from_static("512"));
-        assert!(ensure_content_length_within_limit(&h, 1024, "https://example.com").is_ok());
-
-        let empty = HeaderMap::new();
-        assert!(ensure_content_length_within_limit(&empty, 1024, "https://example.com").is_ok());
     }
 
     // ── Helper ──

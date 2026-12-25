@@ -11,12 +11,16 @@ use std::time::Duration;
 use crate::error::AppError;
 use crate::log_safety::redact_url_for_log;
 use crate::proxy::http_client;
-use crate::services::sync_protocol::{
-    transfer_timeout, transport_failure_reason, TRANSFER_IDLE_TIMEOUT,
-};
-use futures::StreamExt;
+use crate::services::sync_protocol::transfer::{etag, transfer_timeout, HttpTransfer};
 
 const DEFAULT_TIMEOUT_SECS: u64 = 30;
+
+const WEBDAV: HttpTransfer = HttpTransfer {
+    service: "WebDAV",
+    get_failed: "webdav.get_failed",
+    read_failed: "webdav.response_read_failed",
+    too_large: "webdav.response_too_large",
+};
 
 /// Auth pair: `(username, Some(password))`.
 pub type WebDavAuth = Option<(String, Option<String>)>;
@@ -105,33 +109,6 @@ fn apply_auth(builder: RequestBuilder, auth: &WebDavAuth) -> RequestBuilder {
     }
 }
 
-fn webdav_transport_error(
-    key: &'static str,
-    op_zh: &str,
-    op_en: &str,
-    target_url: &str,
-    err: reqwest::Error,
-) -> AppError {
-    let (zh_reason, en_reason) = transport_failure_reason(err);
-
-    let safe_url = redact_url_for_log(target_url);
-    AppError::localized(
-        key,
-        format!("WebDAV {op_zh}失败（{zh_reason}）: {safe_url}"),
-        format!("WebDAV {op_en} failed ({en_reason}): {safe_url}"),
-    )
-}
-
-fn webdav_stalled_error(key: &'static str, op_zh: &str, op_en: &str, target_url: &str) -> AppError {
-    let secs = TRANSFER_IDLE_TIMEOUT.as_secs();
-    let safe_url = redact_url_for_log(target_url);
-    AppError::localized(
-        key,
-        format!("WebDAV {op_zh}失败（{secs} 秒未收到数据）: {safe_url}"),
-        format!("WebDAV {op_en} failed (no data received for {secs}s): {safe_url}"),
-    )
-}
-
 // ─── HTTP operations ─────────────────────────────────────────
 
 /// Test WebDAV connectivity via PROPFIND Depth=0 on the base URL.
@@ -148,15 +125,7 @@ pub async fn test_connection(base_url: &str, auth: &WebDavAuth) -> Result<(), Ap
     )
     .send()
     .await
-    .map_err(|e| {
-        webdav_transport_error(
-            "webdav.connection_failed",
-            "连接",
-            "connection",
-            base_url,
-            e,
-        )
-    })?;
+    .map_err(|e| WEBDAV.request_error("webdav.connection_failed", "连接", "connection", e))?;
 
     if resp.status().is_success() || resp.status() == StatusCode::MULTI_STATUS {
         return Ok(());
@@ -196,13 +165,7 @@ pub async fn ensure_remote_directories(
         .send()
         .await
         .map_err(|e| {
-            webdav_transport_error(
-                "webdav.mkcol_failed",
-                "MKCOL 请求",
-                "MKCOL request",
-                &dir_url,
-                e,
-            )
+            WEBDAV.request_error("webdav.mkcol_failed", "MKCOL 请求", "MKCOL request", e)
         })?;
 
         let status = resp.status();
@@ -267,9 +230,8 @@ async fn put_bytes_with_client(
     if result.as_ref().is_err_and(is_incomplete_http_response) {
         result = request().send().await;
     }
-    let resp = result.map_err(|e| {
-        webdav_transport_error("webdav.put_failed", "PUT 请求", "PUT request", url, e)
-    })?;
+    let resp = result
+        .map_err(|e| WEBDAV.request_error("webdav.put_failed", "PUT 请求", "PUT request", e))?;
 
     if resp.status().is_success() {
         return Ok(());
@@ -300,57 +262,12 @@ pub async fn get_bytes(
     max_bytes: usize,
 ) -> Result<Option<(Vec<u8>, Option<String>)>, AppError> {
     let client = http_client::get();
-    let request = apply_auth(
-        client.get(url).timeout(transfer_timeout(max_bytes as u64)),
-        auth,
-    );
-    let resp = tokio::time::timeout(TRANSFER_IDLE_TIMEOUT, request.send())
+    let request = apply_auth(client.get(url), auth);
+    WEBDAV
+        .get(request, max_bytes, |status| {
+            webdav_status_error("GET", status, url)
+        })
         .await
-        .map_err(|_| webdav_stalled_error("webdav.get_failed", "GET 请求", "GET request", url))?
-        .map_err(|e| {
-            webdav_transport_error("webdav.get_failed", "GET 请求", "GET request", url, e)
-        })?;
-
-    if resp.status() == StatusCode::NOT_FOUND {
-        return Ok(None);
-    }
-    if !resp.status().is_success() {
-        return Err(webdav_status_error("GET", resp.status(), url));
-    }
-    ensure_content_length_within_limit(resp.headers(), max_bytes, url)?;
-
-    let etag = resp
-        .headers()
-        .get("etag")
-        .and_then(|v| v.to_str().ok())
-        .map(|s| s.to_string());
-    let mut bytes = Vec::new();
-    let mut stream = resp.bytes_stream();
-    // Slow transfers may run long; only a stretch without any data fails them.
-    while let Some(chunk) = tokio::time::timeout(TRANSFER_IDLE_TIMEOUT, stream.next())
-        .await
-        .map_err(|_| {
-            webdav_stalled_error(
-                "webdav.response_read_failed",
-                "读取响应",
-                "response read",
-                url,
-            )
-        })?
-    {
-        let chunk = chunk.map_err(|e| {
-            AppError::localized(
-                "webdav.response_read_failed",
-                format!("读取 WebDAV 响应失败: {e}"),
-                format!("Failed to read WebDAV response: {e}"),
-            )
-        })?;
-        if bytes.len().saturating_add(chunk.len()) > max_bytes {
-            return Err(response_too_large_error(url, max_bytes));
-        }
-        bytes.extend_from_slice(&chunk);
-    }
-    Ok(Some((bytes, etag)))
 }
 
 /// HEAD request to retrieve the ETag. Returns `None` on 404.
@@ -364,9 +281,7 @@ pub async fn head_etag(url: &str, auth: &WebDavAuth) -> Result<Option<String>, A
     )
     .send()
     .await
-    .map_err(|e| {
-        webdav_transport_error("webdav.head_failed", "HEAD 请求", "HEAD request", url, e)
-    })?;
+    .map_err(|e| WEBDAV.request_error("webdav.head_failed", "HEAD 请求", "HEAD request", e))?;
 
     if resp.status() == StatusCode::NOT_FOUND {
         return Ok(None);
@@ -374,11 +289,7 @@ pub async fn head_etag(url: &str, auth: &WebDavAuth) -> Result<Option<String>, A
     if !resp.status().is_success() {
         return Err(webdav_status_error("HEAD", resp.status(), url));
     }
-    Ok(resp
-        .headers()
-        .get("etag")
-        .and_then(|v| v.to_str().ok())
-        .map(|s| s.to_string()))
+    Ok(etag(resp.headers()))
 }
 
 // ─── Internal helpers ────────────────────────────────────────
@@ -402,8 +313,7 @@ async fn propfind_exists(
         Ok(r) => Ok(r.status().is_success() || r.status() == StatusCode::MULTI_STATUS),
         Err(e) => {
             log::warn!(
-                "[WebDAV] PROPFIND check failed for {}: {}",
-                redact_url_for_log(url),
+                "[WebDAV] PROPFIND check failed: {}",
                 crate::network_error::describe_reqwest_error(e)
             );
             Ok(false)
@@ -424,9 +334,8 @@ pub fn is_jianguoyun(url: &str) -> bool {
 
 /// Build an `AppError` with service-specific hints for WebDAV failures.
 pub fn webdav_status_error(op: &str, status: StatusCode, url: &str) -> AppError {
-    let safe_url = redact_url_for_log(url);
-    let mut zh = format!("WebDAV {op} 失败: {status} ({safe_url})");
-    let mut en = format!("WebDAV {op} failed: {status} ({safe_url})");
+    let mut zh = format!("WebDAV {op} 失败: {status}");
+    let mut en = format!("WebDAV {op} failed: {status}");
     let jgy = is_jianguoyun(url);
 
     if matches!(status, StatusCode::UNAUTHORIZED | StatusCode::FORBIDDEN) {
@@ -457,47 +366,9 @@ pub fn webdav_status_error(op: &str, status: StatusCode, url: &str) -> AppError 
     AppError::localized("webdav.http.status", zh, en)
 }
 
-fn response_too_large_error(url: &str, max_bytes: usize) -> AppError {
-    let max_mb = max_bytes / 1024 / 1024;
-    AppError::localized(
-        "webdav.response_too_large",
-        format!(
-            "WebDAV 响应体超过上限（{} MB）: {}",
-            max_mb,
-            redact_url_for_log(url)
-        ),
-        format!(
-            "WebDAV response body exceeds limit ({} MB): {}",
-            max_mb,
-            redact_url_for_log(url)
-        ),
-    )
-}
-
-fn ensure_content_length_within_limit(
-    headers: &reqwest::header::HeaderMap,
-    max_bytes: usize,
-    url: &str,
-) -> Result<(), AppError> {
-    let Some(content_length) = headers.get(reqwest::header::CONTENT_LENGTH) else {
-        return Ok(());
-    };
-    let Ok(raw) = content_length.to_str() else {
-        return Ok(());
-    };
-    let Ok(value) = raw.parse::<u64>() else {
-        return Ok(());
-    };
-    if value > max_bytes as u64 {
-        return Err(response_too_large_error(url, max_bytes));
-    }
-    Ok(())
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
-    use reqwest::header::{HeaderMap, HeaderValue, CONTENT_LENGTH};
     use tokio::io::{AsyncBufReadExt, AsyncReadExt, AsyncWriteExt, BufReader};
     use tokio::net::TcpListener;
 
@@ -571,6 +442,26 @@ mod tests {
     }
 
     #[test]
+    fn status_hints_use_the_service_without_echoing_the_target() {
+        for (host, hint) in [
+            ("dav.nutstore.example", "app-specific password"),
+            ("dav.example", "directory permissions"),
+        ] {
+            let url = format!("https://{host}/private-path?token=private-query");
+            let error = webdav_status_error("GET", StatusCode::FORBIDDEN, &url);
+            let AppError::Localized { key, zh, en } = error else {
+                panic!("expected a localized WebDAV error")
+            };
+            assert_eq!(key, "webdav.http.status");
+            assert!(zh.contains("WebDAV GET") && en.contains("403"));
+            assert!(en.contains(hint));
+            for text in [zh, en] {
+                assert!(!text.contains(host) && !text.contains("private-"));
+            }
+        }
+    }
+
+    #[test]
     fn path_segments_splits_correctly() {
         let segs: Vec<_> = path_segments("/a/b/c/").collect();
         assert_eq!(segs, vec!["a", "b", "c"]);
@@ -597,32 +488,5 @@ mod tests {
         assert_eq!(redacted, "https://example.com:8443/dav");
         assert!(!redacted.contains("secret"));
         assert!(!redacted.contains("abc"));
-    }
-
-    #[test]
-    fn ensure_content_length_within_limit_accepts_missing_or_small_values() {
-        let empty = HeaderMap::new();
-        assert!(
-            ensure_content_length_within_limit(&empty, 1024, "https://dav.example.com").is_ok()
-        );
-
-        let mut small = HeaderMap::new();
-        small.insert(CONTENT_LENGTH, HeaderValue::from_static("1024"));
-        assert!(
-            ensure_content_length_within_limit(&small, 1024, "https://dav.example.com").is_ok()
-        );
-    }
-
-    #[test]
-    fn ensure_content_length_within_limit_rejects_oversized_values() {
-        let mut large = HeaderMap::new();
-        large.insert(CONTENT_LENGTH, HeaderValue::from_static("2048"));
-
-        let err = ensure_content_length_within_limit(&large, 1024, "https://dav.example.com")
-            .expect_err("oversized response should be rejected");
-        assert!(
-            err.to_string().contains("too large") || err.to_string().contains("超过"),
-            "unexpected error: {err}"
-        );
     }
 }
