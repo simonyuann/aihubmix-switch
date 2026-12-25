@@ -93,6 +93,21 @@ describe("AIHub Switch continuous integration", () => {
     expect(step.run).not.toContain("|| true");
   });
 
+  it("exercises terminal changes on each host without desktop or signing access", () => {
+    const terminal = parse(read(".github/workflows/check-session-terminal.yml"));
+    expect(terminal.permissions).toEqual({ contents: "read" });
+    expect(terminal.on.pull_request.paths).toContain(
+      "src-tauri/src/session_manager/terminal/**",
+    );
+    const job = terminal.jobs.terminal;
+    expect(job.strategy.matrix.os).toEqual(
+      expect.arrayContaining(["macos-latest", "ubuntu-latest", "windows-latest"]),
+    );
+    expect(job["runs-on"]).toBe("${{ matrix.os }}");
+    const run = "cargo test --manifest-path tests/session-terminal-harness/Cargo.toml --locked";
+    expect(job.steps[command(job, run)].run).toBe(run);
+  });
+
   it("checks the tag against every application version before bundling", () => {
     const verify = checks.steps[command(checks, "GITHUB_REF_NAME")];
     expect(verify.if).toBe(tagGuard);
