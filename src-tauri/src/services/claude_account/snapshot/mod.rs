@@ -253,7 +253,10 @@ pub fn reconcile(
     let Some(journal) = recover(ctx)?.filter(|entry| entry.step == Step::Done) else {
         return Ok(());
     };
-    if direct_account()?.as_deref() == Some(journal.target.as_str()) || published()? {
+    // 数据库解码错误可能夹带卡片字段原文，恢复日志只记录失败环节。
+    let current = direct_account()
+        .map_err(|_| AppError::Message("无法读取 Claude 直连卡片，已保留登录切换记录".into()))?;
+    if current.as_deref() == Some(journal.target.as_str()) || published()? {
         confirm(ctx.data_dir, &journal);
         return Ok(());
     }

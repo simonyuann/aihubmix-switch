@@ -122,7 +122,9 @@ fn switch_login(target: &Provider) -> Result<Option<snapshot::Outcome>, AppError
 /// 发布中的配置会前滚到目标卡片。无法确定发布状态时保留切换日志。
 fn pending_published() -> Result<bool, AppError> {
     let store = crate::live::engine::DeviceStore::for_device();
-    Ok(crate::mode::operation::pending_published(&store, AppType::Claude.as_str())? == Some(true))
+    crate::mode::operation::pending_published(&store, AppType::Claude.as_str())
+        .map(|published| published == Some(true))
+        .map_err(|_| AppError::Message("无法读取 Claude 卡片发布状态，已保留登录切换记录".into()))
 }
 
 /// 启动时补完上次没做完的登录切换（崩溃、断电）。要在补完配置操作之后调用（指针已落定）。

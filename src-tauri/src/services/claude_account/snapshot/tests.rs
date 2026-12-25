@@ -1137,12 +1137,17 @@ fn startup_lookup_failures_preserve_the_only_login_and_the_done_journal() {
     let original = std::fs::read(&path).unwrap();
     let profile = fx.default_profile();
 
-    assert!(reconcile(
+    let error = reconcile(
         &fx.ctx(),
-        || Err(AppError::Database("unavailable".into())),
-        || panic!("no rollback decision")
+        || {
+            Err(AppError::Database(
+                "invalid provider field: private-marker".into(),
+            ))
+        },
+        || panic!("no rollback decision"),
     )
-    .is_err());
+    .unwrap_err();
+    assert!(!format!("{error:?}").contains("private-marker"));
     assert!(reconcile(
         &fx.ctx(),
         || Ok(None),
