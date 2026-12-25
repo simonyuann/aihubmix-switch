@@ -1,7 +1,9 @@
 use super::{store::Store, types::*};
+use crate::proxy::http_client::{self, OutboundRoute};
 use reqwest::{Client, Method};
 use serde_json::{json, Value};
 use std::{collections::BTreeMap, time::Duration};
+const PLATFORM_TIMEOUT: Duration = Duration::from_secs(30);
 const TRANSIENT_SERVER: &str = "服务暂时不可用，请稍后重试";
 fn transient_session_error(error: &str) -> bool {
     matches!(
@@ -25,11 +27,20 @@ struct RememberedLogin {
 
 pub struct Backend {
     pub store: Store,
-    pub(super) client: Client,
     pub(super) login_generation: u64,
-    proxy_url: Option<String>,
+    client: Client,
+    route: OutboundRoute,
     ephemeral_keys: BTreeMap<i64, String>,
 }
+
+fn needs_client_refresh(
+    cached: &OutboundRoute,
+    next: &OutboundRoute,
+    refresh_system: bool,
+) -> bool {
+    cached != next || (refresh_system && matches!(next, OutboundRoute::System(_)))
+}
+
 /// JWT middleware uses a string code; the refresh endpoint uses an HTTP code and reason.
 pub(super) fn confirmed_auth_rejection(status: u16, value: &Value) -> bool {
     let reason = value["reason"].as_str().or_else(|| value["code"].as_str());
@@ -496,28 +507,34 @@ impl Backend {
                 discard_cross_origin_session(&mut store)?;
             }
         }
-        let proxy_url = crate::proxy::http_client::get_current_proxy_url();
+        // Keep malformed legacy settings editable. Requests still require a valid base.
+        let base = normalize(&store.settings.relay_base_url);
+        let route =
+            http_client::route_for_url(base.as_deref().unwrap_or(&store.settings.relay_base_url));
         Ok(Self {
             store,
-            client: crate::proxy::http_client::platform_client(
-                proxy_url.as_deref(),
-                Duration::from_secs(30),
-            )?,
-            proxy_url,
+            client: http_client::platform_client_for_route(&route, PLATFORM_TIMEOUT)?,
+            route,
             login_generation: 0,
             ephemeral_keys: BTreeMap::new(),
         })
     }
-    pub(super) fn sync_proxy(&mut self) -> Result<()> {
-        let current = crate::proxy::http_client::get_current_proxy_url();
-        if self.proxy_url != current {
-            self.client = crate::proxy::http_client::platform_client(
-                current.as_deref(),
-                Duration::from_secs(30),
-            )?;
-            self.proxy_url = current;
+    // Resolve at the point of use. A base change or legacy import can change the
+    // route even if the app's proxy settings have stayed the same.
+    pub(super) fn sync_proxy(&mut self, url: &str, refresh_system: bool) -> Result<&Client> {
+        let route = http_client::route_for_url(url);
+        if needs_client_refresh(&self.route, &route, refresh_system) {
+            self.client = http_client::platform_client_for_route(&route, PLATFORM_TIMEOUT)?;
+            self.route = route;
         }
-        Ok(())
+        Ok(&self.client)
+    }
+    pub(super) fn settings_connection(&mut self) -> Result<(String, Client, &'static str)> {
+        let base = self.store.settings.relay_base_url.clone();
+        // reqwest snapshots the OS proxy when building a system client. Refresh
+        // that snapshot for login settings and diagnostics after a network switch.
+        let client = self.sync_proxy(&normalize(&base)?, true)?.clone();
+        Ok((base, client, self.route.label_zh()))
     }
     pub fn state(&self) -> Result<Value> {
         let s = &self.store.settings;
@@ -562,10 +579,13 @@ impl Backend {
         if token.is_empty() {
             return Err("请重新登录充值账号".into());
         }
+        // The wallet worker also starts sessions without a foreground command.
+        let base = normalize(&self.store.settings.relay_base_url)?;
+        let client = self.sync_proxy(&base, false)?.clone();
         Ok(super::payments::Session {
             login_generation: self.login_generation,
-            client: self.client.clone(),
-            base: normalize(&self.store.settings.relay_base_url)?,
+            client,
+            base,
             user_id: self
                 .store
                 .settings
@@ -580,7 +600,7 @@ impl Backend {
         self.payment_session().await
     }
     pub(super) async fn raw(
-        &self,
+        &mut self,
         method: Method,
         path: &str,
         body: Option<Value>,
@@ -590,7 +610,7 @@ impl Backend {
             .await
     }
     async fn raw_with_idempotency(
-        &self,
+        &mut self,
         method: Method,
         path: &str,
         body: Option<Value>,
@@ -604,7 +624,7 @@ impl Backend {
         );
         crate::product_policy::require_url(&url)?;
         let empty_allowed = method == Method::DELETE || path == "/api/v1/auth/logout";
-        let mut request = self.client.request(method, url);
+        let mut request = self.sync_proxy(&url, false)?.request(method, url);
         if let Some(id) = idempotency {
             request = request.header("Idempotency-Key", id);
         }
@@ -970,7 +990,8 @@ impl Backend {
                 Ok(Value::Null)
             }
             "auth-settings" => {
-                public_settings(&self.client, &self.store.settings.relay_base_url).await
+                let (base, client, _) = self.settings_connection()?;
+                public_settings(&client, &base).await
             }
             "support-contact" => {
                 let (status, value) = self
@@ -1345,6 +1366,64 @@ mod tests {
     use super::*;
 
     #[test]
+    fn client_reuse_tracks_route_changes_and_only_refreshes_system_snapshots() {
+        use OutboundRoute::{Direct, Explicit, System};
+        let manual = Explicit("http://127.0.0.1:9001".into());
+        let changed = Explicit("http://127.0.0.1:9002".into());
+        for refresh in [false, true] {
+            assert!(!needs_client_refresh(&Direct, &Direct, refresh));
+            assert!(!needs_client_refresh(&manual, &manual, refresh));
+            assert!(needs_client_refresh(&manual, &changed, refresh));
+            assert!(needs_client_refresh(&Direct, &manual, refresh));
+            assert!(needs_client_refresh(&manual, &Direct, refresh));
+            assert!(needs_client_refresh(&Direct, &System(1), refresh));
+            assert!(needs_client_refresh(&System(1), &Direct, refresh));
+            assert!(needs_client_refresh(&System(1), &System(2), refresh));
+        }
+        assert!(!needs_client_refresh(&System(1), &System(1), false));
+        assert!(needs_client_refresh(&System(1), &System(1), true));
+    }
+
+    #[tokio::test]
+    #[serial_test::serial]
+    async fn wallet_and_diagnostics_reselect_the_route_after_base_changes() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut store = Store::for_test(dir.path().into());
+        let local = "http://127.0.0.1:9876";
+        let external = "https://csmy.fun.example.invalid";
+        store.settings.relay_base_url = "127.0.0.1:9876/v1".into();
+        let mut backend = Backend::new(store).unwrap();
+        assert!(matches!(backend.route, OutboundRoute::Direct));
+
+        backend
+            .dispatch("set-base", json!({"baseUrl":format!("{external}/v1")}))
+            .await
+            .unwrap();
+        backend.store.settings.account = Account {
+            logged_in: true,
+            user_id: Some(42),
+            expires_at: now() + 3600,
+            ..Default::default()
+        };
+        backend.store.memory_secret("access", "fixture-access");
+        // This only snapshots the wallet session. No request is sent to the external origin.
+        let session = backend.payment_session().await.unwrap();
+        assert_eq!(session.base, external);
+        assert!(backend.route == http_client::route_for_url(external));
+        assert!(!matches!(backend.route, OutboundRoute::Direct));
+
+        backend
+            .dispatch("set-base", json!({"baseUrl":local}))
+            .await
+            .unwrap();
+        let (base, _, label) = backend.settings_connection().unwrap();
+        assert_eq!(base, local);
+        assert!(matches!(backend.route, OutboundRoute::Direct));
+        assert_eq!(label, OutboundRoute::Direct.label_zh());
+        assert!(!session.matches(&backend));
+    }
+
+    #[test]
     fn platform_codex_group_windows_prefer_fresh_metadata_and_keep_cached_rows() {
         let mut catalog = json!({"models":[{"model":"a"},{"model":"b"},{"model":"a-alt"}]});
         let previous = json!({"models":[
@@ -1708,6 +1787,41 @@ mod auth_tests {
     };
     use std::sync::Arc;
     use tokio::sync::Mutex;
+
+    #[tokio::test]
+    #[serial_test::serial]
+    async fn login_reselects_the_route_before_sending_and_never_replays_a_failed_post() {
+        use std::sync::atomic::{AtomicUsize, Ordering};
+        let calls = Arc::new(AtomicUsize::new(0));
+        let seen = calls.clone();
+        let app = Router::new().route(
+            "/api/v1/auth/login",
+            post(move || async move {
+                seen.fetch_add(1, Ordering::SeqCst);
+                axum::http::StatusCode::SERVICE_UNAVAILABLE
+            }),
+        );
+        let socket = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let base = format!("http://{}", socket.local_addr().unwrap());
+        let task = tokio::spawn(async move { axum::serve(socket, app).await.unwrap() });
+        let dir = tempfile::tempdir().unwrap();
+        let mut store = Store::for_test(dir.path().into());
+        store.settings.relay_base_url = "https://example.invalid".into();
+        let mut backend = Backend::new(store).unwrap();
+        assert!(!matches!(backend.route, OutboundRoute::Direct));
+        backend.store.settings.relay_base_url = base;
+        let error = backend
+            .dispatch(
+                "login",
+                json!({"email":"test@example.test","password":"fixture-pass"}),
+            )
+            .await
+            .unwrap_err();
+        assert!(matches!(backend.route, OutboundRoute::Direct));
+        assert_eq!(calls.load(Ordering::SeqCst), 1);
+        assert!(!error.contains("fixture-pass"));
+        task.abort();
+    }
 
     #[tokio::test]
     async fn settings_download_accepts_continued_progress_past_eight_seconds() {
@@ -2263,7 +2377,7 @@ mod auth_tests {
             )
             .route(
                 "/escape",
-                get(move || async move {
+                axum::routing::any(move || async move {
                     hit.store(true, std::sync::atomic::Ordering::SeqCst);
                     Json(json!({}))
                 }),

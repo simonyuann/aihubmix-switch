@@ -11,6 +11,7 @@ import {
 import { beforeEach, describe, expect, it, vi } from "vitest";
 const mocks = vi.hoisted(() => ({
   otherProviders: false,
+  followSystemProxy: undefined as boolean | undefined,
   dispatch: vi.fn(),
   setDecorations: vi.fn().mockResolvedValue(undefined),
 }));
@@ -28,10 +29,11 @@ vi.mock("@/lib/query", async (importOriginal) => ({
         firstRunNoticeConfirmed: true,
         onboardingTourSeen: true,
         enableOtherProviders: mocks.otherProviders,
+        aihubFollowSystemProxy: mocks.followSystemProxy,
         newLayoutNoticeConfirmed: true,
         whatsNewSeenVersion: "99.0.0",
       }),
-      [mocks.otherProviders],
+      [mocks.otherProviders, mocks.followSystemProxy],
     ),
   }),
 }));
@@ -80,6 +82,7 @@ function response(command: string) {
       ? Promise.resolve(account)
       : Promise.reject("AUTH_REQUIRED: 请先登录账号");
   if (command === "auth-settings") return Promise.resolve(settings);
+  if (command === "auth-proxy-enabled") return Promise.resolve(false);
   if (command === "login" || command === "register") {
     loggedIn = true;
     return Promise.resolve(account);
@@ -110,19 +113,19 @@ function response(command: string) {
   return Promise.resolve([]);
 }
 function mount() {
-  return render(
+  const client = new QueryClient({
+    defaultOptions: { queries: { retry: false } },
+  });
+  const view = render(
     <StrictMode>
-      <QueryClientProvider
-        client={
-          new QueryClient({ defaultOptions: { queries: { retry: false } } })
-        }
-      >
+      <QueryClientProvider client={client}>
         <App />
       </QueryClientProvider>
     </StrictMode>,
   );
+  return { ...view, client };
 }
-async function login() {
+async function submitLogin() {
   await screen.findByRole("heading", { name: "登录你的账户" });
   fireEvent.change(screen.getByLabelText("邮箱"), {
     target: { value: "a@example.test" },
@@ -134,12 +137,16 @@ async function login() {
     expect(screen.getByRole("button", { name: "登录" })).toBeEnabled(),
   );
   fireEvent.click(screen.getByRole("button", { name: "登录" }));
+}
+async function login() {
+  await submitLogin();
   await screen.findByRole("navigation");
 }
 beforeEach(() => {
   vi.clearAllMocks();
   loggedIn = false;
   mocks.otherProviders = false;
+  mocks.followSystemProxy = undefined;
   localStorage.clear();
   mocks.dispatch.mockImplementation(response);
 });
@@ -409,11 +416,73 @@ describe("dedicated client account boundary", () => {
     await waitFor(() => expect(submit).toBeEnabled());
     fireEvent.click(submit);
     expect(await screen.findByRole("alert")).toHaveTextContent("连接服务超时");
+    expect(mocks.dispatch).not.toHaveBeenCalledWith("auth-proxy-enabled");
     for (const label of ["服务条款", "网络诊断", "手动下载安装包"])
       expect(screen.queryByText(label)).not.toBeInTheDocument();
     fireEvent.click(screen.getByRole("button", { name: "立即注册" }));
     expect(await screen.findByText("服务条款")).toBeInTheDocument();
   });
+  it.each([
+    ["无法建立连接（网络或代理）", true, "清除手动代理并重试"],
+    ["等待平台响应超时", false, "改用系统代理并重试"],
+  ] as const)(
+    "offers proxy recovery for %s without resubmitting the login",
+    async (failure, manual, action) => {
+      mocks.dispatch.mockImplementation((command) => {
+        if (command === "login") return Promise.reject(failure);
+        if (command === "auth-proxy-enabled") return Promise.resolve(manual);
+        return response(command);
+      });
+      mount();
+      await submitLogin();
+      const recover = await screen.findByRole("button", { name: action });
+      expect(screen.getByRole("alert")).toHaveTextContent(failure);
+      expect(mocks.dispatch).toHaveBeenCalledWith("auth-proxy-enabled");
+      expect(mocks.dispatch).not.toHaveBeenCalledWith("auth-reset-proxy");
+      expect(mocks.dispatch).not.toHaveBeenCalledWith(
+        "auth-set-follow-system",
+        expect.anything(),
+      );
+      mocks.dispatch.mockClear();
+      fireEvent.click(recover);
+      await waitFor(() =>
+        expect(screen.getByRole("button", { name: "登录" })).toBeEnabled(),
+      );
+      expect(mocks.dispatch.mock.calls).toEqual([
+        manual
+          ? ["auth-reset-proxy"]
+          : ["auth-set-follow-system", { enabled: true }],
+        ["auth-settings"],
+      ]);
+      expect(screen.queryByRole("alert")).toBeNull();
+      expect(screen.queryByRole("button", { name: action })).toBeNull();
+    },
+  );
+
+  it.each([
+    "邮箱或密码不正确，请检查后重试",
+    "请重新输入密码",
+    "登录请求未获验证，请检查网络或代理后重试",
+    "服务返回的数据格式异常，请检查网络后重试",
+  ])(
+    "does not offer proxy changes for %s after a network failure",
+    async (failure) => {
+      let reason = "域名解析失败";
+      mocks.dispatch.mockImplementation((command) =>
+        command === "login" ? Promise.reject(reason) : response(command),
+      );
+      mount();
+      await submitLogin();
+      await screen.findByRole("button", { name: "改用系统代理并重试" });
+      reason = failure;
+      mocks.dispatch.mockClear();
+      fireEvent.click(screen.getByRole("button", { name: "登录" }));
+      await screen.findByText(failure);
+      expect(mocks.dispatch).not.toHaveBeenCalledWith("auth-proxy-enabled");
+      expect(screen.queryByRole("button", { name: /并重试/ })).toBeNull();
+    },
+  );
+
   it("uses the saved password only for its email and only after clicking login", async () => {
     mocks.dispatch.mockImplementation((command) =>
       command === "remembered-login"
@@ -458,6 +527,147 @@ describe("dedicated client account boundary", () => {
     expect(mocks.dispatch).toHaveBeenCalledWith("forget-remembered-login");
     expect(screen.getByLabelText("密码")).toBeRequired();
   });
+  it.each([
+    [undefined, "改用系统代理并重试", true],
+    [true, "改用直连并重试", false],
+  ] as const)(
+    "changes the AIHub proxy preference from %s and retries only the public read",
+    async (initial, name, enabled) => {
+      mocks.followSystemProxy = initial;
+      let attempts = 0;
+      mocks.dispatch.mockImplementation((command) => {
+        if (command === "auth-settings" && attempts++ === 0)
+          return Promise.reject("offline");
+        return response(command);
+      });
+      const { client } = mount();
+      const button = await screen.findByRole("button", { name });
+      expect(screen.queryByText("清除手动代理并重试")).toBeNull();
+      expect(mocks.dispatch).not.toHaveBeenCalledWith(
+        "auth-set-follow-system",
+        expect.anything(),
+      );
+      expect(mocks.dispatch).toHaveBeenCalledWith("auth-proxy-enabled");
+      client.setQueryData(["settings"], { aihubFollowSystemProxy: initial });
+      fireEvent.change(screen.getByLabelText("邮箱"), {
+        target: { value: "a@example.test" },
+      });
+      fireEvent.change(screen.getByLabelText("密码"), {
+        target: { value: "test-password" },
+      });
+      mocks.dispatch.mockClear();
+      fireEvent.click(button);
+      await waitFor(() =>
+        expect(screen.getByRole("button", { name: "登录" })).toBeEnabled(),
+      );
+      expect(mocks.dispatch.mock.calls).toEqual([
+        ["auth-set-follow-system", { enabled }],
+        ["auth-settings"],
+      ]);
+      expect(client.getQueryState(["settings"])?.isInvalidated).toBe(true);
+      expect(screen.queryByRole("button", { name })).toBeNull();
+    },
+  );
+
+  it("clears a manual proxy only on an explicit click and never changes the system preference", async () => {
+    let attempts = 0;
+    let finish!: () => void;
+    const pending = new Promise<void>((resolve) => (finish = resolve));
+    mocks.dispatch.mockImplementation((command) => {
+      if (command === "auth-settings" && attempts++ === 0)
+        return Promise.reject("offline");
+      if (command === "auth-proxy-enabled") return Promise.resolve(true);
+      if (command === "auth-reset-proxy") return pending;
+      return response(command);
+    });
+    const { client } = mount();
+    const clear = await screen.findByRole("button", {
+      name: "清除手动代理并重试",
+    });
+    expect(screen.queryByText(/改用.*并重试/)).toBeNull();
+    expect(mocks.dispatch).not.toHaveBeenCalledWith("auth-reset-proxy");
+    const keys = ["settings", "globalProxyUrl", "upstreamProxyStatus"];
+    for (const key of keys) client.setQueryData([key], {});
+    mocks.dispatch.mockClear();
+    fireEvent.click(clear);
+    expect(clear).toBeDisabled();
+    expect(screen.getByRole("button", { name: "重新连接平台" })).toBeDisabled();
+    fireEvent.click(clear);
+    expect(attempts).toBe(1);
+    await act(async () => finish());
+    await waitFor(() =>
+      expect(screen.getByRole("button", { name: "登录" })).toBeEnabled(),
+    );
+    expect(mocks.dispatch.mock.calls).toEqual([
+      ["auth-reset-proxy"],
+      ["auth-settings"],
+    ]);
+    for (const key of keys)
+      expect(client.getQueryState([key])?.isInvalidated).toBe(true);
+  });
+
+  it("keeps normal retry when the proxy check fails without guessing the proxy mode", async () => {
+    mocks.dispatch.mockImplementation((command) =>
+      ["auth-settings", "auth-proxy-enabled"].includes(command)
+        ? Promise.reject("offline")
+        : response(command),
+    );
+    mount();
+    await waitFor(() =>
+      expect(mocks.dispatch).toHaveBeenCalledWith("auth-proxy-enabled"),
+    );
+    expect(screen.getByRole("button", { name: "重新连接平台" })).toBeEnabled();
+    expect(screen.queryByText(/并重试/)).toBeNull();
+  });
+
+  it("checks again after clearing a proxy without automatically changing the AIHub preference", async () => {
+    let manual = true;
+    mocks.followSystemProxy = true;
+    mocks.dispatch.mockImplementation(async (command) => {
+      if (command === "auth-settings") throw new Error("offline");
+      if (command === "auth-proxy-enabled") return manual;
+      if (command === "auth-reset-proxy") {
+        manual = false;
+        return;
+      }
+      return response(command);
+    });
+    mount();
+    const clear = await screen.findByRole("button", {
+      name: "清除手动代理并重试",
+    });
+    mocks.dispatch.mockClear();
+    fireEvent.click(clear);
+    await screen.findByRole("button", { name: "改用直连并重试" });
+    expect(screen.queryByText("清除手动代理并重试")).toBeNull();
+    expect(mocks.dispatch.mock.calls).toEqual([
+      ["auth-reset-proxy"],
+      ["auth-settings"],
+      ["auth-proxy-enabled"],
+    ]);
+  });
+
+  it("does not retry or expose proxy details if saving fails", async () => {
+    mocks.dispatch.mockImplementation((command) =>
+      ["auth-settings", "auth-set-follow-system"].includes(command)
+        ? Promise.reject("private diagnostic")
+        : response(command),
+    );
+    const { client } = mount();
+    const button = await screen.findByRole("button", {
+      name: "改用系统代理并重试",
+    });
+    client.setQueryData(["settings"], {});
+    mocks.dispatch.mockClear();
+    fireEvent.click(button);
+    await screen.findByText("无法更改代理设置，请重试。");
+    expect(button).toBeEnabled();
+    expect(mocks.dispatch.mock.calls).toEqual([
+      ["auth-set-follow-system", { enabled: true }],
+    ]);
+    expect(client.getQueryState(["settings"])?.isInvalidated).toBe(false);
+  });
+
   it("can reconnect after public account settings fail to load", async () => {
     let attempts = 0;
     mocks.dispatch.mockImplementation((command) => {

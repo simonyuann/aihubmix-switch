@@ -34,6 +34,7 @@ export function normalizeSettings(
 ): SettingsFormState {
   return {
     ...data,
+    aihubFollowSystemProxy: data.aihubFollowSystemProxy ?? false,
     showInTray: data.showInTray ?? true,
     minimizeToTrayOnClose: data.minimizeToTrayOnClose ?? true,
     useAppWindowControls: data.useAppWindowControls ?? false,
@@ -114,6 +115,7 @@ export function useSettingsForm(): UseSettingsFormResult {
         const base =
           prev ??
           ({
+            aihubFollowSystemProxy: false,
             showInTray: true,
             minimizeToTrayOnClose: true,
             useAppWindowControls: false,

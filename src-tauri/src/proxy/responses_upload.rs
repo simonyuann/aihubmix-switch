@@ -1,4 +1,5 @@
 //! Stage large Responses bodies at a gateway that advertised support. Staging cannot run a model.
+use super::http_client::{platform_client_for_route, route_for_url, OutboundRoute};
 use futures::{stream, StreamExt, TryStreamExt};
 use http::{header::AUTHORIZATION, HeaderMap, HeaderValue};
 use reqwest::{Client, StatusCode};
@@ -71,19 +72,34 @@ pub(super) fn layout(url: &str, len: usize) -> Option<Layout> {
     }
 }
 
-// Keep warm staging connections across turns. Rebuild when the configured proxy changes.
+// Only owned gateways use this pool. Loopback labs pass their own client to stage().
 pub(super) fn client_for(url: &str) -> Option<Client> {
-    static POOL: Mutex<Option<(Option<String>, Client)>> = Mutex::new(None);
-    let proxy = super::http_client::proxy_url_for(url);
+    static POOL: Mutex<Option<(OutboundRoute, Client)>> = Mutex::new(None);
+    if !crate::product_policy::own_url(url) {
+        return None;
+    }
+    let route = route_for_url(url);
     let mut pool = POOL.lock().ok()?;
+    cached_client(&mut pool, route, |route| {
+        let client = platform_client_for_route(route, Duration::from_secs(30)).ok()?;
+        log::debug!("[Codex] 上传连接池已创建，出口为{}", route.label_zh());
+        Some(client)
+    })
+}
+
+// System proxy settings are resolved at client creation. Its generation is part of the key.
+fn cached_client<C: Clone>(
+    pool: &mut Option<(OutboundRoute, C)>,
+    route: OutboundRoute,
+    build: impl FnOnce(&OutboundRoute) -> Option<C>,
+) -> Option<C> {
     if let Some((existing, client)) = pool.as_ref() {
-        if existing == &proxy {
+        if existing == &route {
             return Some(client.clone());
         }
     }
-    let client =
-        super::http_client::platform_client(proxy.as_deref(), Duration::from_secs(30)).ok()?;
-    *pool = Some((proxy, client.clone()));
+    let client = build(&route)?;
+    *pool = Some((route, client.clone()));
     Some(client)
 }
 
@@ -392,6 +408,53 @@ async fn plan_upload(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn upload_client_reuses_only_the_current_route() {
+        use OutboundRoute::{Direct, Explicit, System};
+
+        // Use a build sequence as the client identity, without touching global proxy settings.
+        let mut pool = None;
+        let mut builds = 0;
+        let mut get = |route| {
+            cached_client(&mut pool, route, |_| {
+                builds += 1;
+                Some(builds)
+            })
+        };
+        assert_eq!(get(Direct), Some(1));
+        assert_eq!(get(Direct), Some(1));
+        assert_eq!(get(System(1)), Some(2));
+        assert_eq!(get(System(1)), Some(2));
+        assert_eq!(get(System(2)), Some(3));
+        assert_eq!(get(Direct), Some(4));
+        assert_eq!(get(Explicit("http://proxy.test:8080".into())), Some(5));
+        assert_eq!(get(Explicit("http://proxy.test:8080".into())), Some(5));
+        assert_eq!(get(Explicit("http://proxy.test:8081".into())), Some(6));
+        assert_eq!(get(System(2)), Some(7));
+    }
+
+    #[test]
+    fn upload_client_never_falls_back_to_a_different_route_on_build_failure() {
+        let mut pool = Some((OutboundRoute::Direct, 1));
+        let route = OutboundRoute::Explicit("http://proxy.test:8080".into());
+        assert_eq!(cached_client(&mut pool, route.clone(), |_| None), None);
+        assert_eq!(cached_client(&mut pool, route, |_| Some(2)), Some(2));
+    }
+
+    #[test]
+    fn upload_client_excludes_third_party_and_lab_urls() {
+        for url in [
+            "https://example.org/v1/responses",
+            "https://csmy.fun.example.org/v1/responses",
+            "https://csmy.fun:8443/v1/responses",
+            "http://127.0.0.1:8090/v1/responses",
+            "http://[::1]:8090/v1/responses",
+            "http://localhost:8090/v1/responses",
+        ] {
+            assert!(client_for(url).is_none());
+        }
+    }
 
     fn synthetic_body(size: usize) -> Vec<u8> {
         let mut body = br#"{"input":""#.to_vec();

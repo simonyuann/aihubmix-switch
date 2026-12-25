@@ -27,7 +27,7 @@ export interface DetectedProxy {
 /**
  * 获取全局代理 URL
  *
- * @returns 代理 URL，null 表示未配置（直连）
+ * @returns 代理 URL，null 表示未手动指定出站代理
  */
 export async function getGlobalProxyUrl(): Promise<string | null> {
   return invoke<string | null>("get_global_proxy_url");
@@ -37,7 +37,7 @@ export async function getGlobalProxyUrl(): Promise<string | null> {
  * 设置全局代理 URL
  *
  * @param url - 代理 URL（如 http://127.0.0.1:7890 或 socks5://127.0.0.1:1080）
- *              空字符串表示清除代理（直连）
+ *              空字符串清除手动代理，各服务按自己的代理设置连接
  */
 export async function setGlobalProxyUrl(url: string): Promise<void> {
   try {
@@ -95,7 +95,7 @@ export interface IpReport {
   locationError: DiagnosticError | null;
 }
 
-/** An empty URL follows AIHub Switch's system proxy behavior. */
+/** An empty URL lets the IP check use the system proxy independently of AIHub services. */
 export function diagnoseIp(url: string): Promise<IpReport> {
   return invoke<IpReport>("diagnose_ip", { url });
 }

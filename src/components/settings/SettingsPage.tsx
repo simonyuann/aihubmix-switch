@@ -58,6 +58,7 @@ import {
   SettingsBody,
   SettingsCard,
   SettingsRow,
+  SettingsSwitchRow,
 } from "@/components/settings/SettingsLayout";
 import { useSettings } from "@/hooks/useSettings";
 import { useImportExport } from "@/hooks/useImportExport";
@@ -569,6 +570,19 @@ export function SettingsPage({
 
   const renderSection = () => {
     if (!settings) return null;
+    const aihubProxySetting = (
+      <SettingsCard>
+        <SettingsSwitchRow
+          label={t("settings.globalProxy.aihubFollowSystemProxy")}
+          description={t("settings.globalProxy.aihubFollowSystemProxyHelp")}
+          checked={settings.aihubFollowSystemProxy ?? false}
+          onCheckedChange={(aihubFollowSystemProxy) =>
+            void handleAutoSave({ aihubFollowSystemProxy })
+          }
+        />
+      </SettingsCard>
+    );
+
     if (simple && tab === "clients") {
       return (
         <>
@@ -618,10 +632,15 @@ export function SettingsPage({
       return (
         <>
           {(!simple || tab === "general") && (
-            <AccountSettings
-              compact={simple}
-              onOpenApiManagement={onOpenApiManagement}
-            />
+            <>
+              <AccountSettings
+                compact={simple}
+                onOpenApiManagement={onOpenApiManagement}
+              />
+              <SettingsBlock title={t("settings.sections.network")}>
+                {aihubProxySetting}
+              </SettingsBlock>
+            </>
           )}
           <GeneralSection
             view={
@@ -668,6 +687,7 @@ export function SettingsPage({
               <div className="rounded-panel border border-border bg-surface p-5">
                 <GlobalProxySettings />
               </div>
+              {aihubProxySetting}
             </SettingsBlock>
             <IpDiagnostics />
           </>

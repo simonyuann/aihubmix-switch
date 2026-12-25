@@ -22,7 +22,7 @@ pub async fn diagnose_ip(url: String) -> Result<crate::services::ip_diagnostics:
 
 /// 获取全局代理 URL
 ///
-/// 返回当前配置的代理 URL，null 表示直连。
+/// 返回当前配置的代理 URL，null 表示按目标地址选路。
 #[tauri::command]
 pub async fn get_global_proxy_url(
     state: tauri::State<'_, AppState>,
@@ -41,7 +41,7 @@ pub async fn get_global_proxy_url(
 /// 设置全局代理 URL
 ///
 /// - 传入非空字符串：启用代理
-/// - 传入空字符串：清除代理（直连）
+/// - 传入空字符串：清除手动代理，恢复按目标地址选路
 ///
 /// 执行顺序：先验证 → 写 DB → 再应用
 /// 这样确保 DB 写失败时不会出现运行态与持久化不一致的问题
@@ -84,7 +84,7 @@ pub async fn set_global_proxy_url(
         "[GlobalProxy] [GP-009] Configuration updated: {}",
         url_opt
             .map(http_client::mask_url)
-            .unwrap_or_else(|| "direct connection".to_string())
+            .unwrap_or_else(|| "per-destination defaults".to_string())
     );
 
     Ok(())
@@ -93,7 +93,7 @@ pub async fn set_global_proxy_url(
 /// 按数据库里的全局代理重建运行态
 ///
 /// WebDAV / S3 下载、SQL 导入、备份恢复会整表替换 settings，运行态的代理要跟着新库走：
-/// 新库没配代理就切回直连。新库里的代理无效时同样切回直连（重启后启动流程也是直连），
+/// 新库没有有效的手动代理时恢复按目标地址选路，
 /// 错误交给调用方作为导入后的警告。
 pub(crate) fn reload_global_proxy_from_db(db: &Database) -> Result<(), String> {
     let _update = PROXY_UPDATE
@@ -131,8 +131,11 @@ pub async fn test_proxy_url(url: String) -> Result<ProxyTestResult, String> {
 
     let start = Instant::now();
 
-    let client = http_client::platform_client(Some(&url), std::time::Duration::from_secs(10))
-        .map_err(|_| "代理配置无效")?;
+    let client = http_client::platform_client_for_route(
+        &http_client::OutboundRoute::Explicit(url.clone()),
+        std::time::Duration::from_secs(10),
+    )
+    .map_err(|_| "代理配置无效")?;
     let result = crate::aihubmix::public_settings(&client, crate::aihubmix::DEFAULT_BASE).await;
     Ok(ProxyTestResult {
         success: result.is_ok(),

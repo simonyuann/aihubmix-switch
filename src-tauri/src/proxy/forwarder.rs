@@ -2893,7 +2893,7 @@ impl RequestForwarder {
         }
 
         // 检查响应状态
-        let status = response.status();
+        let status = checked_model_status(method, &url, &response)?;
         if (status.is_client_error() || status.is_server_error())
             && crate::product_policy::own_url(&url)
         {
@@ -3016,6 +3016,23 @@ impl RequestForwarder {
             _ => ErrorCategory::NonRetryable,
         }
     }
+}
+
+fn checked_model_status(
+    method: &http::Method,
+    url: &str,
+    response: &ProxyResponse,
+) -> Result<http::StatusCode, ProxyError> {
+    let status = response.status();
+    // A blocked AIHub redirect must not replay a POST via provider failover.
+    // Stop before reading the redirect body or exposing its Location.
+    if status.is_redirection()
+        && method == http::Method::POST
+        && crate::product_policy::own_url(url)
+    {
+        return Err(ProxyError::DeliveryUnknown);
+    }
+    Ok(status)
 }
 
 /// 选了上游流式模式的对话请求实际发出的协议，决定成功响应怎么还原。

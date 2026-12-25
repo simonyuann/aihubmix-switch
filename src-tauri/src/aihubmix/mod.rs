@@ -26,6 +26,15 @@ impl Default for Platform {
         }
     }
 }
+fn ensure_backend(slot: &mut Option<service::Backend>) -> Result<&mut service::Backend, String> {
+    if slot.is_none() {
+        *slot = Some(service::Backend::new(store::Store::load(
+            crate::config::get_app_config_dir().join("platform"),
+        )?)?);
+    }
+    slot.as_mut().ok_or("平台服务未初始化".into())
+}
+
 pub fn legacy_dir() -> std::path::PathBuf {
     dirs::data_dir()
         .unwrap_or_else(crate::config::get_app_config_dir)
@@ -44,46 +53,49 @@ pub async fn aihubmix_dispatch(
             crate::proxy::http_client::is_proxy_enabled()
         ));
     }
+    // Login recovery is deliberately limited to this device-local option.
+    // The full settings writer remains unavailable without a session.
+    if command == "auth-set-follow-system" {
+        let enabled = payload
+            .as_ref()
+            .and_then(|v| v["enabled"].as_bool())
+            .ok_or("请选择网络连接方式")?;
+        crate::settings::mutate_settings(|s| s.aihub_follow_system_proxy = enabled)
+            .map_err(|_| "网络设置保存失败")?;
+        if enabled {
+            crate::proxy::http_client::refresh_system_proxy();
+        }
+        return Ok(Value::Null);
+    }
     if command == "auth-reset-proxy" {
         crate::commands::set_global_proxy_url(app_state, String::new()).await?;
         return Ok(Value::Null);
     }
     let mut guard = state.backend.lock().await;
-    if guard.is_none() {
-        *guard = Some(service::Backend::new(store::Store::load(
-            crate::config::get_app_config_dir().join("platform"),
-        )?)?);
-    }
-    let backend = guard.as_mut().ok_or("平台服务未初始化")?;
-    backend.sync_proxy()?;
+    let backend = ensure_backend(&mut guard)?;
     if matches!(
         command.as_str(),
         "auth-settings" | "registration-diagnostics"
     ) {
-        let base = backend.store.settings.relay_base_url.clone();
+        // An explicit network diagnostic also refreshes the system snapshot
+        // used by upload and model pools. Do not send any model requests here.
+        if command == "registration-diagnostics"
+            && matches!(
+                crate::proxy::http_client::route_for_url(&backend.store.settings.relay_base_url),
+                crate::proxy::http_client::OutboundRoute::System(_)
+            )
+        {
+            crate::proxy::http_client::refresh_system_proxy();
+        }
+        let (base, client, route) = backend.settings_connection()?;
         let owner = backend
             .store
             .settings
             .account
             .user_id
             .filter(|_| backend.store.settings.account.logged_in);
-        // The OS proxy may have changed after a network switch. reqwest snapshots
-        // system settings when constructing a client.
-        let manual = crate::proxy::http_client::is_proxy_enabled();
-        if !manual {
-            backend.client = crate::proxy::http_client::platform_client(
-                None,
-                std::time::Duration::from_secs(30),
-            )?;
-        }
-        let client = backend.client.clone();
         drop(guard);
         if command == "registration-diagnostics" {
-            let route = if manual {
-                "应用指定代理"
-            } else {
-                "系统网络设置"
-            };
             let (auth, models) = tokio::join!(
                 service::diagnostic_probe(&client, &base, "/api/v1/settings/public"),
                 service::diagnostic_probe(&client, &base, "/v1/models")
@@ -254,7 +266,7 @@ pub async fn aihubmix_dispatch(
         account["logoutNotice"] = serde_json::json!(format!("{warning}已解绑 Gemini CLI 的平台 Key。若有已打开的 Gemini 会话，请关闭后再使用新账号。"));
     }
     if result.is_ok() && matches!(command.as_str(), "login" | "register" | "session") {
-        if let Some(backend) = guard.as_ref() {
+        if let Some(backend) = guard.as_mut() {
             let settings = &backend.store.settings;
             if let Some(user) = settings
                 .account
@@ -264,9 +276,13 @@ pub async fn aihubmix_dispatch(
                 let online = result
                     .as_ref()
                     .is_ok_and(|value| value["sessionOffline"] != true);
-                let client = (online
-                    && crate::product_policy::is_platform_origin(&settings.relay_base_url))
-                .then(|| backend.client.clone());
+                let client = if online
+                    && crate::product_policy::is_platform_origin(&settings.relay_base_url)
+                {
+                    backend.sync_proxy(DEFAULT_BASE, false).ok().cloned()
+                } else {
+                    None
+                };
                 migrate_codex_for_user(app_state.inner().clone(), user, client);
             }
         }

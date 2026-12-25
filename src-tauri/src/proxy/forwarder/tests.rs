@@ -487,6 +487,44 @@ async fn copilot_auto_forwarding_pairs_model_and_session_and_recovers_from_401s(
     server.abort();
 }
 
+#[tokio::test]
+async fn pooled_post_disconnect_after_receipt_is_delivery_unknown_without_replay() {
+    use crate::proxy::upstream_pool::test_support::TestServer;
+
+    let _ = rustls::crypto::ring::default_provider().install_default();
+    let forwarder = test_forwarder(Duration::from_secs(30), Duration::from_secs(30));
+    for streaming in [false, true] {
+        // Capture the complete body, then close without writing response headers.
+        let peer = TestServer::start_script(|_| None).await;
+        let result = tokio::time::timeout(
+            Duration::from_secs(5),
+            forwarder.send_upstream(
+                &peer.url(),
+                "local upstream",
+                &http::Method::POST,
+                HeaderMap::new(),
+                &http::Extensions::new(),
+                b"{}".to_vec(),
+                streaming,
+                false, // pooled reqwest
+                None,
+            ),
+        )
+        .await
+        .expect("disconnect must be detected before the request timeout");
+
+        let requests = peer.requests();
+        assert_eq!(requests.len(), 1, "streaming={streaming}");
+        assert!(requests[0].starts_with(b"POST /v1/messages HTTP/"));
+        assert!(requests[0].ends_with(b"\r\n\r\n{}"));
+        let error = result.err().expect("peer closed without a response");
+        assert!(
+            matches!(error, ProxyError::DeliveryUnknown),
+            "streaming={streaming}: {error:?}"
+        );
+    }
+}
+
 /// 流式请求在 hyper 路径上必须用 `streaming_first_byte_timeout` 等响应头，
 /// 不能沿用非流式超时：否则 Claude 供应商会卡到 10 分钟才触发故障转移。
 #[tokio::test]
@@ -1450,6 +1488,51 @@ fn codex_anthropic_cache_is_default_on_but_honors_sub_switch() {
     });
     assert!(disabled.enabled);
     assert!(!disabled.cache_injection);
+}
+
+#[tokio::test]
+async fn aihub_post_redirects_stop_failover_without_exposing_redirect_details() {
+    let forwarder = test_forwarder(Duration::ZERO, Duration::ZERO);
+    let provider = test_provider_with_type(None);
+    let mut headers = HeaderMap::new();
+    headers.insert(
+        http::header::LOCATION,
+        HeaderValue::from_static("https://example.org/?token=private-location"),
+    );
+    for code in [300, 301, 302, 303, 307, 308, 399] {
+        let status = StatusCode::from_u16(code).unwrap();
+        let response =
+            ProxyResponse::buffered(status, headers.clone(), Bytes::from_static(b"private-body"));
+        for url in [
+            "https://csmy.fun/v1/responses",
+            "https://csmy.fun:23457/v1/messages",
+        ] {
+            let err = checked_model_status(&http::Method::POST, url, &response).unwrap_err();
+            assert!(matches!(err, ProxyError::DeliveryUnknown));
+            assert!(!err.to_string().contains("private-"));
+            assert_eq!(
+                forwarder.categorize_proxy_error(&err, &provider),
+                ErrorCategory::NonRetryable
+            );
+            assert_eq!(
+                checked_model_status(&http::Method::GET, url, &response).unwrap(),
+                status
+            );
+        }
+        let external = "https://csmy.fun.example.org/v1/responses";
+        assert_eq!(
+            checked_model_status(&http::Method::POST, external, &response).unwrap(),
+            status
+        );
+        let deadline = tokio::time::Instant::now() + Duration::from_secs(1);
+        let err = upstream_error(response, None, deadline, &http::Method::POST)
+            .await
+            .unwrap();
+        assert_eq!(
+            forwarder.categorize_proxy_error(&err, &provider),
+            ErrorCategory::Retryable
+        );
+    }
 }
 
 #[test]
@@ -6649,6 +6732,42 @@ mod system_proxy_quit {
             matches!(&error, ProxyError::ForwardFailed(_)),
             "request must not bypass the explicit proxy: {error:?}"
         );
+        assert_eq!(http_client::generation(), generation);
+    }
+
+    #[tokio::test]
+    #[serial_test::serial]
+    async fn explicit_proxy_rejecting_https_connect_never_falls_back_to_direct() {
+        use crate::proxy::upstream_pool::test_support::{AfterReply, Reply, TestServer};
+
+        let _ = rustls::crypto::ring::default_provider().install_default();
+        let _env = SystemProxyEnv::enter();
+        let origin = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = origin.local_addr().unwrap();
+        let url = non_loopback_url(&format!("https://{addr}"));
+        let proxy = TestServer::start(|_| Reply {
+            status_line: "HTTP/1.1 502 Bad Gateway",
+            after: AfterReply::Close,
+            ..Reply::fixed(Vec::new())
+        })
+        .await;
+        let proxy_url = format!("http://127.0.0.1:{}", proxy.port());
+        http_client::apply_proxy(Some(&proxy_url)).expect("apply local explicit proxy");
+        let generation = http_client::generation();
+        let forwarder = test_forwarder(Duration::from_secs(5), Duration::from_secs(5));
+
+        // Even a direct TLS handshake that ultimately fails would violate the route.
+        let result = tokio::select! {
+            biased;
+            _ = origin.accept() => panic!("HTTPS connection bypassed the explicit proxy"),
+            result = send(&forwarder, &url, false) => result,
+        };
+        let requests = proxy.requests();
+        assert_eq!(requests.len(), 1);
+        let connect = format!("CONNECT 0.0.0.0:{} HTTP/", addr.port());
+        assert!(requests[0].starts_with(connect.as_bytes()));
+        let error = result.err().expect("CONNECT was rejected");
+        assert!(matches!(error, ProxyError::ForwardFailed(_)), "{error:?}");
         assert_eq!(http_client::generation(), generation);
     }
 }

@@ -548,6 +548,9 @@ pub struct AppSettings {
     /// Explicit device-local opt-in to the complete CC provider workspace.
     #[serde(default)]
     pub enable_other_providers: bool,
+    /// Apply the system proxy to AIHub endpoints when no proxy is set in the app.
+    #[serde(default)]
+    pub aihub_follow_system_proxy: bool,
     // ===== 设备级 UI 设置 =====
     #[serde(default = "default_show_in_tray")]
     pub show_in_tray: bool,
@@ -885,6 +888,7 @@ impl Default for AppSettings {
         Self {
             codex_desktop_cli_path: None,
             enable_other_providers: false,
+            aihub_follow_system_proxy: false,
             show_in_tray: true,
             minimize_to_tray_on_close: true,
             use_app_window_controls: false,
@@ -1305,6 +1309,10 @@ pub(crate) fn resolve_override_path(raw: &str) -> PathBuf {
     }
 
     PathBuf::from(raw)
+}
+
+pub(crate) fn aihub_follow_system_proxy() -> bool {
+    read_settings().aihub_follow_system_proxy
 }
 
 pub fn get_settings() -> AppSettings {
@@ -2339,6 +2347,20 @@ mod tests {
         assert_eq!(
             resolve_override_path(r"~\pi\agent"),
             temp.path().join("pi").join("agent")
+        );
+    }
+
+    #[test]
+    fn aihub_system_proxy_defaults_off_and_survives_round_trip() {
+        assert!(!AppSettings::default().aihub_follow_system_proxy);
+        let old: AppSettings = serde_json::from_str("{}").unwrap();
+        assert!(!old.aihub_follow_system_proxy);
+        let enabled: AppSettings =
+            serde_json::from_str(r#"{"aihubFollowSystemProxy":true}"#).unwrap();
+        assert!(enabled.aihub_follow_system_proxy);
+        assert_eq!(
+            serde_json::to_value(enabled).unwrap()["aihubFollowSystemProxy"],
+            true
         );
     }
 

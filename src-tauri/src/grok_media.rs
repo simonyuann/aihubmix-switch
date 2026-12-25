@@ -435,8 +435,24 @@ impl Server {
             )
             .optional()
             .map_err(|_| UNAVAILABLE)?;
+        // This is a standalone MCP process. Its desktop proxy state is not initialized.
+        let follow_system = read_json(&self.device.join("settings.json"))?
+            ["aihubFollowSystemProxy"]
+            .as_bool()
+            .unwrap_or(false);
+        // Map the legacy media hostname only for route selection, never for the request.
+        let routing_base =
+            current
+                .base
+                .replacen("https://sub2api.csmy.fun/", "https://csmy.fun/", 1);
+        let route = crate::proxy::http_client::OutboundRoute::resolve(
+            &routing_base,
+            proxy,
+            0,
+            follow_system,
+        );
         let client =
-            crate::proxy::http_client::platform_client(proxy.as_deref(), Duration::from_secs(120))
+            crate::proxy::http_client::platform_client_for_route(&route, Duration::from_secs(120))
                 .map_err(|_| "代理配置无效")?;
         let response = request(&client, &current, &endpoint, body).await?;
         if response.to_string().contains(&current.key) {

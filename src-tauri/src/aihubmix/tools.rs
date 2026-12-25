@@ -979,7 +979,6 @@ mod tests {
         let tmp = tempfile::tempdir().unwrap();
         let mut backend =
             Backend::new(super::super::store::Store::for_test(tmp.path().into())).unwrap();
-        backend.client = reqwest::Client::builder().no_proxy().build().unwrap();
         backend.store.settings.account = Account {
             logged_in: true,
             user_id: Some(42),

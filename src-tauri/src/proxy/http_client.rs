@@ -111,7 +111,7 @@ pub(crate) fn get_proxy_port() -> u16 {
 ///
 /// # Arguments
 /// * `proxy_url` - 代理 URL，如 `http://127.0.0.1:7890` 或 `socks5://127.0.0.1:1080`
-///   传入 None 或空字符串表示直连
+///   传入 None 或空字符串表示按目标地址使用默认策略
 pub fn init(proxy_url: Option<&str>) -> Result<(), String> {
     apply_proxy(proxy_url)
 }
@@ -122,7 +122,7 @@ pub fn init(proxy_url: Option<&str>) -> Result<(), String> {
 /// 用于在持久化之前验证配置的有效性。
 ///
 /// # Arguments
-/// * `proxy_url` - 代理 URL，None 或空字符串表示直连
+/// * `proxy_url` - 代理 URL，None 或空字符串表示按目标地址使用默认策略
 ///
 /// # Returns
 /// 验证成功返回 Ok(())，失败返回错误信息
@@ -139,7 +139,7 @@ pub fn validate_proxy(proxy_url: Option<&str>) -> Result<(), String> {
 /// 应在 validate_proxy 成功后调用。
 ///
 /// # Arguments
-/// * `proxy_url` - 代理 URL，None 或空字符串表示直连
+/// * `proxy_url` - 代理 URL，None 或空字符串表示按目标地址使用默认策略
 pub fn apply_proxy(proxy_url: Option<&str>) -> Result<(), String> {
     let effective_url = proxy_url.filter(|s| !s.trim().is_empty());
     let client = build_client(effective_url)?;
@@ -162,7 +162,7 @@ pub fn apply_proxy(proxy_url: Option<&str>) -> Result<(), String> {
         "[GlobalProxy] Applied: {}",
         effective_url
             .map(mask_url)
-            .unwrap_or_else(|| "direct connection".to_string())
+            .unwrap_or_else(|| "per-destination defaults".to_string())
     );
 
     Ok(())
@@ -209,6 +209,14 @@ pub(crate) fn adopt_system_proxy_candidate(candidate: Client, generation: u64) {
     log::info!("[GlobalProxy] [GP-011] System proxy changed, rebuilt client for the current one");
 }
 
+/// Reqwest snapshots the system configuration when building a pool. Refresh
+/// it on opt-in, but never replace an explicit proxy set concurrently.
+pub(crate) fn refresh_system_proxy() {
+    if let Some((client, generation)) = system_proxy_candidate() {
+        adopt_system_proxy_candidate(client, generation);
+    }
+}
+
 /// 全局客户端的代际，每次替换递增
 #[cfg(test)]
 pub(crate) fn generation() -> u64 {
@@ -232,40 +240,117 @@ pub fn get() -> Client {
         .unwrap_or_else(fallback_client)
 }
 
-/// 按目标地址取客户端：本机地址直连，其余同 [`get`]
-///
-/// reqwest 不会自动绕开本机地址：配了全局代理时 `Proxy::all` 对所有目标生效，
-/// 跟随系统代理时也只认 `NO_PROXY` 环境变量（macOS 不读「不使用代理的主机」）。
-/// 本机推理服务因此会被送进代理，代理不能代连本机时请求就失败。
+/// The explicit URL can contain credentials. Never derive Debug or log it.
+/// The generation invalidates per-feature pools when system proxy settings change.
+#[derive(Clone, PartialEq, Eq)]
+pub(crate) enum OutboundRoute {
+    Direct,
+    System(u64),
+    Explicit(String),
+}
+
+impl OutboundRoute {
+    pub(crate) fn resolve(
+        url: &str,
+        explicit: Option<String>,
+        generation: u64,
+        follow_system: bool,
+    ) -> Self {
+        if is_loopback_url(url) {
+            Self::Direct
+        } else if let Some(proxy) = explicit.filter(|p| !p.trim().is_empty()) {
+            Self::Explicit(proxy)
+        } else if !follow_system && crate::product_policy::own_url(url) {
+            Self::Direct
+        } else {
+            Self::System(generation)
+        }
+    }
+
+    pub(crate) fn label_zh(&self) -> &'static str {
+        match self {
+            Self::Direct => "直连",
+            Self::System(_) => "跟随系统代理",
+            Self::Explicit(_) => "应用指定代理",
+        }
+    }
+
+    pub(crate) fn proxy_url(&self) -> Option<&str> {
+        match self {
+            Self::Explicit(url) => Some(url),
+            _ => None,
+        }
+    }
+
+    fn build(&self, builder: reqwest::ClientBuilder) -> Result<Client, String> {
+        match self {
+            Self::Direct => builder
+                .no_proxy()
+                .build()
+                .map_err(|e| format!("Failed to build direct HTTP client: {e}")),
+            _ => build_client_from(builder, self.proxy_url()),
+        }
+    }
+}
+
+/// Read route and client from the same proxy generation. Never take the
+/// settings lock while holding the proxy state lock.
+fn route_snapshot(url: &str) -> (OutboundRoute, Option<Client>) {
+    let follow = crate::settings::aihub_follow_system_proxy();
+    let (explicit, generation, client) = {
+        let state = PROXY_STATE.read().unwrap_or_else(|p| p.into_inner());
+        (
+            state.proxy_url.clone(),
+            state.generation,
+            state.client.clone(),
+        )
+    };
+    (
+        OutboundRoute::resolve(url, explicit, generation, follow),
+        client,
+    )
+}
+
+pub(crate) fn route_for_url(url: &str) -> OutboundRoute {
+    route_snapshot(url).0
+}
+
 pub fn get_for_url(url: &str) -> Client {
-    if is_loopback_url(url) {
-        direct_client()
-    } else {
-        get()
-    }
+    // Existing infallible callers require a client. Never fall back to one
+    // that follows the system proxy for a destination marked direct.
+    upstream_for_url(url)
+        .expect("Failed to initialize HTTP client")
+        .1
 }
 
-/// 从同一份配置读取转发所需的代理 URL 和客户端。本机地址使用直连客户端。
-pub(crate) fn upstream_for_url(url: &str) -> (Option<String>, Client) {
-    if is_loopback_url(url) {
-        return (None, direct_client());
-    }
-    PROXY_STATE
-        .read()
-        .ok()
-        .and_then(|state| Some((state.proxy_url.clone(), state.client.clone()?)))
-        .unwrap_or_else(|| (None, fallback_client()))
+pub(crate) fn upstream_for_url(url: &str) -> Result<(OutboundRoute, Client), String> {
+    let (route, pooled) = route_snapshot(url);
+    let client = match route {
+        OutboundRoute::Direct if is_loopback_url(url) => {
+            pooled_direct_client(&DIRECT_CLIENT, base_builder)?
+        }
+        // Do not extend an origin-specific bypass to a redirect target.
+        OutboundRoute::Direct => direct_no_redirect_client()?,
+        _ => match pooled {
+            Some(client) => client,
+            None => build_client(route.proxy_url())?,
+        },
+    };
+    Ok((route, client))
 }
 
-fn direct_client() -> Client {
-    DIRECT_CLIENT
-        .get_or_init(|| {
-            base_builder().no_proxy().build().unwrap_or_else(|e| {
-                log::warn!("[GlobalProxy] Failed to build direct client: {e}");
-                Client::new()
-            })
-        })
-        .clone()
+fn pooled_direct_client(
+    pool: &OnceLock<Client>,
+    builder: impl FnOnce() -> reqwest::ClientBuilder,
+) -> Result<Client, String> {
+    if let Some(client) = pool.get() {
+        return Ok(client.clone());
+    }
+    let client = builder()
+        .no_proxy()
+        .build()
+        .map_err(|e| format!("Failed to build direct HTTP client: {e}"))?;
+    Ok(pool.get_or_init(|| client).clone())
 }
 
 /// 地址的主机是不是本机：`localhost`、`*.localhost`、`127.0.0.0/8`、`::1`
@@ -297,7 +382,7 @@ fn host_is_loopback(host: &str) -> bool {
 
 /// 获取当前代理 URL
 ///
-/// 返回当前配置的代理 URL，None 表示直连。
+/// 返回当前配置的手动代理 URL，None 表示按目标地址选路。
 pub fn get_current_proxy_url() -> Option<String> {
     PROXY_STATE
         .read()
@@ -375,16 +460,9 @@ fn get_or_init_secondary(slot: SecondarySlot) -> Result<Client, String> {
 }
 
 fn direct_no_redirect_client() -> Result<Client, String> {
-    if let Some(client) = DIRECT_NO_REDIRECT_CLIENT.get() {
-        return Ok(client.clone());
-    }
-    let client = base_builder()
-        .no_proxy()
-        .redirect(reqwest::redirect::Policy::none())
-        .build()
-        .map_err(|e| format!("Failed to build HTTP client: {e}"))?;
-    let _ = DIRECT_NO_REDIRECT_CLIENT.set(client.clone());
-    Ok(DIRECT_NO_REDIRECT_CLIENT.get().cloned().unwrap_or(client))
+    pooled_direct_client(&DIRECT_NO_REDIRECT_CLIENT, || {
+        base_builder().redirect(reqwest::redirect::Policy::none())
+    })
 }
 
 /// 不跟随重定向的客户端，代理设置与全局客户端一致。带自定义凭据请求头（如 `x-dsh-auth-token`）
@@ -415,21 +493,19 @@ pub(crate) fn no_redirect_with_proxy(
     )
 }
 
-/// 用调用方自己的参数建客户端，代理规则同 [`get_for_url`]：本机地址直连，其余走设置里的
-/// 全局代理，没配时跟随系统代理。
+/// Apply the same destination policy to one-off and pooled clients.
 pub(crate) fn build_for_url(builder: reqwest::ClientBuilder, url: &str) -> Result<Client, String> {
-    if is_loopback_url(url) {
-        return builder
-            .no_proxy()
-            .build()
-            .map_err(|e| format!("Failed to build HTTP client: {e}"));
-    }
-    build_client_from(builder, get_current_proxy_url().as_deref())
+    let route = route_for_url(url);
+    let builder = if crate::product_policy::own_url(url) {
+        builder.redirect(reqwest::redirect::Policy::none())
+    } else {
+        builder
+    };
+    route.build(builder)
 }
 
-/// 不跟随重定向、按目标地址选代理的客户端：本机地址直连，其余同 [`no_redirect`]。
 pub fn no_redirect_for_url(url: &str) -> Result<Client, String> {
-    if is_loopback_url(url) {
+    if route_for_url(url) == OutboundRoute::Direct {
         direct_no_redirect_client()
     } else {
         no_redirect()
@@ -438,7 +514,20 @@ pub fn no_redirect_for_url(url: &str) -> Result<Client, String> {
 
 /// 构建 HTTP 客户端
 fn build_client(proxy_url: Option<&str>) -> Result<Client, String> {
-    build_client_from(base_builder(), proxy_url)
+    // Keep the original redirect policy for other providers. AIHub model
+    // requests carry credentials and must never be replayed by a 307 or 308.
+    let redirect = reqwest::redirect::Policy::custom(|attempt| {
+        if attempt
+            .previous()
+            .last()
+            .is_some_and(|url| crate::product_policy::own_url(url.as_str()))
+        {
+            attempt.stop()
+        } else {
+            reqwest::redirect::Policy::default().redirect(attempt)
+        }
+    });
+    build_client_from(base_builder().redirect(redirect), proxy_url)
 }
 
 fn build_client_from(
@@ -653,6 +742,112 @@ mod tests {
     use crate::proxy::error::{classify_reqwest_error, NetworkErrorKind};
 
     #[test]
+    fn aihub_route_policy_is_destination_scoped() {
+        use OutboundRoute::{Direct, Explicit, System};
+        let proxy = || "http://user:secret@127.0.0.1:1081".to_owned();
+        for url in [
+            "https://csmy.fun",
+            "https://csmy.fun:443/v1/responses",
+            "https://csmy.fun:23457/v1/sub2api/upload",
+            "https://csmy.fun/api/v1/auth/login",
+        ] {
+            assert!(OutboundRoute::resolve(url, None, 7, false) == Direct);
+            assert!(OutboundRoute::resolve(url, Some(" ".into()), 7, false) == Direct);
+            assert!(OutboundRoute::resolve(url, None, 7, true) == System(7));
+            for follow in [false, true] {
+                let route = OutboundRoute::resolve(url, Some(proxy()), 7, follow);
+                assert!(route == Explicit(proxy()));
+                assert!(!route.label_zh().contains("secret"));
+            }
+        }
+        for url in [
+            "https://csmy.fun.invalid/v1",
+            "https://dl.csmy.fun/",
+            "https://other.example/",
+            "http://csmy.fun/",
+            "https://csmy.fun:444/",
+            "https://user@csmy.fun/",
+            "https://csmy.fun@untrusted.example/",
+            "https://csmy.fun/#fragment",
+            "invalid",
+        ] {
+            assert!(OutboundRoute::resolve(url, None, 7, false) == System(7));
+            assert!(OutboundRoute::resolve(url, Some(proxy()), 7, false) == Explicit(proxy()));
+        }
+        for url in [
+            "http://127.0.0.1:15721",
+            "http://[::1]/",
+            "http://localhost/",
+        ] {
+            assert!(OutboundRoute::resolve(url, Some(proxy()), 7, true) == Direct);
+        }
+    }
+
+    #[tokio::test]
+    #[serial_test::serial]
+    async fn aihub_direct_skips_a_dead_system_proxy_but_respects_explicit_and_opt_in_routes() {
+        let _home = crate::test_support::TestHome::new();
+        let env = test_support::SystemProxyEnv::enter();
+        let dead_proxy = "http://127.0.0.1:1";
+        let local = spawn_ok_server();
+        let target = "https://csmy.fun/v1/responses";
+        env.set(Some(dead_proxy));
+        apply_proxy(None).unwrap();
+        // Select by the real destination. Send every probe to a loopback fixture
+        // so this test cannot issue a model call or depend on public DNS.
+        let timeout = Duration::from_secs(3);
+        let (route, forward) = upstream_for_url(target).unwrap();
+        assert!(route == OutboundRoute::Direct);
+        for client in [
+            forward,
+            no_redirect_for_url(target).unwrap(),
+            build_for_url(Client::builder(), target).unwrap(),
+            platform_client_for_route(&route, timeout).unwrap(),
+        ] {
+            let response = client.get(&local).timeout(timeout).send().await.unwrap();
+            assert_eq!(response.status(), reqwest::StatusCode::OK);
+        }
+        // Use a new listening fixture to distinguish a refused proxy from an
+        // exhausted server. A failed explicit proxy must not fall back to direct.
+        let local = spawn_ok_server();
+        crate::settings::mutate_settings(|s| s.aihub_follow_system_proxy = true).unwrap();
+        let (opt_in, following) = upstream_for_url(target).unwrap();
+        assert!(opt_in == OutboundRoute::System(generation()));
+        let system = platform_client_for_route(&opt_in, timeout).unwrap();
+        crate::settings::mutate_settings(|s| s.aihub_follow_system_proxy = false).unwrap();
+        assert!(route_for_url(target) == OutboundRoute::Direct);
+        let external = get_for_url("https://third-party.example/v1/responses");
+        env.set(None);
+        apply_proxy(Some(dead_proxy)).unwrap();
+        let (manual_route, manual) = upstream_for_url(target).unwrap();
+        assert_eq!(manual_route.proxy_url(), Some(dead_proxy));
+        for client in [
+            following,
+            system,
+            external,
+            manual,
+            platform_client_for_route(&manual_route, timeout).unwrap(),
+        ] {
+            let error = client
+                .get(&local)
+                .timeout(timeout)
+                .send()
+                .await
+                .unwrap_err();
+            assert!(error.is_connect());
+            assert_eq!(classify_reqwest_error(&error), NetworkErrorKind::Refused);
+        }
+        apply_proxy(None).unwrap();
+        let response = get_for_url(target)
+            .get(local)
+            .timeout(timeout)
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(response.status(), reqwest::StatusCode::OK);
+    }
+
+    #[test]
     fn test_mask_url() {
         assert_eq!(mask_url("http://127.0.0.1:7890"), "http://127.0.0.1:7890");
         assert_eq!(
@@ -726,8 +921,8 @@ mod tests {
             .is_err());
         // 本机地址选到的直连客户端不受代理影响
         assert!(is_loopback_url(&url));
-        let (proxy_url, client) = upstream_for_url(&url);
-        assert!(proxy_url.is_none());
+        let (route, client) = upstream_for_url(&url).unwrap();
+        assert!(route == OutboundRoute::Direct);
         let resp = client
             .get(&url)
             .timeout(Duration::from_secs(5))
@@ -1014,18 +1209,6 @@ mod tests {
     }
 }
 
-pub fn proxy_url_for(url: &str) -> Option<String> {
-    upstream_proxy_for(url, get_current_proxy_url())
-}
-
-fn upstream_proxy_for(url: &str, current: Option<String>) -> Option<String> {
-    if is_loopback_url(url) {
-        None
-    } else {
-        current
-    }
-}
-
 pub fn is_proxy_enabled() -> bool {
     get_current_proxy_url().is_some()
 }
@@ -1042,16 +1225,15 @@ pub(crate) fn range_client() -> Result<Client, String> {
     )
 }
 
-pub(crate) fn platform_client(
-    proxy_url: Option<&str>,
+pub(crate) fn platform_client_for_route(
+    route: &OutboundRoute,
     timeout: Duration,
 ) -> Result<Client, String> {
-    build_client_from(
+    route.build(
         Client::builder()
             .timeout(timeout)
             .connect_timeout(Duration::from_secs(8))
             .redirect(reqwest::redirect::Policy::none())
             .retry(reqwest::retry::never()),
-        proxy_url,
     )
 }

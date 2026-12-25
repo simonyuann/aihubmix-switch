@@ -73,6 +73,7 @@ describe("useSettingsForm Hook", () => {
     expect(onCommit).toHaveBeenNthCalledWith(
       1,
       expect.objectContaining({
+        aihubFollowSystemProxy: false,
         showInTray: true,
         minimizeToTrayOnClose: true,
         enableClaudePluginIntegration: false,

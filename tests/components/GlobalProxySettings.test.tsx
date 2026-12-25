@@ -63,7 +63,7 @@ describe("GlobalProxySettings", () => {
     expect(mutateAsyncMock).toHaveBeenCalledWith("http://localhost:8080");
   });
 
-  it("clears proxy URL when clear button is clicked", async () => {
+  it("clears only the draft until Save removes the manual proxy", async () => {
     render(<GlobalProxySettings />);
 
     const urlInput = screen.getByPlaceholderText(
@@ -80,5 +80,8 @@ describe("GlobalProxySettings", () => {
     fireEvent.click(clearButton);
 
     expect(urlInput).toHaveValue("");
+    expect(mutateAsyncMock).not.toHaveBeenCalled();
+    fireEvent.click(screen.getByRole("button", { name: "common.save" }));
+    await waitFor(() => expect(mutateAsyncMock).toHaveBeenCalledWith(""));
   });
 });

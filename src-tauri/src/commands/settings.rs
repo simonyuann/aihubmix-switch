@@ -162,6 +162,9 @@ pub async fn save_settings(
         (previous, merged)
     })
     .map_err(|e| e.to_string())?;
+    if merged.aihub_follow_system_proxy && !existing.aihub_follow_system_proxy {
+        crate::proxy::http_client::refresh_system_proxy();
+    }
     let providers_mode_changed = merged.enable_other_providers != existing.enable_other_providers;
     let unify_codex_changed =
         merged.unify_codex_session_history != existing.unify_codex_session_history;

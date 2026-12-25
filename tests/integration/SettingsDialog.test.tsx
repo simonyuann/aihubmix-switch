@@ -108,6 +108,65 @@ afterEach(() => {
 });
 
 describe("SettingsPage integration", () => {
+  it("saves the AIHub proxy preference from simple General and reuses it in Network", async () => {
+    const name = "settings.globalProxy.aihubFollowSystemProxy";
+    setAdvancedInterface(false);
+    setSettings({
+      aihubFollowSystemProxy: undefined,
+      enableOtherProviders: false,
+      enableLocalProxy: true,
+    });
+    const general = renderDialog({ section: "general" });
+    const toggle = await screen.findByRole("switch", { name });
+    expect(toggle).not.toBeChecked();
+    expect(screen.getByText(`${name}Help`)).toBeVisible();
+    expect(getSettings().aihubFollowSystemProxy).toBeUndefined();
+    fireEvent.click(toggle);
+    await waitFor(() =>
+      expect(getSettings().aihubFollowSystemProxy).toBe(true),
+    );
+    expect(getSettings()).toMatchObject({
+      enableOtherProviders: false,
+      enableLocalProxy: true,
+    });
+    general.unmount();
+
+    setAdvancedInterface(true);
+    const advanced = renderDialog({ section: "general" });
+    expect(await screen.findByRole("switch", { name })).toBeChecked();
+    advanced.unmount();
+
+    setSettings({ enableOtherProviders: true });
+    const saveProxy = vi.fn();
+    server.use(
+      http.post("http://tauri.local/get_global_proxy_url", () =>
+        HttpResponse.json("http://proxy.example:8080"),
+      ),
+      http.post("http://tauri.local/set_global_proxy_url", () => {
+        saveProxy();
+        return HttpResponse.json(null);
+      }),
+    );
+    const network = renderDialog({ section: "network" });
+    const address = await screen.findByDisplayValue(
+      "http://proxy.example:8080/",
+    );
+    const savedToggle = screen.getByRole("switch", { name });
+    expect(savedToggle).toBeChecked();
+    fireEvent.change(address, {
+      target: { value: "http://draft.example:8081" },
+    });
+    fireEvent.click(savedToggle);
+    await waitFor(() =>
+      expect(getSettings().aihubFollowSystemProxy).toBe(false),
+    );
+    expect(saveProxy).not.toHaveBeenCalled();
+    expect(address).toHaveValue("http://draft.example:8081");
+    expect(screen.getByRole("button", { name: "common.save" })).toBeEnabled();
+    network.unmount();
+    setAdvancedInterface(false);
+  });
+
   it.each([undefined, "/custom/codex"])(
     "shows the effective Codex directory on first opening client settings with override %s",
     async (override) => {

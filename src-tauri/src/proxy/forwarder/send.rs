@@ -53,24 +53,30 @@ impl RequestForwarder {
             .map(|at| at.saturating_duration_since(started))
             .unwrap_or(timeout);
 
-        // 获取全局代理 URL（上游是本机地址时直连，不送进代理）
-        let (upstream_proxy_url, client) = crate::proxy::http_client::upstream_for_url(url);
+        use crate::proxy::http_client::{self, OutboundRoute};
+        let (route, client) =
+            http_client::upstream_for_url(url).map_err(ProxyError::ForwardFailed)?;
+        let upstream_proxy_url = route.proxy_url();
+        let system_route = matches!(route, OutboundRoute::System(_));
 
         // SOCKS5 代理不支持 CONNECT 隧道，需要用 reqwest
         let is_socks_proxy = upstream_proxy_url
-            .as_deref()
             .map(|u| u.starts_with("socks5"))
             .unwrap_or(false);
 
         // 发送请求
-        Ok(if is_socks_proxy || !preserve_exact_header_case {
+        // The raw transport can use an explicit CONNECT proxy, but cannot
+        // discover the OS proxy selected for AIHub.
+        let system_aihub = system_route && crate::product_policy::own_url(url);
+        let use_pool = is_socks_proxy || system_aihub || !preserve_exact_header_case;
+        Ok(if use_pool {
             // OpenAI / Copilot / Codex 类后端不依赖原始 header 大小写；走 reqwest
             // 连接池，避免 raw TCP/TLS path 每次请求都重新握手。SOCKS5 也只能走 reqwest。
             log::debug!(
                 "[Forwarder] Using pooled reqwest client (preserve_exact_header_case={preserve_exact_header_case}, socks_proxy={is_socks_proxy})"
             );
             let body = bytes::Bytes::from(body_bytes);
-            // 最多发送两次。未配置显式代理时客户端按「跟随系统代理」构建，而系统代理只在
+            // 最多发送两次。仅在选中系统代理时允许刷新代理，而系统代理只在
             // 构建时解析一次：系统代理在运行期退出或换端口后，全局客户端还往旧端口连、
             // 立刻被拒。连接被拒就换一个按当前系统代理状态新建的候选客户端再试一次，重试
             // 成功才替换全局客户端；重试也被拒说明与系统代理无关，别的上游的连接池不受影响。
@@ -117,11 +123,16 @@ impl RequestForwarder {
                         // 截止时间已过就不再重试，保留原始连接错误
                         let deadline_passed =
                             effective_deadline.is_some_and(|at| at <= tokio::time::Instant::now());
-                        let candidate = if candidate_generation.is_none()
+                        let candidate = if system_route
+                            && candidate_generation.is_none()
                             && !deadline_passed
+                            && error.is_connect()
                             && is_stale_system_proxy_refusal(&error, url)
+                            && http_client::route_for_url(url) == route
                         {
-                            crate::proxy::http_client::system_proxy_candidate()
+                            http_client::system_proxy_candidate().filter(|(_, generation)| {
+                                route == OutboundRoute::System(*generation)
+                            })
                         } else {
                             None
                         };
@@ -157,7 +168,7 @@ impl RequestForwarder {
                 extensions.clone(),
                 body_bytes,
                 send_timeout,
-                upstream_proxy_url.as_deref(),
+                upstream_proxy_url,
             );
             if let Some(deadline) = effective_deadline {
                 tokio::time::timeout_at(deadline, send)

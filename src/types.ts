@@ -434,6 +434,8 @@ export interface FetchedExchangeRates {
 export interface Settings {
   /** 主动开启后显示 CC 完整供应商工作区，默认关闭。 */
   enableOtherProviders?: boolean;
+  /** 仅 AIHub 服务在未手动指定出站代理时跟随系统代理，默认关闭。 */
+  aihubFollowSystemProxy?: boolean;
   // ===== 设备级 UI 设置 =====
   // 是否在系统托盘（macOS 菜单栏）显示图标
   showInTray: boolean;

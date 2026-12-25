@@ -1,5 +1,6 @@
 import { useTranslation } from "react-i18next";
 import { useEffect, useRef, useState } from "react";
+import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { ArrowLeft, ArrowRight, Check, Loader2 } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
@@ -17,6 +18,17 @@ import logo from "@/assets/icons/aihubmix-a.png";
 import { friendlyError } from "./friendlyError";
 
 type Mode = "login" | "register" | "forgot";
+// Tauri rejects login with the exact strings from service.rs::network_stage.
+// A 401 may also mention the proxy, but is not a transport error.
+const loginNetworkErrors = new Set([
+  "域名解析失败",
+  "TLS 安全连接失败",
+  "无法建立连接（网络或代理）",
+  "连接平台超时",
+  "等待平台响应超时",
+  "读取平台响应失败",
+]);
+
 interface AuthSettings {
   registrationEnabled: boolean;
   emailVerifyEnabled: boolean;
@@ -28,13 +40,38 @@ interface AuthSettings {
 export function LoginPage() {
   const { t } = useTranslation();
   const session = useAccount();
-  const { data: windowSettings } = useSettingsQuery();
+  const client = useQueryClient();
+  const { data: windowSettings, isError: settingsError } = useSettingsQuery();
   const windowControls =
     isWindows() || (isLinux() && windowSettings?.useAppWindowControls);
   const [mode, setMode] = useState<Mode>("login");
   const [settings, setSettings] = useState<AuthSettings | null>(null);
   const [settingsAttempt, setSettingsAttempt] = useState(0);
   const [settingsLoading, setSettingsLoading] = useState(true);
+  const [loginNetworkFailed, setLoginNetworkFailed] = useState(false);
+  const connectionFailed = !settings && !settingsLoading;
+  const canChangeProxy = connectionFailed || loginNetworkFailed;
+  const [changingProxy, setChangingProxy] = useState(false);
+  const proxyCheck = useQuery({
+    queryKey: ["auth-proxy-enabled", settingsAttempt],
+    queryFn: () => dispatch<boolean>("auth-proxy-enabled"),
+    enabled: canChangeProxy,
+    networkMode: "always",
+    retry: false,
+    gcTime: 0,
+  });
+  const manualProxy =
+    proxyCheck.isSuccess && !proxyCheck.isFetching
+      ? proxyCheck.data
+      : undefined;
+  const proxyAction =
+    manualProxy === true
+      ? t("simple.auth.clearProxy")
+      : manualProxy === false && windowSettings && !settingsError
+        ? windowSettings.aihubFollowSystemProxy
+          ? t("simple.auth.useDirect")
+          : t("simple.auth.useSystemProxy")
+        : null;
   const settingsRequest = useRef<{
     attempt: number;
     request: Promise<AuthSettings>;
@@ -96,7 +133,6 @@ export function LoginPage() {
   useEffect(() => {
     active.current = true;
     let current = true;
-    setSettingsLoading(true);
     setSettings(null);
     setAccepted(false);
     setError("");
@@ -111,8 +147,7 @@ export function LoginPage() {
         if (current) setSettings(value);
       })
       .catch((e) => {
-        if (current)
-          setError(friendlyError(e, "连接平台失败，请检查网络后重试。"));
+        if (current) setError(friendlyError(e, ""));
       })
       .finally(() => {
         if (current) setSettingsLoading(false);
@@ -130,9 +165,43 @@ export function LoginPage() {
     );
     return () => clearTimeout(timer);
   }, [cooldown]);
+  function retrySettings() {
+    setLoginNetworkFailed(false);
+    setSettingsLoading(true);
+    setSettingsAttempt((value) => value + 1);
+  }
+
+  async function changeProxyAndRetry() {
+    if (gate.current || !canChangeProxy || !proxyAction) return;
+    gate.current = true;
+    setChangingProxy(true);
+    try {
+      if (manualProxy) {
+        await dispatch("auth-reset-proxy");
+        await Promise.all([
+          client.invalidateQueries({ queryKey: ["globalProxyUrl"] }),
+          client.invalidateQueries({ queryKey: ["upstreamProxyStatus"] }),
+        ]);
+      } else {
+        await dispatch("auth-set-follow-system", {
+          enabled: !windowSettings?.aihubFollowSystemProxy,
+        });
+      }
+      await client.invalidateQueries({ queryKey: ["settings"] });
+      // Retry only the public settings read. Authentication stays user-initiated.
+      if (active.current) retrySettings();
+    } catch {
+      if (active.current) setError(t("simple.auth.proxyChangeFailed"));
+    } finally {
+      gate.current = false;
+      if (active.current) setChangingProxy(false);
+    }
+  }
+
   function changeMode(next: Mode) {
     formEdited.current = true;
     setMode(next);
+    setLoginNetworkFailed(false);
     setError("");
     setNotice("");
     setPassword("");
@@ -163,6 +232,7 @@ export function LoginPage() {
     if (
       gate.current ||
       forgetting ||
+      settingsLoading ||
       !settings ||
       settings.captchaRequired ||
       (mode === "register" && !settings.registrationEnabled) ||
@@ -170,6 +240,7 @@ export function LoginPage() {
       (needsAgreement && !accepted)
     )
       return;
+    setLoginNetworkFailed(false);
     setError("");
     setNotice("");
     if (mode === "register" && password !== confirm) {
@@ -201,6 +272,12 @@ export function LoginPage() {
       }
     } catch (e) {
       if (active.current) {
+        if (
+          mode === "login" &&
+          typeof e === "string" &&
+          loginNetworkErrors.has(e)
+        )
+          setLoginNetworkFailed(true);
         const message = friendlyError(
           e,
           mode === "register"
@@ -234,6 +311,9 @@ export function LoginPage() {
       setBusy(false);
     }
   }
+  const displayedError =
+    error ||
+    (connectionFailed ? t("simple.auth.connectionFailed") : session.error);
   const title =
     mode === "login"
       ? t("simple.auth.loginTitle")
@@ -406,7 +486,9 @@ export function LoginPage() {
                   </label>
                   <button
                     type="button"
-                    disabled={busy || !settings?.passwordResetEnabled}
+                    disabled={
+                      busy || changingProxy || !settings?.passwordResetEnabled
+                    }
                     className="text-caption text-fg-2 hover:text-action disabled:opacity-40"
                     onClick={() => changeMode("forgot")}
                   >
@@ -445,6 +527,8 @@ export function LoginPage() {
                 disabled={
                   busy ||
                   sending ||
+                  changingProxy ||
+                  settingsLoading ||
                   forgetting ||
                   !settings ||
                   (needsAgreement && !accepted) ||
@@ -464,20 +548,38 @@ export function LoginPage() {
               </Button>
             </form>
           )}
-          {!settings && !settingsLoading && (
-            <Button
-              variant="ghost"
-              className="mt-4 w-full"
-              disabled={settingsLoading || busy || sending}
-              onClick={() => setSettingsAttempt((value) => value + 1)}
-            >
-              {t("simple.auth.reconnect")}
-            </Button>
-          )}
-          {(error || session.error) && (
+          {displayedError && (
             <p role="alert" className="mt-4 text-body text-destructive">
-              {error || session.error}
+              {displayedError}
             </p>
+          )}
+          {(connectionFailed || (loginNetworkFailed && proxyAction)) && (
+            <div className="mt-3 flex flex-wrap items-center gap-2">
+              {connectionFailed && (
+                <Button
+                  type="button"
+                  variant="ghost"
+                  disabled={busy || sending || changingProxy}
+                  onClick={retrySettings}
+                >
+                  {t("simple.auth.reconnect")}
+                </Button>
+              )}
+              {proxyAction && (
+                <Button
+                  type="button"
+                  variant="outline"
+                  className="h-auto min-h-control whitespace-normal py-1"
+                  disabled={busy || sending || changingProxy}
+                  onClick={() => void changeProxyAndRetry()}
+                >
+                  {changingProxy && (
+                    <Loader2 className="me-2 h-4 w-4 animate-spin" />
+                  )}
+                  {proxyAction}
+                </Button>
+              )}
+            </div>
           )}
           {error.includes("请先退出当前账号") && (
             <Button
@@ -503,7 +605,9 @@ export function LoginPage() {
                 type="button"
                 className="font-medium text-action disabled:opacity-40"
                 onClick={() => changeMode("register")}
-                disabled={busy || !settings?.registrationEnabled}
+                disabled={
+                  busy || changingProxy || !settings?.registrationEnabled
+                }
               >
                 {t("simple.auth.signup")}
               </button>

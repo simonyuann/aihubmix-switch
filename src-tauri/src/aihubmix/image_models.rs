@@ -41,7 +41,7 @@ fn selectable(model: &str) -> bool {
 
 pub(super) async fn dispatch(
     state: &AppState,
-    backend: &Backend,
+    backend: &mut Backend,
     expected_id: &str,
     user: i64,
     command: &str,
