@@ -3,6 +3,7 @@
 //! 提供使用量数据的聚合查询功能
 
 use crate::database::usage::dedup::{data_source_expr, effective_usage_log_filter_for_range};
+use crate::database::usage::logs::LogFilters;
 use crate::database::usage::pricing::{
     is_placeholder_pricing_model, PricingCatalog, PricingLookup, PricingScope,
 };
@@ -340,18 +341,6 @@ pub struct ModelStats {
     pub est_first_token_median_ms: Option<u64>,
 }
 
-/// 请求日志过滤器
-#[derive(Debug, Clone, Default, Deserialize)]
-#[serde(rename_all = "camelCase")]
-pub struct LogFilters {
-    pub app_type: Option<String>,
-    pub provider_name: Option<String>,
-    pub model: Option<String>,
-    pub status_code: Option<u16>,
-    pub start_date: Option<i64>,
-    pub end_date: Option<i64>,
-}
-
 /// 分页请求日志响应
 #[derive(Debug, Clone, Serialize)]
 #[serde(rename_all = "camelCase")]
@@ -664,67 +653,6 @@ impl UsageFilter<'_> {
         push_rollup_date_filters(&mut conditions, "r.date", bounds);
         self.push_to(conn, &mut conditions, "r", "p2")?;
         Ok(conditions)
-    }
-}
-
-/// 请求日志总数缓存：每次刷新都 `COUNT(*)` 一遍明细，大范围下最耗时。
-/// 筛选条件、起点没变，且连接上没有任何写入（`total_changes` 没变，增删改都算）
-/// 时复用上次的总数；结束时间往后推时（「当天」这类活动窗口每次刷新都会变），
-/// 再确认新增的时间段里没有行。另设 [`LOG_COUNT_CACHE_TTL`] 兜底。
-pub(crate) struct LogCountCache {
-    key: String,
-    end_date: Option<i64>,
-    changes: u64,
-    computed_at: std::time::Instant,
-    total: u32,
-}
-
-const LOG_COUNT_CACHE_TTL: std::time::Duration = std::time::Duration::from_secs(60);
-
-/// 这条连接打开以来增删改过的总行数（SQLite 内置函数），任何写入都会让它变。
-fn connection_total_changes(conn: &Connection) -> Result<u64, AppError> {
-    Ok(conn.query_row("SELECT total_changes()", [], |row| row.get::<_, i64>(0))? as u64)
-}
-
-fn log_count_cache_key(filters: &LogFilters) -> String {
-    format!(
-        "{:?}|{:?}|{:?}|{:?}|{:?}",
-        filters.app_type,
-        filters.provider_name,
-        filters.model,
-        filters.status_code,
-        filters.start_date
-    )
-}
-
-/// 能复用缓存时返回缓存的总数。
-fn cached_log_count(
-    cache: &Option<LogCountCache>,
-    conn: &Connection,
-    filters: &LogFilters,
-) -> Result<Option<u32>, AppError> {
-    let Some(entry) = cache.as_ref() else {
-        return Ok(None);
-    };
-    if entry.key != log_count_cache_key(filters)
-        || entry.changes != connection_total_changes(conn)?
-        || entry.computed_at.elapsed() > LOG_COUNT_CACHE_TTL
-    {
-        return Ok(None);
-    }
-    match (entry.end_date, filters.end_date) {
-        (cached, current) if cached == current => Ok(Some(entry.total)),
-        (Some(cached), Some(current)) if current > cached => {
-            // 结束时间往后推了：新增区间里没有任何行，总数就不变
-            let has_new_rows: bool = conn.query_row(
-                "SELECT EXISTS(SELECT 1 FROM proxy_request_logs
-                  WHERE created_at > ?1 AND created_at <= ?2)",
-                params![cached, current],
-                |row| row.get(0),
-            )?;
-            Ok((!has_new_rows).then_some(entry.total))
-        }
-        _ => Ok(None),
     }
 }
 
@@ -1786,32 +1714,14 @@ impl Database {
         }
         let (where_clause, mut params) = conditions.into_where();
 
-        // 获取总数
-        let count_sql = format!(
-            "SELECT COUNT(*) FROM proxy_request_logs l
-             LEFT JOIN providers p ON l.provider_id = p.id AND l.app_type = p.app_type
-             {where_clause}"
-        );
-        let mut count_cache = lock_conn!(self.log_count_cache);
-        let total: u32 = match cached_log_count(&count_cache, &conn, filters)? {
-            Some(total) => total,
-            None => {
-                let count_params: Vec<&dyn rusqlite::ToSql> =
-                    params.iter().map(|p| p.as_ref()).collect();
-                let total = conn.query_row(&count_sql, count_params.as_slice(), |row| {
-                    row.get::<_, i64>(0).map(|v| v as u32)
-                })?;
-                *count_cache = Some(LogCountCache {
-                    key: log_count_cache_key(filters),
-                    end_date: filters.end_date,
-                    changes: connection_total_changes(&conn)?,
-                    computed_at: std::time::Instant::now(),
-                    total,
-                });
-                total
-            }
-        };
-        drop(count_cache);
+        let join = providers_join("l", "p");
+        let from_sql = format!("FROM proxy_request_logs l {join} {where_clause}");
+        let total = self.count_request_logs(
+            &conn,
+            filters,
+            &from_sql,
+            rusqlite::params_from_iter(params.iter().map(|p| p.as_ref())),
+        )?;
 
         // 获取数据
         let offset = page * page_size;
@@ -1828,9 +1738,7 @@ impl Database {
                     l.is_streaming, l.latency_ms, l.first_token_ms, l.duration_ms,
                     l.status_code, l.error_message, l.created_at, l.data_source, l.pricing_model,
                     l.input_token_semantics, {logs_fresh_input} AS fresh_input_tokens
-             FROM proxy_request_logs l
-             LEFT JOIN providers p ON l.provider_id = p.id AND l.app_type = p.app_type
-             {where_clause}
+             {from_sql}
              ORDER BY l.created_at DESC
              LIMIT ? OFFSET ?"
         );

@@ -116,14 +116,6 @@ impl RecoverPoisoned for Connection {
     }
 }
 
-impl RecoverPoisoned for Option<crate::services::usage_stats::LogCountCache> {
-    /// 只是加速用的缓存，清空后下次查询重新统计。
-    fn recover_poisoned(&mut self) -> Result<(), AppError> {
-        *self = None;
-        Ok(())
-    }
-}
-
 /// 数据库连接封装
 ///
 /// 使用 Mutex 包装 Connection 以支持在多线程环境（如 Tauri State）中共享。
@@ -133,8 +125,6 @@ pub struct Database {
     pub(crate) conn: Arc<Mutex<Connection>>,
     pub(crate) read_cache: Arc<read_cache::ProxyReadCache>,
     pub(crate) route_revisions: Arc<[AtomicU64; AppType::ALL.len()]>,
-    /// 请求日志总数缓存，见 `services::usage_stats::LogCountCache`
-    pub(crate) log_count_cache: Arc<Mutex<Option<crate::services::usage_stats::LogCountCache>>>,
 }
 
 fn register_db_change_hook(conn: &Connection, cache: Arc<read_cache::ProxyReadCache>) {
@@ -292,7 +282,6 @@ impl Database {
 
         let db = Self {
             conn: Arc::new(Mutex::new(conn)),
-            log_count_cache: Arc::new(Mutex::new(None)),
             read_cache,
             route_revisions: Arc::default(),
         };
@@ -360,7 +349,6 @@ impl Database {
 
         let db = Self {
             conn: Arc::new(Mutex::new(conn)),
-            log_count_cache: Arc::new(Mutex::new(None)),
             read_cache,
             route_revisions: Arc::default(),
         };

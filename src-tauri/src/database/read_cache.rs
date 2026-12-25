@@ -2,6 +2,7 @@
 //! SQLite update hooks invalidate affected tables, and the backup API invalidates
 //! hook-backed caches. The disk-backed failover reader checks SQLite commits directly.
 
+use super::usage::logs::LogCountCache;
 use super::usage::pricing::{parse_pricing_row, PricingLookup};
 use super::{dao::failover::FailoverReader, Database};
 use crate::{
@@ -76,6 +77,7 @@ pub(crate) struct ProxyReadCache {
     pub pricing_source: ReadCache<String>,
     pub settings: ReadCache<Option<String>>,
     pub pricing: ReadCache<Option<ModelPricing>>,
+    pub(super) log_count: LogCountCache,
     pub providers: ReadCache<Option<Provider>>,
     pub provider_exists: ReadCache<bool>,
     pub current_provider: ReadCache<Option<String>>,
@@ -103,6 +105,7 @@ impl ProxyReadCache {
     }
 
     pub(crate) fn invalidate_all(&self) {
+        self.log_count.invalidate();
         for table in ["proxy_config", "settings", "model_pricing", "providers"] {
             self.invalidate_table(table);
         }

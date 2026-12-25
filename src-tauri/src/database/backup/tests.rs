@@ -5,6 +5,29 @@ use crate::test_support::EnvVars;
 use rusqlite::Connection;
 use serial_test::serial;
 
+#[test]
+fn replacing_database_discards_cached_request_count() -> Result<(), AppError> {
+    let db = Database::memory()?;
+    let source = Database::memory()?;
+    let filters = Default::default();
+    assert_eq!(db.get_request_logs(&filters, 0, 1)?.total, 0);
+    {
+        let staged = source.conn.lock().unwrap();
+        staged.execute(
+            "INSERT INTO proxy_request_logs
+                (request_id, provider_id, app_type, model, latency_ms, status_code, created_at)
+             VALUES ('restored', 'p', 'codex', 'test', 0, 200, 100)",
+            [],
+        )?;
+        let mut destination = db.conn.lock().unwrap();
+        db.replace_from_staging(&staged, &mut destination, "test")?;
+    }
+    let page = db.get_request_logs(&filters, 0, 1)?;
+    assert_eq!(page.data.len(), 1);
+    assert_eq!(page.total, 1);
+    Ok(())
+}
+
 #[tokio::test]
 #[serial]
 async fn wal_import_and_restore_keep_pragmas_and_invalidate_cached_reads() {

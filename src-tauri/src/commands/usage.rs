@@ -1,5 +1,6 @@
 //! 使用统计相关命令
 
+use crate::database::usage::logs::LogFilters;
 use crate::error::AppError;
 use crate::services::model_pricing::{
     ModelCatalogSource, ModelPricingInfo, ModelsDevSyncConfig, ModelsDevSyncResult,
