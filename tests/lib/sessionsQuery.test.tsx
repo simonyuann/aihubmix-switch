@@ -177,7 +177,7 @@ describe("loadTranscript", () => {
   it("逐块回调进度，Done 后返回", async () => {
     api.streamMessages.mockImplementation(
       streamOf([
-        header,
+        { ...header, total: 1 },
         { type: "messages", start: 0, messages: [message("a")] },
         { type: "done", payloadBytes: 1 },
       ]),
@@ -202,7 +202,7 @@ describe("loadTranscript", () => {
         done: true,
       });
       expect(api.getMessages).not.toHaveBeenCalled();
-      api.streamMessages.mock.calls[0][2]({ type: "done" });
+      api.streamMessages.mock.calls[0][2]({ type: "done", payloadBytes: 0 });
       expect(progress).toHaveBeenCalledTimes(1);
     } finally {
       vi.useRealTimers();
@@ -239,6 +239,37 @@ describe("loadTranscript", () => {
     }
   });
 
+  it.each(["premature Done", "send failure"])(
+    "never publishes a complete partial transcript on %s",
+    async (cause) => {
+      const complete = [message("first"), message("second")];
+      const chunks: TranscriptChunk[] = [
+        header,
+        { type: "messages", start: 0, messages: [complete[0]] },
+      ];
+      if (cause === "premature Done")
+        chunks.push({ type: "done", payloadBytes: 1 });
+      api.streamMessages.mockImplementation(
+        streamOf(
+          chunks,
+          cause === "send failure" ? new Error("channel closed") : undefined,
+        ),
+      );
+      api.getMessages.mockResolvedValueOnce(complete);
+      const progress = vi.fn();
+      await expect(
+        loadTranscript("claude", "/a", progress),
+      ).resolves.toMatchObject({
+        done: true,
+        messages: complete,
+      });
+      expect(api.getMessages).toHaveBeenCalledTimes(1);
+      expect(progress).not.toHaveBeenCalledWith(
+        expect.objectContaining({ done: true }),
+      );
+    },
+  );
+
   it("does not start a fallback if the reader was closed before the first chunk", async () => {
     const controller = new AbortController();
     api.streamMessages.mockImplementation(async () => {
@@ -255,7 +286,9 @@ describe("loadTranscript", () => {
   it("ignores native callbacks after a terminal chunk or fallback", async () => {
     const progress = vi.fn();
     api.streamMessages
-      .mockImplementationOnce(streamOf([{ type: "done" }, header]))
+      .mockImplementationOnce(
+        streamOf([{ type: "done", payloadBytes: 0 }, header]),
+      )
       .mockImplementationOnce(streamOf([], new Error("unknown command")));
     api.getMessages.mockResolvedValueOnce([message("fallback")]);
     await expect(
@@ -313,7 +346,7 @@ describe("useSessionTranscript", () => {
       .mockImplementationOnce(
         streamOf([
           { type: "messages", start: 0, messages: [message("complete")] },
-          { type: "done" },
+          { type: "done", payloadBytes: 0 },
         ]),
       );
     const client = newClient();
@@ -326,7 +359,7 @@ describe("useSessionTranscript", () => {
     first.unmount();
     const second = open();
     act(() => {
-      api.streamMessages.mock.calls[0][2]({ type: "done" });
+      api.streamMessages.mock.calls[0][2]({ type: "done", payloadBytes: 0 });
       finish();
     });
     await waitFor(() => expect(client.isFetching()).toBe(0));
@@ -351,9 +384,9 @@ describe("useSessionTranscript", () => {
       )
       .mockImplementationOnce(
         streamOf([
-          header,
+          { ...header, total: 1 },
           { type: "messages", start: 0, messages: [message("new")] },
-          { type: "done" },
+          { type: "done", payloadBytes: 0 },
         ]),
       );
     const client = newClient();
@@ -367,7 +400,7 @@ describe("useSessionTranscript", () => {
     expect(api.streamMessages).toHaveBeenCalledTimes(2);
     act(() => {
       late({ type: "messages", start: 0, messages: [message("old")] });
-      late({ type: "done" });
+      late({ type: "done", payloadBytes: 0 });
       finish();
     });
     expect(
@@ -404,7 +437,7 @@ describe("useSessionTranscript", () => {
     client.setQueryData(key, reopened);
     act(() => {
       push({ type: "messages", start: 0, messages: [message("stale")] });
-      push({ type: "done" });
+      push({ type: "done", payloadBytes: 0 });
       finish();
     });
     expect(client.getQueryData(key)).toEqual(reopened);
@@ -442,6 +475,7 @@ describe("useSessionTranscript", () => {
     });
 
     act(() => {
+      push({ type: "messages", start: 1, messages: [message("b")] });
       push({ type: "done", payloadBytes: 1 });
       finish();
     });

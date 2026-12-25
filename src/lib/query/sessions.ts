@@ -88,7 +88,10 @@ export const loadTranscript = async (
   signal?: AbortSignal,
 ): Promise<TranscriptState> => {
   let state = EMPTY_TRANSCRIPT;
-  let received = false;
+  // The native header declares the exact count. A Done marker alone does
+  // not make a short read safe to publish or export.
+  const hasAllMessages = () =>
+    state.header ? state.header.total === state.messages.length : state.done;
   let closed = false;
   let failure: unknown;
   let timer: ReturnType<typeof setTimeout> | undefined;
@@ -103,7 +106,6 @@ export const loadTranscript = async (
     await sessionsApi.streamMessages(providerId, sourcePath, (chunk) => {
       // A native channel can keep sending after Done, fallback or timeout.
       if (closed || state.done || failure || signal?.aborted) return;
-      received = true;
       try {
         state = applyTranscriptChunk(state, chunk);
       } catch (error) {
@@ -111,7 +113,7 @@ export const loadTranscript = async (
         settle();
         return;
       }
-      onProgress?.(state);
+      if (!state.done || hasAllMessages()) onProgress?.(state);
       if (state.done) settle();
     });
     if (!state.done && !failure) {
@@ -124,14 +126,10 @@ export const loadTranscript = async (
     }
     signal?.throwIfAborted();
     if (failure) throw failure;
-    // Rust sends the exact message count. Cache a timed-out stream only
-    // when the header confirms that nothing is missing.
-    if (!state.done && state.header?.total !== state.messages.length) {
-      return loadTranscriptOnce(providerId, sourcePath);
-    }
+    if (!hasAllMessages()) return loadTranscriptOnce(providerId, sourcePath);
     return { ...state, done: true };
   } catch (error) {
-    if (!received && !signal?.aborted) {
+    if (!failure && !signal?.aborted && !hasAllMessages()) {
       return loadTranscriptOnce(providerId, sourcePath);
     }
     throw error;

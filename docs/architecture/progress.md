@@ -57,3 +57,7 @@ The first implementation batches centralized the AIHub card identifiers and serv
 ### D1 and D2. Persistence
 
 Both normal and failover provider lists fetch endpoint data only once and skip undecodable owners. The MCP import adapters merge through one per-app database transaction. Existing card fields, the existing-card enable rule, ZCode's new-entry flag and Pi conflict handling have separate fixtures. The queue tracks contention review and integrated verification.
+
+### Integrated type and call-site review
+
+The unmodified Rust baseline finished with 6,133 unit and 255 integration cases passing and 18 ignored. The initial renderer baseline had six timeouts under concurrent compilation. Both affected files passed all 67 cases on an isolated rerun. The first combined typecheck found missing byte counts in new transcript fixtures. Native compilation exposed three unqualified formatter calls in bootstrap logging macros. Those sites now name the diagnostic owner explicitly. More channel cases caught incomplete reads with premature completion or a mid-send failure. Both now use the same count check and skip fallback for explicit errors or aborts. All 62 focused session tests passed.
