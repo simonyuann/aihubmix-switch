@@ -216,6 +216,34 @@ mod tests {
 
     #[test]
     #[serial_test::serial]
+    fn shared_account_state_distinguishes_unavailable_and_empty_snapshots() {
+        use crate::services::workbuddy_account::{WorkBuddyAccountManager, WorkBuddyEdition};
+
+        let dir = TestHome::new();
+        let app = tauri::test::mock_builder()
+            .build(tauri::test::mock_context(tauri::test::noop_assets()))
+            .unwrap();
+        let handle = app.handle();
+        tauri::async_runtime::block_on(async {
+            let app_type = AppType::WorkBuddy;
+            let edition = Some(WorkBuddyEdition::Global);
+            assert!(collect_saved_official_accounts(handle, &app_type, edition)
+                .await
+                .is_none());
+
+            let manager = Arc::new(WorkBuddyAccountManager::new(dir.path().to_path_buf()));
+            assert!(handle.manage(crate::commands::WorkBuddyAccountState(manager.clone())));
+            let registered = handle.state::<WorkBuddyAccountState>();
+            assert!(Arc::ptr_eq(&registered.0, &manager));
+            let accounts = collect_saved_official_accounts(handle, &app_type, edition)
+                .await
+                .unwrap();
+            assert!(accounts.is_empty());
+        });
+    }
+
+    #[test]
+    #[serial_test::serial]
     fn pending_sync_reads_accounts_after_removal_releases_the_switch_lock() {
         let _home = TestHome::new();
         let state = AppState::new(Arc::new(Database::memory().unwrap()));

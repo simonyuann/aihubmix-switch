@@ -1048,3 +1048,85 @@ pub(crate) async fn logout_codex_oauth_with_switch_lock(
         })?;
     Ok(())
 }
+
+#[cfg(test)]
+mod account_contract_tests {
+    use super::*;
+    use crate::workbuddy_config::WorkBuddyEdition;
+    use serde_json::json;
+
+    #[test]
+    fn shared_account_import_and_auth_status_use_the_same_wire_fields() {
+        let agy = AgyAccount {
+            id: "account-a".into(),
+            email: Some("fixture@example.test".into()),
+            name: Some("Display".into()),
+            authenticated_at: 21,
+            requires_reauth: true,
+        };
+        let mapped = map_agy_account(agy, Some("account-a"));
+        assert_eq!(
+            serde_json::to_value(mapped).unwrap(),
+            json!({
+                "id": "account-a", "provider": "agy_oauth", "login": "fixture@example.test",
+                "avatar_url": null, "authenticated_at": 21, "is_default": true,
+                "github_domain": "google.com", "reauth_required": false, "requires_reauth": true
+            })
+        );
+        let codebuddy = CodebuddyAccount {
+            id: "42@domain".into(),
+            uid: "42".into(),
+            domain: Some("domain".into()),
+            nickname: Some(String::new()),
+            refresh_expires_at: None,
+            authenticated_at: 22,
+            expired: true,
+        };
+        let mapped = map_codebuddy_account(codebuddy, Some("42"));
+        assert_eq!(
+            serde_json::to_value(mapped).unwrap(),
+            json!({
+                "id": "42@domain", "provider": "codebuddy_oauth", "login": "42",
+                "avatar_url": null, "authenticated_at": 22, "is_default": false,
+                "github_domain": "domain", "reauth_required": false, "requires_reauth": true
+            })
+        );
+    }
+
+    #[test]
+    fn shared_account_workbuddy_keeps_edition_plan_and_current_account() {
+        for (edition, domain, id, plan, expected) in [
+            (WorkBuddyEdition::Cn, "workbuddy", "42", None, "personal"),
+            (
+                WorkBuddyEdition::Global,
+                "workbuddy-ai",
+                "ai:42",
+                Some("pro"),
+                "pro",
+            ),
+        ] {
+            let account = WorkBuddyAccount {
+                id: id.into(),
+                edition,
+                kind: Some("personal".into()),
+                nickname: None,
+                plan: plan.map(str::to_owned),
+                expires_at: None,
+                refresh_expires_at: None,
+                added_at: 23,
+                captured_at: 24,
+                expired: true,
+            };
+            let mapped = map_workbuddy_account(account, Some("42"));
+            assert_eq!(
+                serde_json::to_value(mapped).unwrap(),
+                json!({
+                    "id": id, "provider": "workbuddy_account", "login": "42",
+                    "avatar_url": null, "authenticated_at": 23, "is_default": id == "42",
+                    "github_domain": domain, "reauth_required": false, "requires_reauth": true,
+                    "account_kind": expected
+                })
+            );
+        }
+    }
+}

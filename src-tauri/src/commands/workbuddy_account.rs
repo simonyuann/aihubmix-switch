@@ -208,3 +208,27 @@ pub async fn workbuddy_account_quota(
     .await
     .map_err(|error| error.to_string())
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[tokio::test(flavor = "current_thread")]
+    async fn shared_account_runner_uses_the_registered_manager_off_the_runtime_thread() {
+        let dir = tempfile::tempdir().unwrap();
+        let manager = Arc::new(WorkBuddyAccountManager::new(dir.path().to_path_buf()));
+        let state = WorkBuddyAccountState(manager.clone());
+        let caller = std::thread::current().id();
+        let worker = run_workbuddy(&state.0, move |registered| {
+            assert!(std::ptr::eq(registered, manager.as_ref()));
+            Ok(std::thread::current().id())
+        })
+        .await
+        .unwrap();
+        assert_ne!(caller, worker);
+        let error = AppError::Config("fixture failure".into());
+        let expected = error.to_string();
+        let result = run_workbuddy(&state.0, move |_| Err::<(), _>(error)).await;
+        assert_eq!(result.unwrap_err(), expected);
+    }
+}
