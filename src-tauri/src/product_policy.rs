@@ -103,7 +103,11 @@ fn own_value(value: &serde_json::Value) -> bool {
         serde_json::Value::Object(map) => map.values().all(own_value),
         serde_json::Value::Array(list) => list.iter().all(own_value),
         serde_json::Value::String(s) => {
-            if s.starts_with("https://") || s.starts_with("http://") {
+            // Recognize candidate URLs the same way the clients do. Pass the
+            // original spelling to the stricter platform authority check.
+            if s.trim_start().split_once("://").is_some_and(|(scheme, _)| {
+                scheme.eq_ignore_ascii_case("https") || scheme.eq_ignore_ascii_case("http")
+            }) {
                 return origin::parse(s).is_some_and(|url| url.query().is_none());
             }
             // Codex/Grok serialize their connection in a TOML document.
@@ -658,5 +662,24 @@ mod tests {
         assert!(!own_value(
             &serde_json::json!({"config":"[model_providers.mine]\nbase_url = \"https://foreign.test/v1\""})
         ));
+    }
+
+    #[test]
+    fn platform_value_checks_apply_to_mixed_case_and_padded_http_urls() {
+        for address in [
+            " HTTPS://foreign.test/v1",
+            "hTtP://foreign.test",
+            "  https://foreign.test",
+        ] {
+            assert!(!own_value(&serde_json::json!({
+                "providers": [{"options": {"baseURL": address}}]
+            })));
+            let config = format!("[model_providers.mine]\nbase_url = {address:?}");
+            assert!(!own_value(&serde_json::json!({ "config": config })));
+        }
+        assert!(own_value(&serde_json::json!({
+            "baseURL": origin::V1,
+            "label": "See https://example.test for documentation",
+        })));
     }
 }
