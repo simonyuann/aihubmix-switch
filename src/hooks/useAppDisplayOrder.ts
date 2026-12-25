@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useRef, useSyncExternalStore } from "react";
+import { useEffect, useMemo, useSyncExternalStore } from "react";
 import { isTauri } from "@tauri-apps/api/core";
 import { useQuery } from "@tanstack/react-query";
 import { settingsApi, type AppId } from "@/lib/api";
@@ -61,32 +61,44 @@ export function useWorkbuddyStatus(
 const INSTALLED_APPS_CACHE_KEY = "installed-apps";
 const INSTALLED_APPS_STORAGE_KEY = `cc-switch-cache:${INSTALLED_APPS_CACHE_KEY}`;
 const installedAppsListeners = new Set<() => void>();
-let lastRawInstalledCache: string | null = null;
-let lastParsedInstalledCache: Partial<Record<AppId, boolean>> | undefined;
+type InstalledApps = Partial<Record<AppId, boolean>>;
+let lastRawInstalledCache: string | null | undefined = null;
+let lastParsedInstalledCache: InstalledApps | undefined;
 
-function getInstalledAppsCacheSnapshot():
-  | Partial<Record<AppId, boolean>>
-  | undefined {
-  let raw: string | null = null;
-  try {
-    raw = localStorage.getItem(INSTALLED_APPS_STORAGE_KEY);
-  } catch {
-    raw = null;
+function normalizeInstalledApps(value: unknown): InstalledApps {
+  const result: InstalledApps = {};
+  if (!value || typeof value !== "object" || Array.isArray(value)) return result;
+  for (const app of APP_IDS) {
+    const flag = (value as Record<string, unknown>)[app];
+    if (typeof flag === "boolean") result[app] = flag;
   }
-  if (raw === lastRawInstalledCache) {
+  return result;
+}
+
+function readInstalledAppsStorage() {
+  try {
+    return localStorage.getItem(INSTALLED_APPS_STORAGE_KEY);
+  } catch {
+    return undefined;
+  }
+}
+
+function getInstalledAppsCacheSnapshot(): InstalledApps | undefined {
+  const raw = readInstalledAppsStorage();
+  if (raw === undefined || raw === lastRawInstalledCache) {
+    return lastParsedInstalledCache;
+  }
+  // After a write with blocked reads, the first readable value can still be
+  // the pre-write cache. Keep the live result until storage actually changes.
+  if (lastRawInstalledCache === undefined) {
+    lastRawInstalledCache = raw;
     return lastParsedInstalledCache;
   }
   lastRawInstalledCache = raw;
-  if (!raw) {
-    lastParsedInstalledCache = undefined;
-    return undefined;
-  }
   try {
-    const parsed = JSON.parse(raw) as unknown;
-    lastParsedInstalledCache =
-      parsed && typeof parsed === "object"
-        ? (parsed as Partial<Record<AppId, boolean>>)
-        : undefined;
+    lastParsedInstalledCache = raw
+      ? normalizeInstalledApps(JSON.parse(raw))
+      : undefined;
   } catch {
     lastParsedInstalledCache = undefined;
   }
@@ -124,28 +136,16 @@ export function isToolPresent(
 }
 
 /** 缓存最近一次完整解析到的应用安装状态，供冷启动首屏对齐「应用」页顺序并通知已挂载订阅方。 */
-export function writeInstalledAppsCache(
-  installedByApp: Partial<Record<AppId, boolean>>,
-): void {
-  const normalized: Partial<Record<AppId, boolean>> = {};
-  for (const app of APP_IDS) {
-    const value = installedByApp[app];
-    if (typeof value === "boolean") {
-      normalized[app] = value;
-    }
-  }
+export function writeInstalledAppsCache(installedByApp: InstalledApps): void {
+  const normalized = normalizeInstalledApps(installedByApp);
   const serialized = JSON.stringify(normalized);
-  let currentRaw: string | null = null;
-  try {
-    currentRaw = localStorage.getItem(INSTALLED_APPS_STORAGE_KEY);
-  } catch {
-    currentRaw = null;
+  const raw = readInstalledAppsStorage();
+  if (raw !== serialized) {
+    writeLocalCache(INSTALLED_APPS_CACHE_KEY, normalized);
   }
-  if (currentRaw === serialized) {
-    return;
-  }
-  writeLocalCache(INSTALLED_APPS_CACHE_KEY, normalized);
-  lastRawInstalledCache = serialized;
+  // Track the actual persisted bytes separately from the in-memory snapshot.
+  lastRawInstalledCache = raw === serialized ? raw : readInstalledAppsStorage();
+  if (JSON.stringify(lastParsedInstalledCache) === serialized) return;
   lastParsedInstalledCache = normalized;
   installedAppsListeners.forEach((listener) => listener());
 }
@@ -386,23 +386,15 @@ export function useAppDisplayOrder(
     zcodeInstalled,
   ]);
 
-  const liveResolvedKey = useMemo(() => {
-    if (baseOrder.some((app) => liveMap[app] === null)) return null;
-    return baseOrder.map((app) => `${app}:${liveMap[app] ? 1 : 0}`).join(",");
-  }, [baseOrder, liveMap]);
-
-  const lastWrittenKeyRef = useRef<string | null>(null);
   useEffect(() => {
-    if (!liveResolvedKey || lastWrittenKeyRef.current === liveResolvedKey) {
-      return;
-    }
-    lastWrittenKeyRef.current = liveResolvedKey;
-    const payload: Partial<Record<AppId, boolean>> = {};
+    const payload: InstalledApps = {};
     for (const app of baseOrder) {
-      payload[app] = liveMap[app] === true;
+      const installed = liveMap[app];
+      if (installed == null) return;
+      payload[app] = installed;
     }
     writeInstalledAppsCache(payload);
-  }, [baseOrder, liveMap, liveResolvedKey]);
+  }, [baseOrder, liveMap]);
 
   const cachedInstalled = useSyncExternalStore(
     subscribeInstalledAppsCache,

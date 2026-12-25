@@ -61,6 +61,92 @@ beforeEach(() => {
     );
 });
 
+describe("installed app cache", () => {
+  const key = "cc-switch-cache:installed-apps";
+  const installed = Object.fromEntries(
+    APP_IDS.map((app) => [app, app === "codex"]),
+  );
+  const missing = { ...installed, codex: false };
+
+  async function mountOrder() {
+    const { useAppDisplayOrder } = await import("@/hooks/useAppDisplayOrder");
+    const client = createTestQueryClient();
+    const view = renderHook(
+      () => useAppDisplayOrder({ appOrder: ["claude", "codex"] }),
+      {
+        wrapper: ({ children }) => (
+          <QueryClientProvider client={client}>{children}</QueryClientProvider>
+        ),
+      },
+    );
+    await act(async () => {});
+    return view;
+  }
+
+  it.each(["quota", "blocked", "silent"])(
+    "keeps the latest result for mounted and reopened views under %s restrictions",
+    async (mode) => {
+      const { writeInstalledAppsCache } = await import(
+        "@/hooks/useAppDisplayOrder"
+      );
+      const denied = () => {
+        throw new DOMException("Storage unavailable");
+      };
+      let readsBlocked = mode === "blocked";
+      vi.stubGlobal("localStorage", {
+        getItem: () => (readsBlocked ? denied() : JSON.stringify(missing)),
+        setItem: mode === "silent" ? vi.fn() : denied,
+      });
+      try {
+        const first = await mountOrder();
+        act(() => writeInstalledAppsCache(installed));
+        expect(first.result.current.installedApps).toEqual(["codex"]);
+        first.unmount();
+        const second = await mountOrder();
+        expect(second.result.current.installedApps).toEqual(["codex"]);
+        readsBlocked = false;
+        second.rerender();
+        expect(second.result.current.installedApps).toEqual(["codex"]);
+        act(() => writeInstalledAppsCache(missing));
+        expect(second.result.current.installedApps).toEqual([]);
+      } finally {
+        vi.unstubAllGlobals();
+      }
+    },
+  );
+
+  it("retries the same resolved result after writes recover", async () => {
+    mocks.listToolInstallations.mockImplementation(async (tools: string[]) =>
+      tools.map((tool) => ({ tool, installs: [] })),
+    );
+    const blocked = vi.fn(() => {
+      throw new DOMException("Full", "QuotaExceededError");
+    });
+    vi.stubGlobal("localStorage", { getItem: () => null, setItem: blocked });
+    try {
+      const view = await mountOrder();
+      await waitFor(() => expect(blocked).toHaveBeenCalled());
+      vi.unstubAllGlobals();
+      view.rerender();
+      expect(JSON.parse(localStorage.getItem(key)!)).toEqual(missing);
+    } finally {
+      vi.unstubAllGlobals();
+    }
+  });
+
+  it("ignores non-boolean flags and observes subsequent replacement and removal", async () => {
+    localStorage.setItem(key, JSON.stringify({ ...missing, codex: "false" }));
+    const view = await mountOrder();
+    expect(view.result.current.hasInstalledGrouping).toBe(false);
+    localStorage.setItem(key, JSON.stringify(installed));
+    view.rerender();
+    expect(view.result.current.installedApps).toEqual(["codex"]);
+    localStorage.removeItem(key);
+    view.rerender();
+    expect(view.result.current.hasInstalledGrouping).toBe(false);
+  });
+});
+
 describe("useAppDisplayOrder during asynchronous probes", () => {
   it("ignores Windows paths for WSL in cards and the install dialog", async () => {
     const { isToolPresent, resolveCliInstalledStatus } = await import(
