@@ -1857,7 +1857,7 @@ impl Database {
     /// schema migration already owns the Database connection mutex.
     fn migrate_v15_to_v16(conn: &Connection) -> Result<(), AppError> {
         let codex_dir = crate::codex_config::get_codex_config_dir();
-        crate::services::session_usage_codex::reset_codex_usage_on_conn(conn, &codex_dir)
+        Self::reset_codex_usage_on_conn(conn, &codex_dir)
     }
 
     /// v16 -> v17: preserve session request identities after detail rollup.
@@ -5609,6 +5609,32 @@ mod tests {
             |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?, row.get(3)?)),
         )?;
         assert_eq!(counts, (0, 1, 0, 1));
+        Ok(())
+    }
+
+    #[test]
+    #[serial_test::serial]
+    fn failed_migration_rolls_back_codex_reset_and_version_together() -> Result<(), AppError> {
+        let _home = crate::test_support::TestHome::new();
+        let conn = Connection::open_in_memory()?;
+        // v15 can lack the rollup and cursor columns. Fail the next migration's index
+        // after the reset has removed the detail and advanced user_version to 16.
+        conn.execute_batch(
+            "CREATE TABLE proxy_request_logs (data_source TEXT);
+             INSERT INTO proxy_request_logs VALUES ('codex_session');
+             CREATE TABLE session_log_sync (legacy TEXT);
+             CREATE TABLE session_usage_dedup (legacy TEXT);",
+        )?;
+        Database::set_user_version(&conn, 15)?;
+        let error = Database::apply_schema_migrations_on_conn(&conn).unwrap_err();
+        assert!(error.to_string().contains("去重账本"), "{error}");
+        assert_eq!(Database::get_user_version(&conn)?, 15);
+        let row: String =
+            conn.query_row("SELECT data_source FROM proxy_request_logs", [], |row| {
+                row.get(0)
+            })?;
+        assert_eq!(row, "codex_session");
+        assert!(conn.is_autocommit());
         Ok(())
     }
 

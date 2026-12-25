@@ -4638,7 +4638,7 @@ fn test_compressed_rollout_filename_parsing() {
         thread_id_from_filename(&plain)
     );
     assert!(thread_id_from_filename(&compressed).is_some());
-    assert!(is_rollout_filename(
+    assert!(codex_rollout_file::is_rollout_filename_with_uuid(
         compressed.file_name().unwrap().to_str().unwrap()
     ));
 
@@ -4809,6 +4809,61 @@ fn test_codex_session_duplicate_is_observed_but_still_inserted() -> Result<(), A
 }
 
 #[test]
+#[serial_test::serial]
+fn codex_reset_only_clears_replay_state_after_commit() -> Result<(), AppError> {
+    let home = crate::test_support::TestHome::new();
+    let db = Database::memory()?;
+    let path = rollout_path(&home.path().join("archived_sessions"), CHILD_A_ID);
+    let path = path.with_extension("jsonl.zst");
+    lock_conn!(db.conn).execute_batch(
+        "INSERT INTO proxy_request_logs
+            (request_id, provider_id, app_type, model, latency_ms, status_code, created_at, data_source)
+         VALUES ('usage', 'other', 'codex', 'test', 0, 200, 1, 'codex_session');
+         INSERT INTO usage_daily_rollups (date, app_type, provider_id, model)
+         VALUES ('2026-01-01', 'codex', '_codex_session', 'test');
+         INSERT INTO session_usage_dedup (data_source, request_id, semantic_id)
+         VALUES ('codex_session', 'retained', 'retained');
+         CREATE TRIGGER fail_reset BEFORE DELETE ON session_log_sync
+         BEGIN SELECT RAISE(ABORT, 'blocked reset'); END;",
+    )?;
+    lock_conn!(db.conn).execute(
+        "INSERT INTO session_log_sync (file_path, last_modified, last_line_offset, last_synced_at)
+         VALUES (?1, 1, 1, 1)",
+        [path.to_string_lossy().into_owned()],
+    )?;
+    let counts = || -> Result<(u32, i64, i64, i64), AppError> {
+        let total = db.get_request_logs(&Default::default(), 0, 1)?.total;
+        let conn = lock_conn!(db.conn);
+        assert!(conn.is_autocommit());
+        Ok(conn.query_row(
+            "SELECT (SELECT COUNT(*) FROM usage_daily_rollups),
+                    (SELECT COUNT(*) FROM session_log_sync),
+                    (SELECT COUNT(*) FROM session_usage_dedup)",
+            [],
+            |row| Ok((total, row.get(0)?, row.get(1)?, row.get(2)?)),
+        )?)
+    };
+    assert_eq!(counts()?, (1, 1, 1, 1));
+    replay_caches().lock_recover().pending.insert(
+        path.clone(),
+        PendingEntry {
+            modified: 1,
+            size: 1,
+            reason: PendingReason::Stable("fixture".into()),
+        },
+    );
+    assert!(reset_codex_usage(&db).is_err());
+    assert_eq!(counts()?, (1, 1, 1, 1));
+    assert!(replay_caches().lock_recover().pending.contains_key(&path));
+
+    lock_conn!(db.conn).execute_batch("DROP TRIGGER fail_reset")?;
+    reset_codex_usage(&db)?;
+    assert_eq!(counts()?, (0, 0, 0, 1));
+    assert!(!replay_caches().lock_recover().pending.contains_key(&path));
+    Ok(())
+}
+
+#[test]
 fn reset_codex_usage_only_removes_codex_rows_and_structural_cursors() -> Result<(), AppError> {
     let db = Database::memory()?;
     let temp = tempdir().unwrap();
@@ -4847,7 +4902,9 @@ fn reset_codex_usage_only_removes_codex_rows_and_structural_cursors() -> Result<
             )?;
         }
 
-        reset_codex_usage_on_conn(&conn, wide_dir)?;
+        drop(conn);
+        db.reset_codex_usage_rows(wide_dir)?;
+        let conn = lock_conn!(db.conn);
         let codex_rows: i64 = conn.query_row(
             "SELECT COUNT(*) FROM proxy_request_logs WHERE data_source = 'codex_session'",
             [],

@@ -116,6 +116,17 @@ pub fn logical_file_name(path: &str) -> &str {
     }
 }
 
+/// Usage cursors require a rollout name ending in a thread UUID in either file format.
+pub(crate) fn is_rollout_filename_with_uuid(file_name: &str) -> bool {
+    let file_name = logical_file_name(file_name);
+    if !file_name.starts_with("rollout-") || !file_name.ends_with(".jsonl") {
+        return false;
+    }
+    let stem = file_name.trim_end_matches(".jsonl");
+    stem.get(stem.len().saturating_sub(36)..)
+        .is_some_and(|candidate| uuid::Uuid::parse_str(candidate).is_ok())
+}
+
 /// 同一逻辑名的两种形态同时存在时（压缩或解压的瞬间）只留普通形态：
 /// 它是 Codex 正在写的那份，内容不少于压缩那份。保持原有顺序。
 pub fn dedupe_siblings(paths: Vec<PathBuf>) -> Vec<PathBuf> {
