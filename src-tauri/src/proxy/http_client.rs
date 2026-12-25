@@ -105,15 +105,29 @@ pub(crate) fn get_proxy_port() -> u16 {
         .unwrap_or(15721) // 默认端口作为回退
 }
 
-/// Build the client once. Never hold the HTTP state lock across a DB write.
-/// Only publish this exact client if validation and persistence both succeed.
+fn prepare_proxy(url: Option<&str>) -> Result<(Option<&str>, Client), String> {
+    let url = url.map(str::trim).filter(|s| !s.is_empty());
+    Ok((url, build_client(url)?))
+}
+
+/// Validate before persistence, without holding the HTTP state lock across a DB write.
 pub(crate) fn apply_proxy_after(
     proxy_url: Option<&str>,
     persist: impl FnOnce(Option<&str>) -> Result<(), String>,
 ) -> Result<(), String> {
-    let effective_url = proxy_url.filter(|s| !s.trim().is_empty());
-    let client = build_client(effective_url)?;
+    let (effective_url, client) = prepare_proxy(proxy_url)?;
     persist(effective_url)?;
+    // A manual URL is stable. Clearing it must pick up changes to system
+    // settings that happened while the database writer was waiting.
+    let client = if effective_url.is_none() {
+        build_client(None).unwrap_or(client)
+    } else {
+        client
+    };
+    publish_proxy(effective_url, client)
+}
+
+fn publish_proxy(effective_url: Option<&str>, client: Client) -> Result<(), String> {
     let mut state = PROXY_STATE.write().map_err(|e| {
         log::error!("[GlobalProxy] [GP-001] Failed to acquire write lock: {e}");
         "Failed to update proxy: lock poisoned".to_string()
@@ -141,7 +155,8 @@ pub(crate) fn apply_proxy_after(
 
 /// Startup and restore already have persisted settings.
 pub fn apply_proxy(proxy_url: Option<&str>) -> Result<(), String> {
-    apply_proxy_after(proxy_url, |_| Ok(()))
+    let (effective_url, client) = prepare_proxy(proxy_url)?;
+    publish_proxy(effective_url, client)
 }
 
 /// 按当前系统代理状态新建的候选客户端，不改动全局客户端
@@ -1124,6 +1139,30 @@ mod tests {
 
         // 显式代理由用户管理：新建客户端只会得到同样的配置，没有候选可言
         assert!(system_proxy_candidate().is_none());
+    }
+
+    #[tokio::test]
+    #[serial_test::serial]
+    async fn clearing_proxy_uses_the_system_settings_at_commit_time() {
+        let env = test_support::SystemProxyEnv::enter();
+        let url = spawn_ok_server();
+        env.set(Some("http://127.0.0.1:1"));
+        let before = generation();
+        apply_proxy_after(None, |stored| {
+            assert!(stored.is_none());
+            assert_eq!(generation(), before);
+            env.set(None);
+            Ok(())
+        })
+        .unwrap();
+        assert_eq!(generation(), before.wrapping_add(1));
+        let response = get()
+            .get(url)
+            .timeout(Duration::from_secs(5))
+            .send()
+            .await
+            .expect("a proxy disabled during the database write must not be used");
+        assert_eq!(response.status().as_u16(), 200);
     }
 
     /// 候选客户端重试成功后替换全局客户端，之后所有调用方都不再经过期的代理
