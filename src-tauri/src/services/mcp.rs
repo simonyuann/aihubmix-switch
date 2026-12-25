@@ -533,9 +533,14 @@ impl McpService {
             if let Some(server) = state.db.get_mcp_server_rows()?.get(server_id)? {
                 let spec = enabled.then_some(&server.server);
                 let commit = || {
+                    // We already observed the row and staged a native write.
+                    // A missing update target must trigger the adapter's rollback.
                     state
                         .db
-                        .update_mcp_server_app_enabled(server_id, &app, enabled)
+                        .update_mcp_server_app_enabled(server_id, &app, enabled)?
+                        .ok_or_else(|| {
+                            AppError::Conflict(format!("MCP 服务器 '{server_id}' 已被删除"))
+                        })
                 };
                 if app == AppType::Agy {
                     mcp::agy::sync_and_commit(
@@ -1057,6 +1062,52 @@ mod tests {
         assert!(state.db.get_all_mcp_servers().unwrap().is_empty());
         assert!(!std::fs::read_to_string(path).unwrap().contains("removed"));
         assert!(!crate::omp_config::get_omp_mcp_path().unwrap().exists());
+    }
+
+    #[test]
+    #[serial_test::serial]
+    fn omp_enable_rolls_back_if_the_row_disappears_after_lookup() {
+        use std::sync::mpsc;
+        use std::time::Duration;
+
+        let _home = TestHome::new();
+        let _agents = mcp::isolated_agent_dirs();
+        let state = AppState::new(Arc::new(Database::memory().unwrap()));
+        state.db.save_mcp_server(&server("vanished")).unwrap();
+        let path = crate::omp_config::get_omp_mcp_path().unwrap();
+        let original = r#"{ "mcpServers": {"other":{"command":"node"}} }"#;
+        std::fs::write(&path, original).unwrap();
+
+        // Pause the native write. Once SQLite starts the lookup, a direct DAO
+        // delete must wait for that read to finish but bypasses the service lock.
+        let (reading, started) = mpsc::sync_channel(1);
+        state.db.conn.lock().unwrap().progress_handler(
+            1,
+            Some(move || {
+                let _ = reading.try_send(());
+                false
+            }),
+        );
+        std::thread::scope(|scope| {
+            let pause_write = mcp::omp::lock_write();
+            let toggle =
+                scope.spawn(|| McpService::toggle_app(&state, "vanished", AppType::Omp, true));
+            started.recv_timeout(Duration::from_secs(5)).unwrap();
+            state
+                .db
+                .conn
+                .lock()
+                .unwrap()
+                .progress_handler(0, None::<fn() -> bool>);
+            state.db.delete_mcp_server("vanished").unwrap();
+            drop(pause_write);
+            assert!(matches!(toggle.join().unwrap(), Err(AppError::Conflict(_))));
+        });
+        assert_eq!(std::fs::read_to_string(&path).unwrap(), original);
+        // An ID already absent at entry keeps its historical no-op behavior.
+        McpService::toggle_app(&state, "vanished", AppType::Omp, true).unwrap();
+        assert_eq!(std::fs::read_to_string(path).unwrap(), original);
+        assert!(state.db.get_all_mcp_servers().unwrap().is_empty());
     }
 
     #[test]
