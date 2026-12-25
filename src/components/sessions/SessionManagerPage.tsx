@@ -348,8 +348,9 @@ export function SessionManagerPage({
   // autoSaveSettings finishes (e.g. tray updates); enabling in that gap could
   // rebuild an index which the older disable would then clear. The shared
   // mutation key also keeps the toggle locked if this page is remounted.
-  const isTogglingContentSearch =
-    useIsMutating({ mutationKey: CONTENT_SEARCH_TOGGLE_KEY }) > 0;
+  // Both entry points need the saved settings before a full settings write.
+  const contentSearchToggleDisabled =
+    useIsMutating({ mutationKey: CONTENT_SEARCH_TOGGLE_KEY }) > 0 || !settings;
   const contentSearchToggle = useMutation({
     mutationKey: CONTENT_SEARCH_TOGGLE_KEY,
     mutationFn: async (enabled: boolean) => {
@@ -1084,7 +1085,7 @@ export function SessionManagerPage({
                   label: t("sessionManager.emptySearchEnableContent", {
                     defaultValue: "搜索消息正文",
                   }),
-                  disabled: isTogglingContentSearch,
+                  disabled: contentSearchToggleDisabled,
                   onClick: () => toggleContentSearch(true),
                 }
           }
@@ -1213,7 +1214,7 @@ export function SessionManagerPage({
                 <DropdownMenuItem
                   role="menuitemcheckbox"
                   aria-checked={contentSearchEnabled}
-                  disabled={isTogglingContentSearch || !settings}
+                  disabled={contentSearchToggleDisabled}
                   className={sessionMenuItemClass}
                   onSelect={() => toggleContentSearch(!contentSearchEnabled)}
                 >

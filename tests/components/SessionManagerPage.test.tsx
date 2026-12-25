@@ -14,7 +14,11 @@ import { SessionManagerPage } from "@/components/sessions/SessionManagerPage";
 import { piApi } from "@/lib/api/pi";
 import { sessionsApi } from "@/lib/api/sessions";
 import { settingsApi } from "@/lib/api/settings";
-import type { SessionMessage, SessionMeta } from "@/types";
+import type {
+  SessionContentSnippet,
+  SessionMessage,
+  SessionMeta,
+} from "@/types";
 import { setSessionFixtures, setSettings } from "../msw/state";
 
 const toastSuccessMock = vi.fn();
@@ -91,7 +95,11 @@ const openAppMenu = async () =>
 
 const EXPANDED_KEY = "cc-switch.sessionManager.expandedProjects";
 
-const setupZetaSession = (word = "zeta") => {
+const searchNeedleSession = async (
+  query: string,
+  word = query,
+  cropped?: Omit<SessionContentSnippet, "messageIndex">,
+) => {
   const source = "/mock/codex/needle.jsonl";
   setSessionFixtures(
     [
@@ -140,25 +148,34 @@ const setupZetaSession = (word = "zeta") => {
       {
         providerId: "codex",
         sourcePath: source,
-        snippets: [
-          {
-            messageIndex: 3,
-            text: `${word} second`,
-            highlights: [{ start: 0, end: word.length }],
-          },
-          {
-            messageIndex: 0,
-            text: `${word} first`,
-            highlights: [{ start: 0, end: word.length }],
-          },
-        ],
+        snippets: [3, 0].map((messageIndex) => ({
+          messageIndex,
+          text:
+            cropped?.text ??
+            `${word} ${messageIndex === 3 ? "second" : "first"}`,
+          highlights: cropped?.highlights ?? [{ start: 0, end: word.length }],
+        })),
         matchCount: 2,
       },
     ],
     status: { running: false, processed: 1, total: 1 },
   });
 
-  return searchSpy;
+  const sync = vi.spyOn(sessionsApi, "syncContentIndex");
+  renderPage("codex");
+  await screen.findByText("Needle Session");
+  // The list alone doesn't imply that the saved search preference has loaded.
+  await waitFor(() => expect(sync).toHaveBeenCalled());
+  fireEvent.change(screen.getByRole("textbox", { name: "搜索会话" }), {
+    target: { value: query },
+  });
+  await waitFor(() =>
+    expect(searchSpy).toHaveBeenCalledWith(
+      query,
+      ["codex"],
+      expect.any(AbortSignal),
+    ),
+  );
 };
 
 describe("SessionManagerPage", () => {
@@ -264,6 +281,8 @@ describe("SessionManagerPage", () => {
   });
 
   afterEach(() => {
+    // A failed search assertion must not replace the next test's MSW search.
+    vi.restoreAllMocks();
     vi.useRealTimers();
   });
 
@@ -400,42 +419,25 @@ describe("SessionManagerPage", () => {
   });
 
   it("jumps to the message behind the content hit, not the first match", async () => {
-    const searchSpy = setupZetaSession();
-    renderPage("codex");
-    await screen.findByText("Needle Session");
-    fireEvent.change(screen.getByRole("textbox", { name: "搜索会话" }), {
-      target: { value: "zeta" },
-    });
+    await searchNeedleSession("zeta");
     expect(await screen.findByText(/2 条消息命中/)).toBeInTheDocument();
 
     openRow("Needle Session");
     expect(await screen.findByText("2 / 2")).toBeInTheDocument();
-    searchSpy.mockRestore();
   });
 
   it("opens the reader at an extra snippet's message when it is clicked", async () => {
-    const searchSpy = setupZetaSession();
-    renderPage("codex");
-    await screen.findByText("Needle Session");
-    fireEvent.change(screen.getByRole("textbox", { name: "搜索会话" }), {
-      target: { value: "zeta" },
-    });
+    await searchNeedleSession("zeta");
 
     const extras = await screen.findByRole("list", { name: "更多正文命中" });
     fireEvent.click(within(extras).getByRole("button"));
     expect(await screen.findByText("1 / 2")).toBeInTheDocument();
-    searchSpy.mockRestore();
   });
 
   it.each([false, true])(
     "keeps Unicode snippet highlights and clicked message positions aligned (extra: %s)",
     async (extra) => {
-      const searchSpy = setupZetaSession("İZMİR");
-      renderPage("codex");
-      await screen.findByText("Needle Session");
-      fireEvent.change(screen.getByRole("textbox", { name: "搜索会话" }), {
-        target: { value: "i\u0307zmi\u0307r" },
-      });
+      await searchNeedleSession("i\u0307zmi\u0307r", "İZMİR");
       expect(await screen.findByText(/2 条消息命中/)).toBeInTheDocument();
       expect(
         Array.from(
@@ -457,33 +459,15 @@ describe("SessionManagerPage", () => {
       expect(
         Array.from(reader.querySelectorAll("mark"), (mark) => mark.textContent),
       ).toEqual(["İZMİR", "İZMİR"]);
-      searchSpy.mockRestore();
     },
   );
 
   it("uses full-source ranges when cropping changes contextual sigma lowercase", async () => {
     const source = "A" + "\u0301".repeat(100) + "Σ";
     const snippet = "…" + "\u0301".repeat(60) + "Σ";
-    const searchSpy = setupZetaSession(source);
-    searchSpy.mockResolvedValue({
-      hits: [
-        {
-          providerId: "codex",
-          sourcePath: "/mock/codex/needle.jsonl",
-          snippets: [3, 0].map((messageIndex) => ({
-            messageIndex,
-            text: snippet,
-            highlights: [{ start: 61, end: 62 }],
-          })),
-          matchCount: 2,
-        },
-      ],
-      status: { running: false, processed: 1, total: 1 },
-    });
-    renderPage("codex");
-    await screen.findByText("Needle Session");
-    fireEvent.change(screen.getByRole("textbox", { name: "搜索会话" }), {
-      target: { value: "ς" },
+    await searchNeedleSession("ς", source, {
+      text: snippet,
+      highlights: [{ start: 61, end: 62 }],
     });
 
     expect(source.toLowerCase()).toContain("ς");
@@ -495,7 +479,6 @@ describe("SessionManagerPage", () => {
         (mark) => mark.textContent,
       ),
     ).toEqual(["Σ", "Σ"]);
-    searchSpy.mockRestore();
   });
 
   it("syncs the text index again when an unchanged list is refreshed", async () => {
@@ -512,7 +495,6 @@ describe("SessionManagerPage", () => {
       await screen.findByRole("menuitem", { name: "刷新列表" }),
     );
     await waitFor(() => expect(sync).toHaveBeenCalledTimes(2));
-    sync.mockRestore();
   });
 
   it("leaves message text out when content search is turned off", async () => {
@@ -530,11 +512,9 @@ describe("SessionManagerPage", () => {
   });
 
   it("reports a text index failure instead of claiming there are no matches", async () => {
-    const searchSpy = vi
-      .spyOn(sessionsApi, "searchContent")
-      .mockRejectedValue(
-        "Session index error: database disk image is malformed",
-      );
+    vi.spyOn(sessionsApi, "searchContent").mockRejectedValue(
+      "Session index error: database disk image is malformed",
+    );
     renderPage("codex");
     await screen.findByText("Alpha Session");
 
@@ -552,16 +532,13 @@ describe("SessionManagerPage", () => {
       screen.queryByText("没有会话的标题、目录或消息正文包含“const a”"),
     ).not.toBeInTheDocument();
     expect(screen.getByRole("button", { name: "重试" })).toBeInTheDocument();
-    searchSpy.mockRestore();
   });
 
   it("keeps title matches and explains the partial result when only text search fails", async () => {
     // 标题命中照常列出：正文索引坏了不该把整个搜索变成失败
-    const searchSpy = vi
-      .spyOn(sessionsApi, "searchContent")
-      .mockRejectedValue(
-        "Session index error: database disk image is malformed",
-      );
+    vi.spyOn(sessionsApi, "searchContent").mockRejectedValue(
+      "Session index error: database disk image is malformed",
+    );
     renderPage("codex");
     await screen.findByText("Alpha Session");
 
@@ -580,12 +557,22 @@ describe("SessionManagerPage", () => {
         .length,
     ).toBeGreaterThan(0);
     expect(screen.getByText(/malformed/)).toBeInTheDocument();
-    searchSpy.mockRestore();
   });
 
   it("keeps message text search off by default and offers it from an empty search", async () => {
-    setSettings({ sessionContentSearchEnabled: undefined });
+    setSettings({ sessionContentSearchEnabled: undefined, showInTray: false });
+    // The list can render while the independent settings request is pending.
+    const getSettings = settingsApi.get;
+    let releaseSettings!: () => void;
+    const pending = new Promise<void>((resolve) => {
+      releaseSettings = resolve;
+    });
+    vi.spyOn(settingsApi, "get").mockImplementationOnce(async () => {
+      await pending;
+      return getSettings();
+    });
     const sync = vi.spyOn(sessionsApi, "syncContentIndex");
+    const search = vi.spyOn(sessionsApi, "searchContent");
     const save = vi.spyOn(settingsApi, "save");
     renderPage("codex");
     await screen.findByText("Alpha Session");
@@ -602,20 +589,34 @@ describe("SessionManagerPage", () => {
     // 没开启前不读正文、不建索引
     expect(sync).not.toHaveBeenCalled();
 
-    await userEvent.click(screen.getByRole("button", { name: "搜索消息正文" }));
+    const enable = screen.getByRole("button", { name: "搜索消息正文" });
+    expect(enable).toBeDisabled();
+    await userEvent.click(enable);
+    expect(save).not.toHaveBeenCalled();
+    releaseSettings();
+    await waitFor(() => expect(enable).toBeEnabled());
+    expect(sync).not.toHaveBeenCalled();
+    expect(search).not.toHaveBeenCalled();
+    await userEvent.click(enable);
     await waitFor(() =>
       expect(save).toHaveBeenCalledWith(
-        expect.objectContaining({ sessionContentSearchEnabled: true }),
+        expect.objectContaining({
+          sessionContentSearchEnabled: true,
+          showInTray: false,
+        }),
       ),
     );
     await waitFor(() => expect(sync).toHaveBeenCalled());
     // 开启后不用重新输入，当前关键词直接搜到正文命中
     expect(await screen.findByText(/^正文：/)).toBeInTheDocument();
+    expect(search).toHaveBeenCalledWith(
+      "const a",
+      ["codex"],
+      expect.any(AbortSignal),
+    );
     expect(
       screen.queryByRole("button", { name: "搜索消息正文" }),
     ).not.toBeInTheDocument();
-    sync.mockRestore();
-    save.mockRestore();
   });
 
   it("switches to all apps and to time buckets", async () => {
