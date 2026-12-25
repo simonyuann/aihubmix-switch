@@ -232,6 +232,46 @@ describe("loadTranscript", () => {
 });
 
 describe("useSessionTranscript", () => {
+  it("ignores the previous channel when refetch reuses the same query", async () => {
+    let late!: (chunk: TranscriptChunk) => void;
+    let finish!: () => void;
+    api.streamMessages
+      .mockImplementationOnce(
+        (_p: string, _s: string, onChunk: typeof late) =>
+          new Promise<void>((resolve) => {
+            late = onChunk;
+            onChunk(header);
+            finish = resolve;
+          }),
+      )
+      .mockImplementationOnce(
+        streamOf([
+          header,
+          { type: "messages", start: 0, messages: [message("new")] },
+          { type: "done" },
+        ]),
+      );
+    const client = newClient();
+    const { result } = renderHook(() => useSessionTranscript("claude", "/a"), {
+      wrapper: wrapperWith(client),
+    });
+    await waitFor(() => expect(result.current.header).toEqual(header));
+    await act(async () => {
+      await result.current.refetch();
+    });
+    expect(api.streamMessages).toHaveBeenCalledTimes(2);
+    act(() => {
+      late({ type: "messages", start: 0, messages: [message("old")] });
+      late({ type: "done" });
+      finish();
+    });
+    expect(
+      client.getQueryData(sessionKeys.transcript("claude", "/a")),
+    ).toMatchObject({
+      messages: [message("new")],
+    });
+  });
+
   it("ignores late chunks after the cached session is removed and reopened", async () => {
     let push!: (chunk: TranscriptChunk) => void;
     let finish!: () => void;

@@ -148,18 +148,11 @@ export const useSessionTranscript = (
   const queryKey = sessionKeys.transcript(providerId, sourcePath);
   const query = useQuery<TranscriptState>({
     queryKey,
-    queryFn: async () => {
+    queryFn: async ({ signal }) => {
       const previous = queryClient.getQueryData<TranscriptState>(queryKey);
-      const cache = queryClient.getQueryCache();
-      const current = cache.find({ queryKey, exact: true });
       return loadTranscript(providerId!, sourcePath!, (state) => {
-        // Removing a query cannot close a native Channel. A later request may
-        // already own this key when the original stream emits its next chunk.
-        if (
-          !previous?.done &&
-          current &&
-          cache.get(current.queryHash) === current
-        ) {
+        // A native Channel may outlive a cancellation, refetch or cache removal.
+        if (!previous?.done && !signal.aborted) {
           queryClient.setQueryData(queryKey, state);
         }
       });
