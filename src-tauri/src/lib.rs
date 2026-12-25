@@ -195,7 +195,7 @@ fn handle_deeplink_url(
 
     log::info!(
         "✓ Deep link URL detected from {source}: {}",
-        url_for_log(url_str)
+        log_safety::url_for_log(url_str)
     );
 
     let pending = match crate::deeplink::parse_deeplink_url(url_str) {
@@ -309,7 +309,7 @@ fn handle_second_instance(app: &tauri::AppHandle, args: Vec<String>) {
     let _serial = SERIAL.lock_recover();
     log::debug!("Args count: {}", args.len());
     for (i, arg) in args.iter().enumerate() {
-        log::debug!("  arg[{i}]: {}", url_for_log(arg));
+        log::debug!("  arg[{i}]: {}", log_safety::url_for_log(arg));
     }
 
     if crate::lightweight::is_lightweight_mode() {
@@ -1145,7 +1145,7 @@ pub fn run() {
 
                     for (i, url) in urls.iter().enumerate() {
                         let url_str = url.as_str();
-                        log::debug!("  URL[{i}]: {}", url_for_log(url_str));
+                        log::debug!("  URL[{i}]: {}", log_safety::url_for_log(url_str));
 
                         if handle_deeplink_url(&app_handle, url_str, true, "on_open_url") {
                             break; // Process only first ccswitch:// URL
