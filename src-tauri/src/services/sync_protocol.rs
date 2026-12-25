@@ -128,7 +128,7 @@ pub(crate) fn encrypt_artifact_for_upload(
 /// from older/other clients are returned unchanged. An encrypted artifact
 /// without a configured key is a hard error rather than a silent mismatch,
 /// since the caller could not verify or apply it anyway.
-pub(crate) fn decrypt_artifact_from_download(
+fn decrypt_artifact_from_download(
     bytes: Vec<u8>,
     key: &str,
     artifact_name: &str,
@@ -247,7 +247,7 @@ pub(crate) fn validate_upload_against_remote_encryption(
 }
 
 /// Fail-fast check on download before fetching potentially large artifacts.
-pub(crate) fn validate_download_against_remote_encryption(
+fn validate_download_against_remote_encryption(
     remote_manifest: &SyncManifest,
     local_key: &str,
 ) -> Result<(), AppError> {
@@ -310,7 +310,7 @@ pub(crate) struct ArtifactMeta {
 impl ArtifactMeta {
     /// All supported layouts verify the exact plaintext size after opening the body.
     /// Even without manifest encryption metadata, allow the full framing overhead.
-    pub(crate) fn download_limit(&self, name: &str) -> Result<usize, AppError> {
+    fn download_limit(&self, name: &str) -> Result<usize, AppError> {
         validate_snapshot_size(name, self.size, MAX_SYNC_ARTIFACT_BYTES)?;
         Ok(self.size as usize + sync_crypto::ENCRYPTION_OVERHEAD)
     }
@@ -436,7 +436,7 @@ pub(crate) fn effective_db_compat_version(
         .or_else(|| (layout == RemoteLayout::Legacy).then_some(LEGACY_DB_COMPAT_VERSION))
 }
 
-pub(crate) fn validate_manifest_compat(
+fn validate_manifest_version(
     manifest: &SyncManifest,
     layout: RemoteLayout,
 ) -> Result<(), AppError> {
@@ -500,6 +500,82 @@ pub(crate) fn validate_manifest_compat(
 
 // ─── Artifact verification ───────────────────────────────────
 
+/// Transports supply their existing error keys and the authenticated GET operation.
+pub(super) struct SnapshotDownload {
+    pub missing_entry: &'static str,
+    pub missing_file: &'static str,
+}
+
+struct RequiredArtifact<'a> {
+    name: &'static str,
+    meta: &'a ArtifactMeta,
+    max_bytes: usize,
+}
+
+impl SnapshotDownload {
+    /// Both layouts require a SQL file and a ZIP, including for an empty Skills store.
+    /// Extra entries remain available for display but are never fetched.
+    fn required_artifacts<'a>(
+        &self,
+        manifest: &'a SyncManifest,
+    ) -> Result<[RequiredArtifact<'a>; 2], AppError> {
+        let required = |name: &'static str| -> Result<_, AppError> {
+            let meta = manifest.artifacts.get(name).ok_or_else(|| {
+                localized(
+                    self.missing_entry,
+                    format!("manifest 中缺少 artifact: {name}"),
+                    format!("Manifest missing artifact: {name}"),
+                )
+            })?;
+            Ok(RequiredArtifact {
+                name,
+                meta,
+                max_bytes: meta.download_limit(name)?,
+            })
+        };
+        Ok([required(REMOTE_DB_SQL)?, required(REMOTE_SKILLS_ZIP)?])
+    }
+
+    pub(super) fn compatible(&self, manifest: &SyncManifest, layout: RemoteLayout) -> bool {
+        validate_manifest_version(manifest, layout).is_ok()
+            && self.required_artifacts(manifest).is_ok()
+    }
+
+    pub(super) async fn fetch<G>(
+        &self,
+        manifest: &SyncManifest,
+        layout: RemoteLayout,
+        key: &str,
+        mut get: G,
+    ) -> Result<[Vec<u8>; 2], AppError>
+    where
+        G: std::ops::AsyncFnMut(
+            &'static str,
+            usize,
+        ) -> Result<Option<(Vec<u8>, Option<String>)>, AppError>,
+    {
+        // Preserve error precedence and validate both budgets before the first request.
+        validate_manifest_version(manifest, layout)?;
+        validate_download_against_remote_encryption(manifest, key)?;
+        let required = self.required_artifacts(manifest)?;
+        let mut files = [Vec::new(), Vec::new()];
+        for (file, artifact) in files.iter_mut().zip(required) {
+            let name = artifact.name;
+            let (bytes, _) = get(name, artifact.max_bytes).await?.ok_or_else(|| {
+                localized(
+                    self.missing_file,
+                    format!("远端缺少 artifact 文件: {name}"),
+                    format!("Remote artifact file missing: {name}"),
+                )
+            })?;
+            let bytes = decrypt_artifact_from_download(bytes, key, name)?;
+            verify_artifact(&bytes, name, artifact.meta)?;
+            *file = bytes;
+        }
+        Ok(files)
+    }
+}
+
 fn size_label(bytes: u64) -> String {
     const MIB: u64 = 1024 * 1024;
     if bytes % MIB == 0 {
@@ -522,11 +598,7 @@ fn validate_snapshot_size(artifact_name: &str, size: u64, max_bytes: u64) -> Res
 }
 
 /// Verify that downloaded artifact bytes match the expected size and SHA-256 hash.
-pub(crate) fn verify_artifact(
-    bytes: &[u8],
-    artifact_name: &str,
-    meta: &ArtifactMeta,
-) -> Result<(), AppError> {
+fn verify_artifact(bytes: &[u8], artifact_name: &str, meta: &ArtifactMeta) -> Result<(), AppError> {
     // Quick size check before expensive hash
     if bytes.len() as u64 != meta.size {
         return Err(localized(
@@ -822,16 +894,129 @@ mod tests {
         }
     }
 
+    const DOWNLOAD: SnapshotDownload = SnapshotDownload {
+        missing_entry: "test.manifest_missing_artifact",
+        missing_file: "test.remote_missing_artifact",
+    };
+
+    #[tokio::test]
+    async fn incomplete_or_oversized_manifests_never_start_an_artifact_get() {
+        for (layout, version) in [
+            (RemoteLayout::Current, Some(DB_COMPAT_VERSION)),
+            (RemoteLayout::Legacy, None),
+            (RemoteLayout::Legacy, Some(LEGACY_DB_COMPAT_VERSION)),
+        ] {
+            let valid = manifest_with(PROTOCOL_FORMAT, PROTOCOL_VERSION, version);
+            for (missing, oversized) in [
+                (None, None),
+                (Some(REMOTE_DB_SQL), None),
+                (Some(REMOTE_SKILLS_ZIP), None),
+                (None, Some(REMOTE_DB_SQL)),
+                (None, Some(REMOTE_SKILLS_ZIP)),
+            ] {
+                let mut manifest = valid.clone();
+                if let Some(name) = missing {
+                    manifest.artifacts.remove(name);
+                } else if let Some(name) = oversized {
+                    manifest.artifacts.get_mut(name).unwrap().size = MAX_SYNC_ARTIFACT_BYTES + 1;
+                } else {
+                    manifest.artifacts.clear();
+                }
+                assert!(!DOWNLOAD.compatible(&manifest, layout));
+                let mut requests = 0;
+                let result = DOWNLOAD
+                    .fetch(&manifest, layout, "", async |_, _| {
+                        requests += 1;
+                        Ok(None)
+                    })
+                    .await;
+                assert_eq!(requests, 0);
+                let AppError::Localized { key, en, .. } = result.unwrap_err() else {
+                    panic!("expected a localized preflight error");
+                };
+                assert_eq!(
+                    key,
+                    if oversized.is_some() {
+                        "sync.artifact_too_large"
+                    } else {
+                        DOWNLOAD.missing_entry
+                    }
+                );
+                assert!(en.contains(missing.or(oversized).unwrap_or(REMOTE_DB_SQL)));
+            }
+        }
+    }
+
+    #[tokio::test]
+    async fn legacy_download_verifies_required_files_in_order_and_ignores_extra_entries() {
+        let mut manifest = manifest_with(PROTOCOL_FORMAT, PROTOCOL_VERSION, None);
+        for (name, data) in [
+            (REMOTE_DB_SQL, b"db".as_slice()),
+            (REMOTE_SKILLS_ZIP, b"zip".as_slice()),
+        ] {
+            manifest.artifacts.insert(
+                name.to_owned(),
+                artifact(&sha256_hex(data), data.len() as u64),
+            );
+        }
+        manifest
+            .artifacts
+            .insert("extra".into(), artifact("unused", u64::MAX));
+        assert!(DOWNLOAD.compatible(&manifest, RemoteLayout::Legacy));
+        let mut requests = Vec::new();
+        let [sql, zip] = DOWNLOAD
+            .fetch(&manifest, RemoteLayout::Legacy, "", async |name, limit| {
+                requests.push((name, limit));
+                let bytes = if name == REMOTE_DB_SQL {
+                    b"db".to_vec()
+                } else {
+                    b"zip".to_vec()
+                };
+                Ok(Some((bytes, None)))
+            })
+            .await
+            .unwrap();
+        let overhead = sync_crypto::ENCRYPTION_OVERHEAD;
+        assert_eq!(
+            requests,
+            [
+                (REMOTE_DB_SQL, 2 + overhead),
+                (REMOTE_SKILLS_ZIP, 3 + overhead)
+            ]
+        );
+        assert_eq!(sql, b"db");
+        assert_eq!(zip, b"zip");
+    }
+
+    #[tokio::test]
+    async fn download_stops_on_missing_or_invalid_first_file() {
+        let manifest = manifest_with(PROTOCOL_FORMAT, PROTOCOL_VERSION, Some(DB_COMPAT_VERSION));
+        for (response, expected) in [
+            (None, DOWNLOAD.missing_file),
+            (Some((vec![0u8], None)), "sync.artifact_hash_mismatch"),
+        ] {
+            let mut requests = Vec::new();
+            let result = DOWNLOAD
+                .fetch(&manifest, RemoteLayout::Current, "", async |name, _| {
+                    requests.push(name);
+                    Ok(response.clone())
+                })
+                .await;
+            assert_eq!(requests, [REMOTE_DB_SQL]);
+            assert!(matches!(result, Err(AppError::Localized { key, .. }) if key == expected));
+        }
+    }
+
     #[test]
     fn validate_manifest_compat_accepts_supported_manifest() {
         let manifest = manifest_with(PROTOCOL_FORMAT, PROTOCOL_VERSION, Some(DB_COMPAT_VERSION));
-        assert!(validate_manifest_compat(&manifest, RemoteLayout::Current).is_ok());
+        assert!(DOWNLOAD.compatible(&manifest, RemoteLayout::Current));
     }
 
     #[test]
     fn validate_manifest_compat_rejects_wrong_format() {
         let manifest = manifest_with("other-format", PROTOCOL_VERSION, Some(DB_COMPAT_VERSION));
-        assert!(validate_manifest_compat(&manifest, RemoteLayout::Current).is_err());
+        assert!(!DOWNLOAD.compatible(&manifest, RemoteLayout::Current));
     }
 
     #[test]
@@ -841,13 +1026,13 @@ mod tests {
             PROTOCOL_VERSION + 1,
             Some(DB_COMPAT_VERSION),
         );
-        assert!(validate_manifest_compat(&manifest, RemoteLayout::Current).is_err());
+        assert!(!DOWNLOAD.compatible(&manifest, RemoteLayout::Current));
     }
 
     #[test]
     fn validate_manifest_compat_accepts_legacy_manifest_without_db_compat() {
         let manifest = manifest_with(PROTOCOL_FORMAT, PROTOCOL_VERSION, None);
-        assert!(validate_manifest_compat(&manifest, RemoteLayout::Legacy).is_ok());
+        assert!(DOWNLOAD.compatible(&manifest, RemoteLayout::Legacy));
     }
 
     #[test]
@@ -857,7 +1042,7 @@ mod tests {
             PROTOCOL_VERSION,
             Some(LEGACY_DB_COMPAT_VERSION),
         );
-        assert!(validate_manifest_compat(&manifest, RemoteLayout::Current).is_err());
+        assert!(!DOWNLOAD.compatible(&manifest, RemoteLayout::Current));
     }
 
     #[test]
@@ -867,7 +1052,7 @@ mod tests {
             PROTOCOL_VERSION,
             Some(DB_COMPAT_VERSION + 1),
         );
-        assert!(validate_manifest_compat(&manifest, RemoteLayout::Legacy).is_err());
+        assert!(!DOWNLOAD.compatible(&manifest, RemoteLayout::Legacy));
     }
 
     #[test]
@@ -973,7 +1158,7 @@ mod tests {
             (RemoteLayout::Legacy, Some(DB_COMPAT_VERSION)),
         ] {
             let mut manifest = manifest_with(PROTOCOL_FORMAT, PROTOCOL_VERSION, version);
-            validate_manifest_compat(&manifest, layout).unwrap();
+            assert!(DOWNLOAD.compatible(&manifest, layout));
             for size in [0, 7, MAX_SYNC_ARTIFACT_BYTES] {
                 manifest.artifacts.get_mut(REMOTE_DB_SQL).unwrap().size = size;
                 let budget = manifest.artifacts[REMOTE_DB_SQL]
@@ -990,7 +1175,7 @@ mod tests {
         let mut json = serde_json::to_value(&legacy).unwrap();
         assert!(json.get("dbCompatVersion").is_none() && json.get("encryption").is_none());
         let parsed: SyncManifest = serde_json::from_value(json.clone()).unwrap();
-        validate_manifest_compat(&parsed, RemoteLayout::Legacy).unwrap();
+        assert!(DOWNLOAD.compatible(&parsed, RemoteLayout::Legacy));
         json["artifacts"][REMOTE_DB_SQL]
             .as_object_mut()
             .unwrap()
@@ -1081,7 +1266,7 @@ mod tests {
             REMOTE_DB_SQL.to_string(),
             artifact(&sha256_hex(b"secret sql"), b"secret sql".len() as u64),
         );
-        validate_manifest_compat(&legacy, RemoteLayout::Legacy).unwrap();
+        assert!(DOWNLOAD.compatible(&legacy, RemoteLayout::Legacy));
         validate_download_against_remote_encryption(&legacy, "my-key").unwrap();
         let meta = &legacy.artifacts[REMOTE_DB_SQL];
         assert_eq!(bytes.len(), meta.download_limit(REMOTE_DB_SQL).unwrap());
@@ -1191,11 +1376,24 @@ mod tests {
         assert!(validate_upload_against_remote_encryption(Some(&remote), "", true).is_err());
     }
 
-    #[test]
-    fn download_guard_validates_key_before_fetching_artifacts() {
-        let remote = encrypted_manifest("shared-key");
+    #[tokio::test]
+    async fn download_guard_validates_key_before_fetching_artifacts() {
+        let mut remote = encrypted_manifest("shared-key");
         assert!(validate_download_against_remote_encryption(&remote, "shared-key").is_ok());
-        assert!(validate_download_against_remote_encryption(&remote, "").is_err());
-        assert!(validate_download_against_remote_encryption(&remote, "wrong-key").is_err());
+        remote.artifacts.clear();
+        for (key, expected) in [
+            ("", "sync.encryption.missing_key"),
+            ("wrong-key", "sync.encryption.download_key_mismatch"),
+        ] {
+            let mut requested = false;
+            let result = DOWNLOAD
+                .fetch(&remote, RemoteLayout::Current, key, async |_, _| {
+                    requested = true;
+                    Ok(None)
+                })
+                .await;
+            assert!(!requested);
+            assert!(matches!(result, Err(AppError::Localized { key, .. }) if key == expected));
+        }
     }
 }

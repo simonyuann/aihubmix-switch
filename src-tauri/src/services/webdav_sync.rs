@@ -3,8 +3,6 @@
 //! Implements manifest-based synchronization on top of the HTTP transport
 //! primitives in [`super::webdav`]. Artifact set: `db.sql` + `skills.zip`.
 
-use std::collections::BTreeMap;
-
 use serde_json::Value;
 
 use crate::error::AppError;
@@ -15,12 +13,16 @@ use crate::services::webdav::{
 use crate::settings::{update_webdav_sync_status, WebDavSyncSettings};
 
 use super::sync_protocol::{
-    apply_snapshot, build_local_snapshot, decrypt_artifact_from_download,
-    effective_db_compat_version, encrypt_artifact_for_upload, inspect_remote_encryption, localized,
-    persist_sync_success_best_effort, sha256_hex, validate_download_against_remote_encryption,
-    validate_manifest_compat, validate_upload_against_remote_encryption, verify_artifact,
-    ArtifactMeta, RemoteLayout, SyncManifest, DB_COMPAT_VERSION, MAX_MANIFEST_BYTES,
-    PROTOCOL_VERSION, REMOTE_DB_SQL, REMOTE_MANIFEST, REMOTE_SKILLS_ZIP,
+    apply_snapshot, build_local_snapshot, effective_db_compat_version, encrypt_artifact_for_upload,
+    inspect_remote_encryption, localized, persist_sync_success_best_effort, sha256_hex,
+    validate_upload_against_remote_encryption, RemoteLayout, SnapshotDownload, SyncManifest,
+    DB_COMPAT_VERSION, MAX_MANIFEST_BYTES, PROTOCOL_VERSION, REMOTE_DB_SQL, REMOTE_MANIFEST,
+    REMOTE_SKILLS_ZIP,
+};
+
+const DOWNLOAD: SnapshotDownload = SnapshotDownload {
+    missing_entry: "webdav.sync.manifest_missing_artifact",
+    missing_file: "webdav.sync.remote_missing_artifact",
 };
 
 /// Content type for the manifest PUT. Some WebDAV servers (e.g. CSTCloud
@@ -129,29 +131,17 @@ pub async fn download(
             )
         })?;
 
-    validate_manifest_compat(&snapshot.manifest, snapshot.layout)?;
-    validate_download_against_remote_encryption(
-        &snapshot.manifest,
-        settings.encryption_key.trim(),
-    )?;
-
-    // Download and verify artifacts
-    let db_sql = download_and_verify(
-        settings,
-        &auth,
-        snapshot.layout,
-        REMOTE_DB_SQL,
-        &snapshot.manifest.artifacts,
-    )
-    .await?;
-    let skills_zip = download_and_verify(
-        settings,
-        &auth,
-        snapshot.layout,
-        REMOTE_SKILLS_ZIP,
-        &snapshot.manifest.artifacts,
-    )
-    .await?;
+    let [db_sql, skills_zip] = DOWNLOAD
+        .fetch(
+            &snapshot.manifest,
+            snapshot.layout,
+            settings.encryption_key.trim(),
+            async |name, max_bytes| {
+                let url = remote_file_url(settings, snapshot.layout, name)?;
+                get_bytes(&url, &auth, max_bytes).await
+            },
+        )
+        .await?;
 
     // Apply snapshot
     apply_snapshot(db, &db_sql, &skills_zip)?;
@@ -177,7 +167,7 @@ pub async fn fetch_remote_info(settings: &WebDavSyncSettings) -> Result<Option<V
     let Some(snapshot) = find_remote_snapshot(settings, &auth).await? else {
         return Ok(None);
     };
-    let compatible = validate_manifest_compat(&snapshot.manifest, snapshot.layout).is_ok();
+    let compatible = DOWNLOAD.compatible(&snapshot.manifest, snapshot.layout);
     let db_compat_version = effective_db_compat_version(&snapshot.manifest, snapshot.layout);
     let encryption_status =
         inspect_remote_encryption(Some(&snapshot.manifest), settings.encryption_key.trim());
@@ -234,40 +224,6 @@ async fn fetch_remote_snapshot(
         manifest_bytes,
         manifest_etag,
     }))
-}
-// ─── Download & verify ───────────────────────────────────────
-
-async fn download_and_verify(
-    settings: &WebDavSyncSettings,
-    auth: &WebDavAuth,
-    layout: RemoteLayout,
-    artifact_name: &str,
-    artifacts: &BTreeMap<String, ArtifactMeta>,
-) -> Result<Vec<u8>, AppError> {
-    let meta = artifacts.get(artifact_name).ok_or_else(|| {
-        localized(
-            "webdav.sync.manifest_missing_artifact",
-            format!("manifest 中缺少 artifact: {artifact_name}"),
-            format!("Manifest missing artifact: {artifact_name}"),
-        )
-    })?;
-    let max_bytes = meta.download_limit(artifact_name)?;
-
-    let url = remote_file_url(settings, layout, artifact_name)?;
-    let (bytes, _) = get_bytes(&url, auth, max_bytes).await?.ok_or_else(|| {
-        localized(
-            "webdav.sync.remote_missing_artifact",
-            format!("远端缺少 artifact 文件: {artifact_name}"),
-            format!("Remote artifact file missing: {artifact_name}"),
-        )
-    })?;
-
-    // Decrypt if encrypted and key is configured
-    let bytes =
-        decrypt_artifact_from_download(bytes, settings.encryption_key.trim(), artifact_name)?;
-
-    verify_artifact(&bytes, artifact_name, meta)?;
-    Ok(bytes)
 }
 
 // ─── Remote path helpers ─────────────────────────────────────

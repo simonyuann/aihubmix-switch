@@ -3,8 +3,6 @@
 //! Implements manifest-based synchronization on top of the S3 transport
 //! primitives in [`super::s3`]. Artifact set: `db.sql` + `skills.zip`.
 
-use std::collections::BTreeMap;
-
 use serde_json::Value;
 
 use crate::error::AppError;
@@ -12,12 +10,16 @@ use crate::services::s3::{self, S3Credentials};
 use crate::settings::{update_s3_sync_status, S3SyncSettings};
 
 use super::sync_protocol::{
-    apply_snapshot, build_local_snapshot, decrypt_artifact_from_download,
-    encrypt_artifact_for_upload, inspect_remote_encryption, localized,
-    persist_sync_success_best_effort, sha256_hex, validate_download_against_remote_encryption,
-    validate_manifest_compat, validate_upload_against_remote_encryption, verify_artifact,
-    ArtifactMeta, RemoteLayout, SyncManifest, DB_COMPAT_VERSION, MAX_MANIFEST_BYTES,
-    PROTOCOL_VERSION, REMOTE_DB_SQL, REMOTE_MANIFEST, REMOTE_SKILLS_ZIP,
+    apply_snapshot, build_local_snapshot, encrypt_artifact_for_upload, inspect_remote_encryption,
+    localized, persist_sync_success_best_effort, sha256_hex,
+    validate_upload_against_remote_encryption, RemoteLayout, SnapshotDownload, SyncManifest,
+    DB_COMPAT_VERSION, MAX_MANIFEST_BYTES, PROTOCOL_VERSION, REMOTE_DB_SQL, REMOTE_MANIFEST,
+    REMOTE_SKILLS_ZIP,
+};
+
+const DOWNLOAD: SnapshotDownload = SnapshotDownload {
+    missing_entry: "s3.sync.manifest_missing_artifact",
+    missing_file: "s3.sync.remote_missing_artifact",
 };
 
 // ─── Public API ──────────────────────────────────────────────
@@ -125,13 +127,17 @@ pub async fn download(
             source: e,
         })?;
 
-    validate_manifest_compat(&manifest, RemoteLayout::Current)?;
-    validate_download_against_remote_encryption(&manifest, settings.encryption_key.trim())?;
-
-    // Download and verify artifacts
-    let db_sql = download_and_verify(settings, &creds, REMOTE_DB_SQL, &manifest.artifacts).await?;
-    let skills_zip =
-        download_and_verify(settings, &creds, REMOTE_SKILLS_ZIP, &manifest.artifacts).await?;
+    let [db_sql, skills_zip] = DOWNLOAD
+        .fetch(
+            &manifest,
+            RemoteLayout::Current,
+            settings.encryption_key.trim(),
+            async |name, max_bytes| {
+                let key = s3_key(settings, name);
+                s3::get_object(&creds, &key, max_bytes).await
+            },
+        )
+        .await?;
 
     // Apply snapshot
     apply_snapshot(db, &db_sql, &skills_zip)?;
@@ -161,7 +167,7 @@ pub async fn fetch_remote_info(settings: &S3SyncSettings) -> Result<Option<Value
         source: e,
     })?;
 
-    let compatible = validate_manifest_compat(&manifest, RemoteLayout::Current).is_ok();
+    let compatible = DOWNLOAD.compatible(&manifest, RemoteLayout::Current);
     let encryption_status =
         inspect_remote_encryption(Some(&manifest), settings.encryption_key.trim());
 
@@ -181,42 +187,6 @@ pub async fn fetch_remote_info(settings: &S3SyncSettings) -> Result<Option<Value
     });
 
     Ok(Some(payload))
-}
-
-// ─── Download & verify ───────────────────────────────────────
-
-async fn download_and_verify(
-    settings: &S3SyncSettings,
-    creds: &S3Credentials,
-    artifact_name: &str,
-    artifacts: &BTreeMap<String, ArtifactMeta>,
-) -> Result<Vec<u8>, AppError> {
-    let meta = artifacts.get(artifact_name).ok_or_else(|| {
-        localized(
-            "s3.sync.manifest_missing_artifact",
-            format!("manifest 中缺少 artifact: {artifact_name}"),
-            format!("Manifest missing artifact: {artifact_name}"),
-        )
-    })?;
-    let max_bytes = meta.download_limit(artifact_name)?;
-
-    let key = s3_key(settings, artifact_name);
-    let (bytes, _) = s3::get_object(creds, &key, max_bytes)
-        .await?
-        .ok_or_else(|| {
-            localized(
-                "s3.sync.remote_missing_artifact",
-                format!("远端缺少 artifact 文件: {artifact_name}"),
-                format!("Remote artifact file missing: {artifact_name}"),
-            )
-        })?;
-
-    // Decrypt if encrypted and key is configured
-    let bytes =
-        decrypt_artifact_from_download(bytes, settings.encryption_key.trim(), artifact_name)?;
-
-    verify_artifact(&bytes, artifact_name, meta)?;
-    Ok(bytes)
 }
 
 // ─── S3 key helpers ──────────────────────────────────────────
