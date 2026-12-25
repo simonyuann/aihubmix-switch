@@ -403,7 +403,7 @@ mod tests {
             }
         });
 
-        let client = reqwest::Client::builder().no_proxy().build().unwrap();
+        let client = crate::test_support::direct_http_client();
         tokio::time::timeout(Duration::from_secs(5), async {
             put_bytes_with_client(&client, &url, &None, b"data".to_vec(), "application/sql")
                 .await

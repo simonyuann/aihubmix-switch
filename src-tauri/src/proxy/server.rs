@@ -584,7 +584,7 @@ mod tests {
         );
         let info = proxy.start().await.unwrap();
         let url = format!("http://[::1]:{}/health", info.port);
-        let client = reqwest::Client::builder().no_proxy().build().unwrap();
+        let client = crate::test_support::direct_http_client();
         let first = client.get(&url).send().await.unwrap();
         assert_eq!(first.status(), StatusCode::OK);
         first.bytes().await.unwrap();
@@ -675,7 +675,7 @@ mod tests {
             None,
         );
         let proxy_info = proxy.start().await.expect("start test proxy");
-        let client = reqwest::Client::new();
+        let client = crate::test_support::direct_http_client();
         for path in [
             "/responses",
             "/v1/responses",
@@ -710,7 +710,7 @@ mod tests {
         );
         let info = proxy.start().await.expect("start test proxy");
         let base = format!("http://127.0.0.1:{}", info.port);
-        let client = reqwest::Client::builder().no_proxy().build().unwrap();
+        let client = crate::test_support::direct_http_client();
 
         let no_cors_post = client
             .post(format!("{base}/v1/messages"))
@@ -771,7 +771,7 @@ mod tests {
             None,
         );
         let info = proxy.start().await.expect("start wildcard proxy");
-        let client = reqwest::Client::builder().no_proxy().build().unwrap();
+        let client = crate::test_support::direct_http_client();
 
         let rebinding = client
             .get(format!("http://127.0.0.1:{}/status", info.port))
@@ -946,7 +946,7 @@ mod tests {
             None,
         );
         let proxy_info = proxy.start().await.expect("start test proxy");
-        let client = reqwest::Client::new();
+        let client = crate::test_support::direct_http_client();
 
         let cases = [
             (
@@ -1109,7 +1109,7 @@ data: {\"type\":\"response.completed\",\"response\":{\"id\":\"resp_1\",\"status\
             None,
         );
         let proxy_info = proxy.start().await.expect("start test proxy");
-        let client = reqwest::Client::new();
+        let client = crate::test_support::direct_http_client();
         let compaction_body = json!({
             "model": "gpt-5",
             "stream": true,
@@ -1237,7 +1237,7 @@ data: {\"type\":\"response.completed\",\"response\":{\"id\":\"resp_1\",\"status\
             None,
         );
         let proxy_info = proxy.start().await.expect("start test proxy");
-        let client = reqwest::Client::new();
+        let client = crate::test_support::direct_http_client();
         let aliases = [
             "/images/generations",
             "/v1/images/generations",
@@ -1451,7 +1451,7 @@ data: {\"type\":\"response.completed\",\"response\":{\"id\":\"resp_1\",\"status\
             None,
         );
         let proxy_info = proxy.start().await.expect("start test proxy");
-        let client = reqwest::Client::new();
+        let client = crate::test_support::direct_http_client();
         let aliases = [
             "/images/edits",
             "/v1/images/edits",
@@ -1689,7 +1689,7 @@ data: {\"type\":\"response.completed\",\"response\":{\"id\":\"resp_1\",\"status\
             None,
         );
         let proxy_info = proxy.start().await.expect("start test proxy");
-        let client = reqwest::Client::new();
+        let client = crate::test_support::direct_http_client();
         let aliases = [
             "/alpha/search",
             "/v1/alpha/search",
@@ -1990,7 +1990,7 @@ data: {\"type\":\"response.completed\",\"response\":{\"id\":\"resp_1\",\"status\
                 .await;
         let (_db, port, proxy) =
             start_proxy_with_claude_provider(format!("http://{mock_addr}")).await;
-        let client = reqwest::Client::new();
+        let client = crate::test_support::direct_http_client();
 
         let mut request_body = safeguards_test_body();
         request_body["stream"] = Value::Bool(false);
@@ -2038,7 +2038,7 @@ data: {\"type\":\"message_stop\"}\n\
                 .await;
         let (_db, port, proxy) =
             start_proxy_with_claude_provider(format!("http://{mock_addr}")).await;
-        let client = reqwest::Client::new();
+        let client = crate::test_support::direct_http_client();
 
         let mut request_body = safeguards_test_body();
         request_body["stream"] = Value::Bool(true);

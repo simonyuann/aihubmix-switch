@@ -92,11 +92,6 @@ mod tests {
         port
     }
 
-    // 测试一律显式指定代理或不用代理，不受开发机系统代理影响。
-    fn direct() -> reqwest::Client {
-        reqwest::Client::builder().no_proxy().build().unwrap()
-    }
-
     fn via(proxy_port: u16) -> reqwest::Client {
         reqwest::Client::builder()
             .proxy(reqwest::Proxy::all(format!("http://127.0.0.1:{proxy_port}")).unwrap())
@@ -118,7 +113,10 @@ mod tests {
         let info = proxy.start().await.expect("start test proxy");
         let origin = format!("http://127.0.0.1:{}", info.port);
 
-        assert_eq!(check(&direct(), &origin).await, None);
+        assert_eq!(
+            check(&crate::test_support::direct_http_client(), &origin).await,
+            None
+        );
         let intercept = via(canned_server(
             "HTTP/1.1 502 Bad Gateway\r\ncontent-length: 0\r\nconnection: close\r\n\r\n",
         )
@@ -149,7 +147,9 @@ mod tests {
             canned_server("HTTP/1.1 200 OK\r\ncontent-length: 2\r\nconnection: close\r\n\r\nok")
                 .await;
         let origin = format!("http://127.0.0.1:{other}");
-        assert!(check(&direct(), &origin).await.is_some());
+        assert!(check(&crate::test_support::direct_http_client(), &origin)
+            .await
+            .is_some());
     }
 
     #[tokio::test]

@@ -3,6 +3,12 @@
 use std::ffi::{OsStr, OsString};
 use std::path::Path;
 
+/// Local fixtures must not inherit a developer proxy, or a temporary proxy
+/// installed by an unrelated test. Tests of proxy discovery use explicit clients.
+pub(crate) fn direct_http_client() -> reqwest::Client {
+    reqwest::Client::builder().no_proxy().build().unwrap()
+}
+
 /// Process environment changes that last as long as the guard. On drop every
 /// variable goes back to what it was before (set again, or removed if it was
 /// unset), last change first.

@@ -388,7 +388,7 @@ mod tests {
             .unwrap()
             .1
             .into_owned();
-        let client = reqwest::Client::builder().no_proxy().build().unwrap();
+        let client = crate::test_support::direct_http_client();
         let bad = client
             .get(format!("{base}?state=wrong&code=c"))
             .send()
@@ -562,7 +562,7 @@ mod tests {
             .get(&response.device_code)
             .cloned()
             .unwrap();
-        let client = reqwest::Client::builder().no_proxy().build().unwrap();
+        let client = crate::test_support::direct_http_client();
         let callback = client
             .get(format!("http://127.0.0.1:{port}/auth/callback"))
             .query(&[
@@ -593,7 +593,7 @@ mod tests {
         let manager = CodexOAuthManager::new(dir.path().into());
         let listener = bind_callback_listener(0).await.unwrap();
         let port = listener.local_addr().unwrap().port();
-        let client = reqwest::Client::builder().no_proxy().build().unwrap();
+        let client = crate::test_support::direct_http_client();
         manager
             .start_browser_flow_with_listener(None, listener, Duration::from_secs(LOGIN_LIFETIME))
             .await

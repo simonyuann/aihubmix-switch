@@ -144,9 +144,13 @@ mod tests {
 
     #[test]
     fn codex_oauth_model_discovery_uses_current_client_identity() {
-        let request = build_models_request(&reqwest::Client::new(), "test-token", "test-account")
-            .build()
-            .unwrap();
+        let request = build_models_request(
+            &crate::test_support::direct_http_client(),
+            "test-token",
+            "test-account",
+        )
+        .build()
+        .unwrap();
         assert_eq!(request.headers()["authorization"], "Bearer test-token");
         assert_eq!(request.headers()["chatgpt-account-id"], "test-account");
         assert_eq!(request.headers()["originator"], "codex_cli_rs");
