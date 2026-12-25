@@ -4846,7 +4846,20 @@ fn unpacked_desktop_cli_supplies_its_own_model_window() {
     let catalog = json!({"models":[row]});
     fs::write(
         &cli,
-        format!("#!/bin/sh\ncat <<'AIHUB_MODELS'\n{catalog}\nAIHUB_MODELS\n"),
+        // Discovery ranks versioned CLIs first. Give the fixture a synthetic
+        // version so a real installation cannot supply this test's prompt.
+        format!(
+            r#"#!/bin/sh
+if [ "$1" = "--version" ]; then
+    echo 'codex-cli 999.0.0'
+    exit 0
+fi
+[ "$*" = "debug models --bundled" ] || exit 1
+cat <<'AIHUB_MODELS'
+{catalog}
+AIHUB_MODELS
+"#
+        ),
     )
     .unwrap();
     fs::set_permissions(&cli, fs::Permissions::from_mode(0o755)).unwrap();
