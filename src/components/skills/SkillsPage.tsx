@@ -21,7 +21,8 @@ import {
   PopoverContent,
   PopoverTrigger,
 } from "@/components/ui/popover";
-import { AppGlyph, APP_DISPLAY_NAME } from "@/components/shell/AppGlyph";
+import { AppGlyph } from "@/components/shell/AppGlyph";
+import { APP_DISPLAY_NAME } from "@/config/appConfig";
 import {
   useAddSkillRepo,
   useDiscoverableSkills,

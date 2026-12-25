@@ -4,7 +4,7 @@ import { Button } from "@/components/ui/button";
 import { FieldError } from "@/components/ui/field";
 import { Sheet, SheetDescription } from "@/components/ui/sheet";
 import { SheetPageContent } from "@/components/common/SheetPageContent";
-import { APP_DISPLAY_NAME } from "@/components/shell/AppGlyph";
+import { APP_DISPLAY_NAME } from "@/config/appConfig";
 import type { Prompt, AppId } from "@/lib/api";
 import { fieldClass } from "@/components/ui/input";
 import { cn } from "@/lib/utils";

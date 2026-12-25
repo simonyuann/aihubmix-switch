@@ -1,6 +1,71 @@
 import { describe, expect, it } from "vitest";
-import { orderAppIds } from "@/config/appConfig";
-import { APP_IDS } from "@/config/appSpecs";
+import {
+  APP_DISPLAY_NAME,
+  appDisplayName,
+  DEFAULT_VISIBLE_APPS,
+  getAppLabel,
+  orderAppIds,
+} from "@/config/appConfig";
+import { APP_IDS, appHas, isKnownAppId } from "@/config/appSpecs";
+
+describe("app identity", () => {
+  it("keeps every app visible and pairs its full name with the default order", () => {
+    expect(Object.entries(DEFAULT_VISIBLE_APPS)).toEqual(
+      APP_IDS.map((id) => [id, true]),
+    );
+    expect(APP_IDS.map((id) => APP_DISPLAY_NAME[id])).toEqual([
+      "Claude Code",
+      "Claude Desktop",
+      "Codex",
+      "Gemini CLI",
+      "Grok Build",
+      "OpenCode",
+      "OpenClaw",
+      "Hermes",
+      "Pi",
+      "MiniMax Code",
+      "Kimi Code",
+      "DeepSeek Harness",
+      "Antigravity",
+      "Oh My Pi",
+      "GitHub Copilot CLI",
+      "WorkBuddy",
+      "CodeBuddy CLI",
+      "ZCode",
+      "Qoder CLI",
+    ]);
+  });
+
+  it("keeps compact labels for proxy and deep-link messages", () => {
+    expect(
+      APP_IDS.filter((id) => getAppLabel(id) !== APP_DISPLAY_NAME[id]),
+    ).toEqual(["claude", "gemini", "copilot"]);
+    expect(["claude", "gemini", "copilot"].map(getAppLabel)).toEqual([
+      "Claude",
+      "Gemini",
+      "Copilot CLI",
+    ]);
+  });
+
+  it("recognizes registered ids independently of their capabilities", () => {
+    for (const id of APP_IDS) {
+      expect(isKnownAppId(id)).toBe(true);
+      expect(appDisplayName(id)).toBe(APP_DISPLAY_NAME[id]);
+    }
+    expect(appHas("claude-desktop", "skills")).toBe(false);
+  });
+
+  it.each(["future-app", "constructor", "__proto__", "toString"])(
+    "preserves the raw label for %s without accepting it as an app",
+    (id) => {
+      expect(isKnownAppId(id)).toBe(false);
+      expect(appHas(id, "skills")).toBe(false);
+      expect(appDisplayName(id)).toBe(id);
+      expect(getAppLabel(id)).toBe(id);
+      expect(orderAppIds([id])).toEqual(APP_IDS);
+    },
+  );
+});
 
 describe("orderAppIds", () => {
   it("falls back to the default order when nothing is saved", () => {

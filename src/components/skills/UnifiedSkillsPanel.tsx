@@ -34,7 +34,8 @@ import {
 import { HoverTip } from "@/components/ui/hover-tip";
 import { Checkbox } from "@/components/ui/checkbox";
 import { AppPageHeader } from "@/components/shell/AppPageHeader";
-import { AppGlyph, APP_DISPLAY_NAME } from "@/components/shell/AppGlyph";
+import { AppGlyph } from "@/components/shell/AppGlyph";
+import { APP_DISPLAY_NAME } from "@/config/appConfig";
 import { SkillsIcon } from "@/components/BrandIcons";
 import {
   type ImportSkillSelection,

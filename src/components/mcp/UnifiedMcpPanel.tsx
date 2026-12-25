@@ -24,7 +24,7 @@ import {
 import { DialogDescription, DialogTitle } from "@/components/ui/dialog";
 import { HoverTip } from "@/components/ui/hover-tip";
 import { AppPageHeader } from "@/components/shell/AppPageHeader";
-import { APP_DISPLAY_NAME } from "@/components/shell/AppGlyph";
+import { APP_DISPLAY_NAME } from "@/config/appConfig";
 import { useIsMutating } from "@tanstack/react-query";
 import {
   MCP_UPSERT_MUTATION_KEY,

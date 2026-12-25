@@ -18,7 +18,8 @@ import { qoderEdition } from "@/config/qoder";
 import { workbuddyEdition } from "@/config/workbuddy";
 import { CodexAuthSettings } from "@/components/settings/CodexAuthSettings";
 import { CopilotVscodeSettings } from "@/components/settings/CopilotVscodeSettings";
-import { APP_DISPLAY_NAME, AppGlyph } from "@/components/shell/AppGlyph";
+import { AppGlyph } from "@/components/shell/AppGlyph";
+import { APP_DISPLAY_NAME } from "@/config/appConfig";
 import {
   SettingsBlock,
   SettingsCard,

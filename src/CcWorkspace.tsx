@@ -100,7 +100,7 @@ import {
 } from "@/components/shell/AppPageHeader";
 import { WindowControlsContext } from "@/components/ui/window-chrome";
 import { WindowControls } from "@/components/shell/WindowControls";
-import { APP_DISPLAY_NAME, AppGlyph } from "@/components/shell/AppGlyph";
+import { AppGlyph } from "@/components/shell/AppGlyph";
 import { ProfileSwitcher } from "@/components/profiles/ProfileSwitcher";
 import { ProviderList } from "@/components/providers/ProviderList";
 import {
@@ -143,7 +143,12 @@ import { invalidatePiProviderCaches, usePiCurrentState } from "@/lib/query/pi";
 import { invalidateAdditiveProviderCaches } from "@/lib/query/additiveLiveState";
 import { opencodeLiveProviderIdsQuery } from "@/lib/query/opencode";
 import OpenClawHealthBanner from "@/components/openclaw/OpenClawHealthBanner";
-import { DEFAULT_VISIBLE_APPS, orderAppIds } from "@/config/appConfig";
+import {
+  APP_DISPLAY_NAME,
+  appDisplayName,
+  DEFAULT_VISIBLE_APPS,
+  orderAppIds,
+} from "@/config/appConfig";
 import { qoderEdition, qoderToolId } from "@/config/qoder";
 import { EditProviderHost } from "@/components/providers/EditProviderHost";
 import { preloadOnIdle } from "@/lib/preloadOnIdle";
@@ -153,6 +158,7 @@ import {
   APP_IDS_WITH,
   type AppIdWith,
   appHas,
+  isKnownAppId,
 } from "@/config/appSpecs";
 
 // Keep the provider page and event listeners ready at startup. Editors, charts
@@ -246,8 +252,8 @@ interface SyncStatusUpdatedPayload {
 type OpenClawConfigTab = "env" | "tools" | "agents";
 
 const getInitialApp = (): AppId => {
-  const saved = localStorage.getItem(APP_STORAGE_KEY) as AppId | null;
-  if (saved && APP_IDS.includes(saved)) {
+  const saved = localStorage.getItem(APP_STORAGE_KEY);
+  if (saved && isKnownAppId(saved)) {
     return saved;
   }
   return "claude";
@@ -255,8 +261,8 @@ const getInitialApp = (): AppId => {
 
 const SIMPLE_APP_STORAGE_KEY = "aihubmix:active-tool";
 const getInitialSimpleApp = (): AppId => {
-  const saved = localStorage.getItem(SIMPLE_APP_STORAGE_KEY) as AppId | null;
-  return saved && APP_IDS.includes(saved) ? saved : "codex";
+  const saved = localStorage.getItem(SIMPLE_APP_STORAGE_KEY);
+  return saved && isKnownAppId(saved) ? saved : "codex";
 };
 
 function CcWorkspace() {
@@ -770,7 +776,7 @@ function CcWorkspace() {
   useTauriEvent<{ appType: AppId; origin: string }>(
     "proxy-loopback-hijacked",
     (payload) => {
-      const app = APP_DISPLAY_NAME[payload.appType] ?? payload.appType;
+      const app = appDisplayName(payload.appType);
       toast.warning(
         t("notifications.proxyLoopbackHijacked", {
           app,

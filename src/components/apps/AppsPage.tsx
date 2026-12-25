@@ -53,7 +53,12 @@ import type {
   ToolInstallationReport,
 } from "@/lib/api/settings";
 import type { VisibleApps } from "@/types";
-import { DEFAULT_VISIBLE_APPS, orderAppIds } from "@/config/appConfig";
+import {
+  APP_DISPLAY_NAME,
+  DEFAULT_VISIBLE_APPS,
+  orderAppIds,
+} from "@/config/appConfig";
+import { APP_IDS } from "@/config/appSpecs";
 import {
   getDesktopAppStatus,
   isToolPresent,
@@ -91,11 +96,7 @@ import {
   SelectValue,
 } from "@/components/ui/select";
 import { AppPageHeader } from "@/components/shell/AppPageHeader";
-import {
-  APP_DISPLAY_NAME,
-  AppGlyph,
-  type AppGlyphBadge,
-} from "@/components/shell/AppGlyph";
+import { AppGlyph, type AppGlyphBadge } from "@/components/shell/AppGlyph";
 import { ToolUpgradeConfirmDialog } from "@/components/settings/ToolUpgradeConfirmDialog";
 import {
   getToolInstallSourceLabel,
@@ -138,7 +139,7 @@ const ROW_BY_APP = Object.fromEntries([
   ...TOOL_NAMES.map((tool) => [TOOL_APP_IDS[tool], { kind: "tool", tool }]),
 ]) as Record<AppId, Row>;
 
-const alphabeticalAppOrder = (Object.keys(ROW_BY_APP) as AppId[]).sort(
+const alphabeticalAppOrder = [...APP_IDS].sort(
   (left, right) =>
     APP_DISPLAY_NAME[left].localeCompare(APP_DISPLAY_NAME[right], "en"),
 );

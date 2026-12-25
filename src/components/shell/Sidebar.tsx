@@ -52,7 +52,8 @@ import { DRAG_REGION_ATTR, DRAG_REGION_STYLE, isMac } from "@/lib/platform";
 import { cn } from "@/lib/utils";
 import type { TourAnchor } from "@/components/OnboardingTour";
 import ccswitchLogo from "@/assets/icons/aihubmix-a.png";
-import { APP_DISPLAY_NAME, AppGlyph } from "./AppGlyph";
+import { AppGlyph } from "./AppGlyph";
+import { APP_DISPLAY_NAME } from "@/config/appConfig";
 
 const NO_DRAG = { WebkitAppRegion: "no-drag" } as React.CSSProperties;
 

@@ -2,7 +2,7 @@ import { useMemo } from "react";
 import { useTranslation } from "react-i18next";
 import { Download, FileText, Plus } from "lucide-react";
 import { Button } from "@/components/ui/button";
-import { APP_DISPLAY_NAME } from "@/components/shell/AppGlyph";
+import { APP_DISPLAY_NAME } from "@/config/appConfig";
 import type { AppId, Prompt } from "@/lib/api";
 import PromptListItem from "./PromptListItem";
 import {

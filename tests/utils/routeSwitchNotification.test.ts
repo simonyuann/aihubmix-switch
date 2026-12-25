@@ -78,6 +78,18 @@ describe("route switch notifications", () => {
     );
   });
 
+  it("names the full Gemini CLI client in restart hints", async () => {
+    const t = await translate("en");
+    expect(
+      routeSwitchNotification(
+        { kind: "route", clientConfigChanged: true },
+        "gemini",
+        "B",
+        t,
+      ),
+    ).toContain("Gemini CLI");
+  });
+
   it("does not request a restart for Claude Code's live config reload", async () => {
     const t = await translate();
     expect(

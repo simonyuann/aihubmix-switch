@@ -372,7 +372,11 @@ describe("RequestLogTable", () => {
     const appCell = screen.getByTitle("Claude Code");
     expect(appCell).toHaveTextContent("Claude");
     expect(appShortName("claude-desktop")).toBe("Desktop");
+    expect(appShortName("copilot")).toBe("Copilot");
+    expect(appShortName("omp")).toBe("omp");
+    expect(appShortName("qoder")).toBe("Qoder CLI");
     expect(appShortName("unknown-app")).toBe("unknown-app");
+    expect(appShortName("constructor")).toBe("constructor");
   });
 
   it("shows fresh input net of both cache reads and cache writes", () => {

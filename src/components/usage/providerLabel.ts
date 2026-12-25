@@ -1,5 +1,5 @@
 import type { TFunction } from "i18next";
-import { APP_DISPLAY_NAME } from "@/components/shell/AppGlyph";
+import { APP_DISPLAY_NAME } from "@/config/appConfig";
 import type { AppId } from "@/lib/api";
 
 /**

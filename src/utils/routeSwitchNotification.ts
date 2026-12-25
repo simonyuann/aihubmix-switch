@@ -1,7 +1,7 @@
 import type { TFunction } from "i18next";
 import type { AppId } from "@/lib/api/types";
 import type { RouteSwitchResult } from "@/types/proxy";
-import { APP_DISPLAY_NAME } from "@/components/shell/AppGlyph";
+import { APP_DISPLAY_NAME } from "@/config/appConfig";
 
 /** Routing takes effect independently of client config loaded at startup. */
 export function routeSwitchNotification(

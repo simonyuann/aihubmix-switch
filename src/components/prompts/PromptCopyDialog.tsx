@@ -9,7 +9,8 @@ import {
   DialogDescription,
   DialogTitle,
 } from "@/components/ui/dialog";
-import { AppGlyph, APP_DISPLAY_NAME } from "@/components/shell/AppGlyph";
+import { AppGlyph } from "@/components/shell/AppGlyph";
+import { APP_DISPLAY_NAME } from "@/config/appConfig";
 import { promptsApi, type AppId, type Prompt } from "@/lib/api";
 import { promptKeys } from "@/lib/query/prompts";
 import { cn } from "@/lib/utils";

@@ -19,9 +19,6 @@ vi.mock("@/lib/api/aihubmix", () => ({
   dispatch: mocks.dispatch,
 }));
 vi.mock("@/lib/api/providers", () => ({ providersApi: { add: mocks.add } }));
-vi.mock("@/components/shell/AppGlyph", () => ({
-  APP_DISPLAY_NAME: { codex: "Codex", claude: "Claude Code" },
-}));
 vi.mock("qrcode", () => ({
   default: {
     toDataURL: vi.fn().mockResolvedValue("data:image/png;base64,abc"),

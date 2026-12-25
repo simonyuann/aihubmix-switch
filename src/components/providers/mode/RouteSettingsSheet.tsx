@@ -11,7 +11,7 @@ import {
 } from "@/components/ui/sheet";
 import { Button } from "@/components/ui/button";
 import { AutoFailoverConfigPanel } from "@/components/proxy/AutoFailoverConfigPanel";
-import { APP_DISPLAY_NAME } from "@/components/shell/AppGlyph";
+import { APP_DISPLAY_NAME } from "@/config/appConfig";
 import { CodexPauseOfficialLoginSection } from "./CodexPauseOfficialLogin";
 import type { AppIdWith } from "@/config/appSpecs";
 

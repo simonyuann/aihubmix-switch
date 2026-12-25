@@ -29,7 +29,7 @@ import {
   isSpeedBurstExcluded,
   parseFiniteNumber,
 } from "./format";
-import { appDisplayName } from "./RequestLogTable";
+import { appDisplayName } from "@/config/appConfig";
 import { getUsageProviderLabel } from "./providerLabel";
 
 interface RequestDetailPanelProps {

@@ -3,14 +3,15 @@ import { useTranslation } from "react-i18next";
 import { Button } from "@/components/ui/button";
 import { HelpTip } from "@/components/ui/help-tip";
 import { DialogDescription, DialogTitle } from "@/components/ui/dialog";
-import { AppGlyph, APP_DISPLAY_NAME } from "@/components/shell/AppGlyph";
+import { AppGlyph } from "@/components/shell/AppGlyph";
+import { APP_DISPLAY_NAME } from "@/config/appConfig";
 import type { AppId } from "@/lib/api/types";
 import type { ImportSkillSelection, UnmanagedSkill } from "@/lib/api/skills";
 import { cn } from "@/lib/utils";
 import { MatrixSearch } from "@/components/mcp/AppMatrix";
 import { ActionDialog } from "@/components/common/ActionDialog";
 import { Checkbox } from "@/components/ui/checkbox";
-import { APP_IDS_WITH } from "@/config/appSpecs";
+import { APP_IDS_WITH, appHas } from "@/config/appSpecs";
 
 /** Pi 与 Oh My Pi 的启用状态由各自原生 skills 目录里有没有这个目录决定，导入时不勾选 */
 const NATIVE_DIR_APPS: AppId[] = ["pi", "omp"];
@@ -25,9 +26,6 @@ interface SkillImportDialogProps {
   onImport: (imports: ImportSkillSelection[]) => void;
   onClose: () => void;
 }
-
-const isAppId = (value: string): value is AppId =>
-  (APP_IDS_WITH.skills as string[]).includes(value);
 
 /** 「导入本机已有…」（宽 560）：选目录 + 选导入后在哪些应用启用。 */
 export function SkillImportDialog({
@@ -50,7 +48,8 @@ export function SkillImportDialog({
     const set = new Set<AppId>();
     for (const skill of skills) {
       for (const found of skill.foundIn) {
-        if (isAppId(found) && !NATIVE_DIR_APPS.includes(found)) set.add(found);
+        if (appHas(found, "skills") && !NATIVE_DIR_APPS.includes(found))
+          set.add(found);
       }
     }
     return set;
@@ -58,7 +57,7 @@ export function SkillImportDialog({
   const [apps, setApps] = useState<Set<AppId>>(() => new Set(defaultApps));
 
   const foundLabel = (found: string) => {
-    if (isAppId(found)) return APP_DISPLAY_NAME[found];
+    if (appHas(found, "skills")) return APP_DISPLAY_NAME[found];
     if (found === "agents") return "~/.agents/skills";
     if (found === "cc-switch") return t("skillsPage.import.foundCcSwitch");
     return found;
@@ -90,7 +89,7 @@ export function SkillImportDialog({
         .map((skill) => {
           const chosen = new Set<AppId>(extra);
           for (const found of skill.foundIn) {
-            if (isAppId(found) && apps.has(found)) chosen.add(found);
+            if (appHas(found, "skills") && apps.has(found)) chosen.add(found);
           }
           return {
             directory: skill.directory,

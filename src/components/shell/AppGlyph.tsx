@@ -3,29 +3,6 @@ import type { AppId } from "@/lib/api";
 import { ProviderIcon } from "@/components/ProviderIcon";
 import { cn } from "@/lib/utils";
 
-/** 应用名：品牌名不翻译，四种语言都写原文。 */
-export const APP_DISPLAY_NAME: Record<AppId, string> = {
-  claude: "Claude Code",
-  "claude-desktop": "Claude Desktop",
-  codex: "Codex",
-  gemini: "Gemini CLI",
-  grokbuild: "Grok Build",
-  opencode: "OpenCode",
-  openclaw: "OpenClaw",
-  hermes: "Hermes",
-  pi: "Pi",
-  mcode: "MiniMax Code",
-  kimi: "Kimi Code",
-  dsh: "DeepSeek Harness",
-  qoder: "Qoder CLI",
-  agy: "Antigravity",
-  omp: "Oh My Pi",
-  copilot: "GitHub Copilot CLI",
-  workbuddy: "WorkBuddy",
-  codebuddy: "CodeBuddy CLI",
-  zcode: "ZCode",
-};
-
 const APP_ICON_NAME: Record<AppId, string> = {
   claude: "claude",
   "claude-desktop": "claude",

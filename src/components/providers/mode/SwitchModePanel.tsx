@@ -45,7 +45,7 @@ import {
   blockedFromRouting,
   queueMoveSortUpdates,
 } from "@/components/providers/presentation";
-import { APP_DISPLAY_NAME } from "@/components/shell/AppGlyph";
+import { APP_DISPLAY_NAME } from "@/config/appConfig";
 import { ModeTabs, MODE_TONE } from "./ModeTabs";
 import { ModeDialog, type ModeDialogState } from "./ModeDialog";
 import {
