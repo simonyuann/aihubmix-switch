@@ -9,7 +9,7 @@ import {
   FieldError,
   LABEL_CLASS,
   MONO_FIELD_CLASS,
-} from "@/components/mcp/formBits";
+} from "@/components/ui/field";
 import { tokenHostFromInput } from "./repoUrl";
 
 export interface RepoTokenSectionProps {

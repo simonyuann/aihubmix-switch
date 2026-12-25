@@ -109,7 +109,11 @@ describe("SkillsStorageSheet", () => {
   it("saves the picked sync method", async () => {
     renderDialog();
 
-    await userEvent.click(radio(/skills\.storageSheet\.syncCopy/));
+    const copy = radio(/skills\.storageSheet\.syncCopy/);
+    expect(copy).toHaveAttribute("name", "skills-sync-method");
+    expect(copy).toHaveAttribute("value", "copy");
+    expect(copy).toHaveClass("ui-radio");
+    await userEvent.click(copy);
 
     expect(m.updateSettings).toHaveBeenCalledWith({ skillSyncMethod: "copy" });
     expect(m.autoSaveSettings).toHaveBeenCalledWith({
@@ -135,7 +139,13 @@ describe("SkillsStorageSheet", () => {
     m.installed = [{ id: "a" }, { id: "b" }];
     renderDialog();
 
-    expect(radio("skills.storageSheet.locationCcSwitch")).toBeChecked();
+    const current = radio("skills.storageSheet.locationCcSwitch");
+    expect(current).toBeChecked();
+    expect(current).toHaveAttribute("name", "skills-storage-location");
+    expect(current).toHaveAttribute(
+      "aria-describedby",
+      "skills-storage-cc-path",
+    );
     expect(moveButton()).toBeDisabled();
     // 原因是看得见的一行，按钮用 aria-describedby 指向它
     expect(moveButton()).toHaveAccessibleDescription(
@@ -165,6 +175,7 @@ describe("SkillsStorageSheet", () => {
     expect(
       screen.getByText("skills.storageSheet.moveConfirmTitle"),
     ).toBeInTheDocument();
+    expect(screen.getByRole("button", { name: "common.cancel" })).toHaveFocus();
     expect(m.migrate).not.toHaveBeenCalled();
 
     await userEvent.click(

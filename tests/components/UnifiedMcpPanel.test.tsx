@@ -749,6 +749,18 @@ describe("UnifiedMcpPanel", () => {
     );
     expect(mocks.importServers).toHaveBeenCalled();
     expect(screen.getByText("mcpPage.import.added")).toBeInTheDocument();
+    const report = screen.getByRole("dialog", { name: "mcpPage.import.title" });
+    expect(report).toHaveAccessibleDescription("mcpPage.import.added");
+    const files = within(report).getByRole("button", {
+      name: "mcpPage.import.filesTitle",
+    });
+    expect(files).toHaveAttribute("aria-expanded", "false");
+    await userEvent.click(files);
+    expect(files).toHaveAttribute("aria-expanded", "true");
+    expect(files).toHaveAttribute("aria-controls", "mcp-import-files");
+    expect(report).toContainElement(
+      document.getElementById("mcp-import-files"),
+    );
   });
 
   it("locks navigation while the editor page is saving", async () => {

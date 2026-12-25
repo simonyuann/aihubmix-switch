@@ -104,6 +104,9 @@ describe("McpFormModal (drawer)", () => {
     expect(
       screen.getByText("mcpPage.drawer.errors.nameRequired"),
     ).toBeInTheDocument();
+    expect(el("mcp-name")).toHaveAccessibleDescription(
+      "mcpPage.drawer.errors.nameRequired",
+    );
     expect(
       screen.getByText("mcpPage.drawer.errors.commandRequired"),
     ).toBeInTheDocument();
@@ -256,9 +259,29 @@ describe("McpFormModal (drawer)", () => {
         }),
       },
     });
+    const include = screen.getByRole("checkbox", { name: "figma" });
+    const group = screen.getByRole("group", {
+      name: "mcpPage.drawer.batchExistsGroup",
+    });
+    const overwrite = screen.getByRole("button", {
+      name: "mcpPage.drawer.batchOverwrite",
+    });
+    expect(group).toContainElement(overwrite);
+    expect(group).toHaveClass("h-7", "gap-0.5", "p-0.5");
+    expect(include).toHaveAccessibleDescription("mcpPage.drawer.batchExists");
+    expect(include).not.toBeChecked();
+    expect(overwrite).toHaveAttribute("aria-pressed", "false");
+    await userEvent.click(include);
+    expect(overwrite).toHaveAttribute("aria-pressed", "true");
     await userEvent.click(
-      screen.getByRole("button", { name: "mcpPage.drawer.batchOverwrite" }),
+      screen.getByRole("button", { name: "mcpPage.drawer.batchSkip" }),
     );
+    expect(include).not.toBeChecked();
+    overwrite.focus();
+    await userEvent.keyboard("{Enter}");
+    expect(include).toBeChecked();
+    expect(overwrite).toHaveClass("font-semibold");
+    expect(mocks.upsert).not.toHaveBeenCalled();
     await userEvent.click(
       screen.getByRole("button", { name: "mcpPage.drawer.addManyReplace" }),
     );

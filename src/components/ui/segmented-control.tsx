@@ -26,8 +26,8 @@ export interface SegmentedControlProps<T extends string> {
   value: T;
   onValueChange: (value: T) => void;
   "aria-label": string;
-  /** 36：模式 tab、页头下的子页面切换；28：面板里的小切换 */
-  size?: "md" | "sm";
+  /** Compact keeps a fixed 28px track for inline choices in dense lists. */
+  size?: "md" | "sm" | "compact";
   className?: string;
 }
 
@@ -39,6 +39,7 @@ export function SegmentedControl<T extends string>({
   className,
   ...rest
 }: SegmentedControlProps<T>) {
+  const compact = size === "compact";
   const indicator = useSlidingIndicator<HTMLDivElement>(
     '[aria-pressed="true"]',
     value,
@@ -49,8 +50,12 @@ export function SegmentedControl<T extends string>({
       role="group"
       aria-label={rest["aria-label"]}
       className={cn(
-        "relative inline-flex items-stretch bg-subtle p-[3px]",
-        size === "md" ? "h-9 rounded-[10px]" : "h-control-sm rounded-[8px]",
+        "relative bg-subtle",
+        compact
+          ? "flex h-7 shrink-0 gap-0.5 rounded-[7px] p-0.5"
+          : "inline-flex items-stretch p-[3px]",
+        size === "md" && "h-9 rounded-[10px]",
+        size === "sm" && "h-control-sm rounded-[8px]",
         className,
       )}
     >
@@ -70,11 +75,15 @@ export function SegmentedControl<T extends string>({
             disabled={item.disabled}
             onClick={() => onValueChange(item.value)}
             className={cn(
-              "relative inline-flex items-center justify-center gap-1.5 whitespace-nowrap font-medium text-fg-2 transition-colors duration-150 hover:text-fg-1 disabled:cursor-not-allowed disabled:opacity-45",
+              "relative font-medium text-fg-2 transition-colors",
+              compact
+                ? "h-6"
+                : "inline-flex items-center justify-center gap-1.5 whitespace-nowrap duration-150 hover:text-fg-1 disabled:cursor-not-allowed disabled:opacity-45",
               size === "md"
                 ? "rounded-[7px] px-3.5 text-body"
                 : "rounded-[5px] px-2.5 text-caption",
               item.className,
+              compact && pressed && "font-semibold",
               pressed && "text-fg-1",
             )}
           >

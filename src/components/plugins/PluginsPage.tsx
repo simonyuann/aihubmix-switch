@@ -47,11 +47,10 @@ import {
 } from "@/components/usage/TablePagination";
 import { AppGlyph, APP_DISPLAY_NAME } from "@/components/shell/AppGlyph";
 import {
-  FIELD_CLASS,
-  LABEL_CLASS,
-  V7ConfirmDialog,
-  V7Dialog,
-} from "@/components/mcp/formBits";
+  ActionDialog,
+  ConfirmActionDialog,
+} from "@/components/common/ActionDialog";
+import { LABEL_CLASS, MONO_FIELD_CLASS } from "@/components/ui/field";
 import { APP_IDS_WITH } from "@/config/appSpecs";
 import {
   installedFromCatalog,
@@ -919,7 +918,7 @@ export function PluginsPage({ apps, initialApp }: PluginsPageProps) {
         </div>
       </div>
 
-      <V7ConfirmDialog
+      <ConfirmActionDialog
         open={uninstallTarget !== null}
         title={t("pluginsPage.confirmUninstallTitle", {
           name: uninstallTarget ? pluginLabel(uninstallTarget) : "",
@@ -939,7 +938,7 @@ export function PluginsPage({ apps, initialApp }: PluginsPageProps) {
         }}
       />
 
-      <V7ConfirmDialog
+      <ConfirmActionDialog
         open={installTarget !== null}
         title={t("pluginsPage.confirmInstallTitle", {
           name: installTarget ? pluginLabel(installTarget) : "",
@@ -962,7 +961,7 @@ export function PluginsPage({ apps, initialApp }: PluginsPageProps) {
         }}
       />
 
-      <V7ConfirmDialog
+      <ConfirmActionDialog
         open={removeMarketTarget !== null}
         title={t("pluginsPage.confirmRemoveMarketTitle", {
           name: removeMarketTarget?.name ?? "",
@@ -977,7 +976,7 @@ export function PluginsPage({ apps, initialApp }: PluginsPageProps) {
         }}
       />
 
-      <V7Dialog
+      <ActionDialog
         open={addOpen}
         onOpenChange={(next) => {
           if (next) return;
@@ -1006,7 +1005,7 @@ export function PluginsPage({ apps, initialApp }: PluginsPageProps) {
             <span className={LABEL_CLASS}>{t("pluginsPage.sourceLabel")}</span>
             <input
               autoFocus
-              className={cn(FIELD_CLASS, "font-mono text-caption")}
+              className={MONO_FIELD_CLASS}
               value={source}
               placeholder="owner/repo"
               spellCheck={false}
@@ -1048,7 +1047,7 @@ export function PluginsPage({ apps, initialApp }: PluginsPageProps) {
             </Button>
           </div>
         </form>
-      </V7Dialog>
+      </ActionDialog>
     </>
   );
 }

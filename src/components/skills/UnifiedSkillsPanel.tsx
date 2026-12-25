@@ -78,7 +78,7 @@ import {
   resolveBulkScope,
   showUndoToast,
 } from "@/components/mcp/AppMatrix";
-import { V7ConfirmDialog } from "@/components/mcp/formBits";
+import { ConfirmActionDialog } from "@/components/common/ActionDialog";
 import { useVisibleAppIds } from "@/components/mcp/useVisibleAppIds";
 import {
   SkillsPage,
@@ -1754,7 +1754,7 @@ const UnifiedSkillsPanel: React.FC<UnifiedSkillsPanelProps> = ({
         </div>
       </div>
 
-      <V7ConfirmDialog
+      <ConfirmActionDialog
         open={confirm?.kind === "uninstall"}
         // 卸载前会备份、能从备份恢复：可恢复操作，不用红色确认键
         danger={false}
@@ -1782,7 +1782,7 @@ const UnifiedSkillsPanel: React.FC<UnifiedSkillsPanelProps> = ({
         onCancel={() => setConfirm(null)}
       />
 
-      <V7ConfirmDialog
+      <ConfirmActionDialog
         open={confirm?.kind === "updateAll"}
         danger={false}
         title={t("skillsPage.confirm.updateAll", { count: nUpdates })}
@@ -1861,7 +1861,7 @@ const UnifiedSkillsPanel: React.FC<UnifiedSkillsPanelProps> = ({
         onClose={() => setRestoreOpen(false)}
       />
 
-      <V7ConfirmDialog
+      <ConfirmActionDialog
         open={confirm?.kind === "deleteBackup"}
         title={t("skills.restoreFromBackup.deleteConfirmTitle")}
         body={
@@ -1972,10 +1972,8 @@ function InstalledRow({
         )}
       >
         <span className="flex w-6 shrink-0 justify-center">
-          <input
-            type="checkbox"
-            // 勾选框一直显示，不等悬停（批量操作入口要看得见）
-            className="ui-checkbox"
+          {/* 勾选框一直显示，不等悬停（批量操作入口要看得见） */}
+          <Checkbox
             aria-label={t("skillsPage.selectAria", { name: skill.name })}
             checked={checked}
             onChange={(event) => onPick(event.target.checked)}

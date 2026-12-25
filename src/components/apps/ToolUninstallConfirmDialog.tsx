@@ -19,7 +19,7 @@ import {
   DialogHeader,
   DialogTitle,
 } from "@/components/ui/dialog";
-import { RADIO_CLASS } from "@/components/mcp/formBits";
+import { Radio } from "@/components/ui/radio";
 import { ToolInstallRow } from "@/components/settings/ToolInstallRow";
 import {
   hermesUninstallMayLeaveFiles,
@@ -161,10 +161,9 @@ export function ToolUninstallConfirmDialog({
                       key={candidate.path}
                       className="flex cursor-pointer items-start gap-2.5 rounded-control border border-border p-2.5 has-[:checked]:border-primary/50 has-[:checked]:bg-primary/5 has-[:disabled]:cursor-not-allowed"
                     >
-                      <input
-                        type="radio"
+                      <Radio
                         name="tool-uninstall-target"
-                        className={`${RADIO_CLASS} mt-0.5 shrink-0`}
+                        className="mt-0.5 shrink-0"
                         aria-label={candidate.path}
                         checked={selectedPath === candidate.path}
                         disabled={!candidate.plan}

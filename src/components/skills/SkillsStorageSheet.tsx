@@ -8,10 +8,10 @@ import { useCcSwitchSkillsDir, useInstalledSkills } from "@/hooks/useSkills";
 import { DialogTitle } from "@/components/ui/dialog";
 import { Button } from "@/components/ui/button";
 import {
-  RADIO_CLASS,
-  V7ConfirmDialog,
-  V7Dialog,
-} from "@/components/mcp/formBits";
+  ActionDialog,
+  ConfirmActionDialog,
+} from "@/components/common/ActionDialog";
+import { Radio } from "@/components/ui/radio";
 import { shortenHomePath } from "@/components/sessions/utils";
 import { skillsApi } from "@/lib/api/skills";
 import type { Settings, SkillStorageLocation, SkillSyncMethod } from "@/types";
@@ -153,7 +153,7 @@ export function SkillsStorageSheet({
 
   return (
     <>
-      <V7Dialog
+      <ActionDialog
         open={open}
         onOpenChange={(next) => {
           if (!next && isMigrating) return;
@@ -171,10 +171,8 @@ export function SkillsStorageSheet({
               </legend>
               <div className="flex flex-col gap-0.5">
                 <label className={RADIO_LABEL_CLASS}>
-                  <input
-                    type="radio"
+                  <Radio
                     name="skills-storage-location"
-                    className={RADIO_CLASS}
                     checked={pendingLocation === "cc_switch"}
                     disabled={isMigrating}
                     aria-describedby="skills-storage-cc-path"
@@ -204,10 +202,8 @@ export function SkillsStorageSheet({
               </div>
               <div className="flex flex-col gap-0.5">
                 <label className={RADIO_LABEL_CLASS}>
-                  <input
-                    type="radio"
+                  <Radio
                     name="skills-storage-location"
-                    className={RADIO_CLASS}
                     checked={pendingLocation === "unified"}
                     disabled={isMigrating}
                     aria-describedby="skills-storage-unified-warn"
@@ -259,11 +255,9 @@ export function SkillsStorageSheet({
               </legend>
               {SYNC_METHODS.map((option) => (
                 <label key={option.id} className={RADIO_LABEL_CLASS}>
-                  <input
-                    type="radio"
+                  <Radio
                     name="skills-sync-method"
                     value={option.id}
-                    className={RADIO_CLASS}
                     checked={syncMethod === option.id}
                     onChange={() => handleSyncMethod(option.id)}
                   />
@@ -315,9 +309,9 @@ export function SkillsStorageSheet({
             {t("common.done")}
           </Button>
         </div>
-      </V7Dialog>
+      </ActionDialog>
 
-      <V7ConfirmDialog
+      <ConfirmActionDialog
         open={confirmMove}
         danger={false}
         title={t("skills.storageSheet.moveConfirmTitle", {

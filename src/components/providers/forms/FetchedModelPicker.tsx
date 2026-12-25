@@ -6,7 +6,8 @@ import { Button } from "@/components/ui/button";
 import { DialogDescription, DialogTitle } from "@/components/ui/dialog";
 import { HoverTip } from "@/components/ui/hover-tip";
 import { SearchField } from "@/components/ui/search-field";
-import { CHECKBOX_CLASS, V7Dialog } from "@/components/mcp/formBits";
+import { ActionDialog } from "@/components/common/ActionDialog";
+import { Checkbox } from "@/components/ui/checkbox";
 import type { FetchedModel } from "@/lib/api/model-fetch";
 import {
   resolveModelMetadata,
@@ -110,7 +111,7 @@ export function FetchedModelPicker({
       </Button>
 
       {/* 弹窗内容只在打开时挂载：每次打开按当时的列表重新起草勾选 */}
-      <V7Dialog open={open} width={560} onOpenChange={setOpen}>
+      <ActionDialog open={open} width={560} onOpenChange={setOpen}>
         <FetchedModelPickerBody
           models={models}
           configuredModelIds={configuredModelIds}
@@ -125,7 +126,7 @@ export function FetchedModelPicker({
           isFetching={isFetching}
           metadataSource={metadataSource}
         />
-      </V7Dialog>
+      </ActionDialog>
     </>
   );
 }
@@ -256,9 +257,7 @@ function FetchedModelPickerBody({
   const renderRow = (id: string, ownedBy: string | null, first: boolean) => (
     <li key={id} className={cn(!first && "border-t border-border")}>
       <label className="flex cursor-pointer items-center gap-2.5 py-2 pe-3 ps-3.5 hover:bg-subtle">
-        <input
-          type="checkbox"
-          className={CHECKBOX_CLASS}
+        <Checkbox
           aria-label={id}
           checked={draft.has(id)}
           onChange={(event) => setChecked([id], event.target.checked)}
@@ -358,9 +357,7 @@ function FetchedModelPickerBody({
             })}
           </span>
           <label className="flex cursor-pointer items-center gap-1.5">
-            <input
-              type="checkbox"
-              className={CHECKBOX_CLASS}
+            <Checkbox
               checked={onlySelected}
               onChange={(event) => setOnlySelected(event.target.checked)}
             />

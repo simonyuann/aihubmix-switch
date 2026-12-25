@@ -8,7 +8,8 @@ import type { AppId } from "@/lib/api/types";
 import type { ImportSkillSelection, UnmanagedSkill } from "@/lib/api/skills";
 import { cn } from "@/lib/utils";
 import { MatrixSearch } from "@/components/mcp/AppMatrix";
-import { CHECKBOX_CLASS, V7Dialog } from "@/components/mcp/formBits";
+import { ActionDialog } from "@/components/common/ActionDialog";
+import { Checkbox } from "@/components/ui/checkbox";
 import { APP_IDS_WITH } from "@/config/appSpecs";
 
 /** Pi 与 Oh My Pi 的启用状态由各自原生 skills 目录里有没有这个目录决定，导入时不勾选 */
@@ -107,7 +108,7 @@ export function SkillImportDialog({
   };
 
   return (
-    <V7Dialog
+    <ActionDialog
       open
       width={560}
       onOpenChange={(open) => {
@@ -169,10 +170,8 @@ export function SkillImportDialog({
                 index > 0 && "border-t border-border",
               )}
             >
-              <input
+              <Checkbox
                 id={id}
-                type="checkbox"
-                className={CHECKBOX_CLASS}
                 checked={selected.has(skill.directory)}
                 onChange={(event) =>
                   toggle(skill.directory, event.target.checked)
@@ -220,9 +219,7 @@ export function SkillImportDialog({
               key={app}
               className="flex h-6 cursor-pointer items-center gap-2 text-body"
             >
-              <input
-                type="checkbox"
-                className={CHECKBOX_CLASS}
+              <Checkbox
                 checked={apps.has(app)}
                 onChange={(event) =>
                   setApps((prev) => {
@@ -260,6 +257,6 @@ export function SkillImportDialog({
           {t("skillsPage.import.submit", { count: selected.size })}
         </Button>
       </div>
-    </V7Dialog>
+    </ActionDialog>
   );
 }

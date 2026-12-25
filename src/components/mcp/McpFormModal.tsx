@@ -23,16 +23,15 @@ import {
 import { useUpsertMcpServer } from "@/hooks/useMcp";
 import { cn } from "@/lib/utils";
 import { NeutralBadge } from "./AppMatrix";
+import { Checkbox } from "@/components/ui/checkbox";
 import {
-  CHECKBOX_CLASS,
-  DisclosureButton,
   FIELD_CLASS,
   FieldError,
   LABEL_CLASS,
-  MiniSegmented,
   MONO_FIELD_CLASS,
   RequiredMark,
-} from "./formBits";
+} from "@/components/ui/field";
+import { DisclosureButton } from "@/components/ui/collapsible";
 import {
   connectionOf,
   jsonTextOf,
@@ -793,10 +792,8 @@ const McpFormModal: React.FC<McpFormModalProps> = ({
                         index > 0 && "border-t border-border",
                       )}
                     >
-                      <input
+                      <Checkbox
                         id={inputId}
-                        type="checkbox"
-                        className={CHECKBOX_CLASS}
                         checked={item.include}
                         aria-describedby={statusId}
                         onChange={(event) => {
@@ -823,8 +820,9 @@ const McpFormModal: React.FC<McpFormModalProps> = ({
                           : t("mcpPage.drawer.batchNew")}
                       </span>
                       {item.exists && (
-                        <MiniSegmented
-                          label={t("mcpPage.drawer.batchExistsGroup", {
+                        <SegmentedControl
+                          size="compact"
+                          aria-label={t("mcpPage.drawer.batchExistsGroup", {
                             name: item.name,
                           })}
                           items={[
@@ -1239,9 +1237,7 @@ const McpFormModal: React.FC<McpFormModalProps> = ({
                   key={app}
                   className="flex h-6 cursor-pointer items-center gap-2 text-body"
                 >
-                  <input
-                    type="checkbox"
-                    className={CHECKBOX_CLASS}
+                  <Checkbox
                     checked={apps[app]}
                     onChange={(event) =>
                       setApps((prev) => ({

@@ -7,7 +7,8 @@ import type { UnmanagedMcpServer } from "@/lib/api/mcp";
 import { appHas } from "@/config/appSpecs";
 import { cn } from "@/lib/utils";
 import { MatrixSearch } from "./AppMatrix";
-import { CHECKBOX_CLASS, V7Dialog } from "./formBits";
+import { ActionDialog } from "@/components/common/ActionDialog";
+import { Checkbox } from "@/components/ui/checkbox";
 
 interface McpDiscoveryImportDialogProps {
   servers: UnmanagedMcpServer[];
@@ -52,7 +53,7 @@ export function McpDiscoveryImportDialog({
     });
 
   return (
-    <V7Dialog
+    <ActionDialog
       open
       width={560}
       onOpenChange={(open) => {
@@ -107,10 +108,8 @@ export function McpDiscoveryImportDialog({
                 index > 0 && "border-t border-border",
               )}
             >
-              <input
+              <Checkbox
                 id={id}
-                type="checkbox"
-                className={CHECKBOX_CLASS}
                 checked={selected.has(server.id)}
                 onChange={(event) => toggle(server.id, event.target.checked)}
               />
@@ -157,6 +156,6 @@ export function McpDiscoveryImportDialog({
           {t("mcpPage.discovery.submit", { count: selected.size })}
         </Button>
       </div>
-    </V7Dialog>
+    </ActionDialog>
   );
 }

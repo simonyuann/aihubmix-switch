@@ -3,7 +3,7 @@ import { Button } from "@/components/ui/button";
 import { DialogDescription, DialogTitle } from "@/components/ui/dialog";
 import type { SkillBackupEntry } from "@/lib/api/skills";
 import { cn } from "@/lib/utils";
-import { V7Dialog } from "@/components/mcp/formBits";
+import { ActionDialog } from "@/components/common/ActionDialog";
 
 function formatSkillBackupDate(unixSeconds: number): string {
   const date = new Date(unixSeconds * 1000);
@@ -40,7 +40,7 @@ export function SkillRestoreDialog({
   const { t } = useTranslation();
   const pending = isRestoring || isDeleting;
   return (
-    <V7Dialog
+    <ActionDialog
       open={open}
       width={600}
       onOpenChange={(next) => {
@@ -142,6 +142,6 @@ export function SkillRestoreDialog({
           {t("common.close")}
         </Button>
       </div>
-    </V7Dialog>
+    </ActionDialog>
   );
 }

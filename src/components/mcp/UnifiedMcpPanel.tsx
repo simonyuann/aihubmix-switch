@@ -59,7 +59,11 @@ import {
   resolveBulkScope,
   showUndoToast,
 } from "./AppMatrix";
-import { DisclosureButton, V7ConfirmDialog, V7Dialog } from "./formBits";
+import {
+  ActionDialog,
+  ConfirmActionDialog,
+} from "@/components/common/ActionDialog";
+import { DisclosureButton } from "@/components/ui/collapsible";
 import { summaryOf } from "./mcpDraft";
 import { useVisibleAppIds } from "./useVisibleAppIds";
 import { APP_IDS_WITH, type AppIdWith, appHas } from "@/config/appSpecs";
@@ -1239,7 +1243,7 @@ const UnifiedMcpPanel: React.FC<UnifiedMcpPanelProps> = ({
         />
       )}
 
-      <V7ConfirmDialog
+      <ConfirmActionDialog
         open={deleteId !== null}
         title={t("mcpPage.deleteTitle", {
           id: deleteTarget?.name?.trim() || deleteId || "",
@@ -1266,7 +1270,7 @@ const UnifiedMcpPanel: React.FC<UnifiedMcpPanelProps> = ({
         />
       )}
 
-      <V7Dialog
+      <ActionDialog
         open={importReport !== null}
         onOpenChange={(open) => {
           if (!open) setImportReport(null);
@@ -1354,7 +1358,7 @@ const UnifiedMcpPanel: React.FC<UnifiedMcpPanelProps> = ({
             </div>
           </>
         )}
-      </V7Dialog>
+      </ActionDialog>
     </>
   );
 };

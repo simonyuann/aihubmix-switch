@@ -47,7 +47,7 @@ import {
 } from "@/lib/errors/skillErrorParser";
 import { cn } from "@/lib/utils";
 import { MatrixSearch } from "@/components/mcp/AppMatrix";
-import { CHECKBOX_CLASS } from "@/components/mcp/formBits";
+import { Checkbox } from "@/components/ui/checkbox";
 import { countRepoSkills, displayRepoBranch } from "./RepoManagerPanel";
 import { describeRepoFailures, repoFailureKey } from "./repoFailures";
 import { GITHUB_HOST, repoWebUrl } from "./repoUrl";
@@ -1050,9 +1050,7 @@ function InstallToPopover({
                 key={app}
                 className="flex h-6 cursor-pointer items-center gap-2 text-body"
               >
-                <input
-                  type="checkbox"
-                  className={CHECKBOX_CLASS}
+                <Checkbox
                   checked={checked}
                   onChange={(event) => {
                     const next = event.target.checked
@@ -1122,9 +1120,7 @@ function ReposFilterPopover({
         className={cn(POPOVER_CLASS, "flex w-[300px] flex-col")}
       >
         <label className="flex min-h-8 cursor-pointer items-center gap-2 rounded-control px-2 py-1 text-body transition-colors hover:bg-subtle">
-          <input
-            type="checkbox"
-            className={CHECKBOX_CLASS}
+          <Checkbox
             checked={onlyUninstalled}
             onChange={(event) => onOnlyUninstalledChange(event.target.checked)}
           />
@@ -1147,9 +1143,7 @@ function ReposFilterPopover({
                     key={id}
                     className="flex min-h-8 cursor-pointer items-center gap-2 rounded-control px-2 py-1 transition-colors hover:bg-subtle"
                   >
-                    <input
-                      type="checkbox"
-                      className={CHECKBOX_CLASS}
+                    <Checkbox
                       checked={repo.enabled}
                       aria-label={t("skillsPage.repos.enableAria", {
                         repo: id,

@@ -18,12 +18,12 @@ import type {
 } from "@/lib/api/skills";
 import { skillErrorReason } from "@/lib/errors/skillErrorParser";
 import { cn } from "@/lib/utils";
+import { Checkbox } from "@/components/ui/checkbox";
 import {
-  CHECKBOX_CLASS,
   FieldError,
   LABEL_CLASS,
   MONO_FIELD_CLASS,
-} from "@/components/mcp/formBits";
+} from "@/components/ui/field";
 import { repoFailureKey } from "./repoFailures";
 import {
   RepoTokenSection,
@@ -270,10 +270,8 @@ export function RepoManagerPanel({
                       )}
                     >
                       {onToggle && (
-                        <input
+                        <Checkbox
                           id={checkboxId}
-                          type="checkbox"
-                          className={CHECKBOX_CLASS}
                           checked={repo.enabled}
                           aria-label={t("skillsPage.repos.enableAria", {
                             repo: id,
