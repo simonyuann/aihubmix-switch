@@ -2,7 +2,7 @@
 //!
 //! 提供 Copilot OAuth 认证相关的 Tauri 命令，支持多账号管理。
 
-use crate::commands::account_state::CopilotAuthState;
+use crate::account_state::CopilotAuthState;
 use crate::proxy::providers::copilot_auth::{
     CopilotModelOptions, CopilotUsageResponse, GitHubAccount,
 };

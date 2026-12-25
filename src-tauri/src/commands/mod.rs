@@ -1,4 +1,3 @@
-mod account_state;
 mod agy_account;
 mod auth;
 mod balance;
@@ -59,7 +58,6 @@ mod provider_concurrency_tests;
 mod startup_tests;
 
 pub use crate::tooling::ipc::*;
-pub use account_state::*;
 pub use agy_account::*;
 pub use auth::*;
 pub use balance::*;

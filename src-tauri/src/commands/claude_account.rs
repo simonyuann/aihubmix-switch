@@ -1,6 +1,6 @@
 //! Claude Code 官方订阅账号专用命令（加号、列表、删号走授权中心的通用 `auth_*` 命令）。
 
-use crate::commands::account_state::ClaudeAccountState;
+use crate::account_state::ClaudeAccountState;
 
 /// 浏览器回不到本机时，把落地页地址或登录页上的代码交给正在等待的 `claude auth login`。
 #[tauri::command(rename_all = "camelCase")]

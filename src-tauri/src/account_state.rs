@@ -1,4 +1,4 @@
-//! 各登录命令与官方卡同步共用的 Tauri 账号状态。
+//! 登录命令、官方卡同步、代理与托盘共用的 Tauri 账号状态。
 use crate::error::AppError;
 use crate::proxy::providers::codex_oauth_auth::CodexOAuthManager;
 use crate::proxy::providers::copilot_auth::CopilotAuthManager;
@@ -21,7 +21,7 @@ pub struct XaiOAuthState(pub Arc<RwLock<XaiOAuthManager>>);
 
 impl WorkBuddyAccountState {
     /// WorkBuddy 的同步文件操作与子进程在阻塞线程池运行，复用应用注册的管理器。
-    pub(super) async fn run_blocking<T: Send + 'static>(
+    pub(crate) async fn run_blocking<T: Send + 'static>(
         &self,
         job: impl FnOnce(&WorkBuddyAccountManager) -> Result<T, AppError> + Send + 'static,
     ) -> Result<T, String> {

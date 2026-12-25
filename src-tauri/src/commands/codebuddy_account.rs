@@ -2,8 +2,8 @@
 //! 切号由供应商列表里官方登录卡的「添加」发起，见 [`codebuddy_account_switch_provider`]；
 //! 授权中心账号「⋯」里的切号走通用的 `auth_set_default_account`，两边落到同一个 `switch_to`）。
 
+use crate::account_state::CodebuddyAccountState;
 use crate::app_config::AppType;
-use crate::commands::account_state::CodebuddyAccountState;
 use crate::commands::managed_account::{map_codebuddy_account, ManagedAuthAccount};
 use crate::error::AppError;
 use crate::services::codebuddy_account::{CodebuddyLiveSummary, CodebuddyQuota};

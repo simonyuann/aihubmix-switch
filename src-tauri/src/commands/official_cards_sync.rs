@@ -1,10 +1,10 @@
 use tauri::{Emitter, Manager};
 
-use crate::app_config::AppType;
-use crate::commands::account_state::{
+use crate::account_state::{
     AgyAccountState, ClaudeAccountState, CodebuddyAccountState, CodexOAuthState, CopilotAuthState,
     WorkBuddyAccountState, XaiOAuthState,
 };
+use crate::app_config::AppType;
 use crate::services::provider::official_account_cards::{
     ensure_agy_native_login_card, release_hidden_current, sync_app_cards, OfficialAccountEntry,
     OFFICIAL_CARD_APPS,
@@ -214,6 +214,39 @@ mod tests {
 
     #[test]
     #[serial_test::serial]
+    fn public_proxy_states_share_the_registered_managers_with_official_cards() {
+        use crate::proxy::providers::codex_oauth_auth::CodexOAuthManager;
+        use crate::proxy::providers::copilot_auth::CopilotAuthManager;
+        use crate::proxy::providers::xai_oauth_auth::XaiOAuthManager;
+        use tokio::sync::RwLock;
+
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().to_path_buf();
+        let codex = Arc::new(CodexOAuthManager::new(path.clone()));
+        let xai = Arc::new(RwLock::new(XaiOAuthManager::new(path.clone())));
+        let copilot = Arc::new(RwLock::new(CopilotAuthManager::new(path)));
+        let app = tauri::test::mock_builder()
+            .manage(crate::CodexOAuthState(codex.clone()))
+            .manage(crate::XaiOAuthState(xai.clone()))
+            .manage(crate::CopilotAuthState(copilot.clone()))
+            .build(tauri::test::mock_context(tauri::test::noop_assets()))
+            .unwrap();
+        let handle = app.handle();
+        assert!(Arc::ptr_eq(&handle.state::<CodexOAuthState>().0, &codex));
+        assert!(Arc::ptr_eq(&handle.state::<XaiOAuthState>().0, &xai));
+        assert!(Arc::ptr_eq(&handle.state::<CopilotAuthState>().0, &copilot));
+        tauri::async_runtime::block_on(async {
+            for app_type in [AppType::Codex, AppType::GrokBuild, AppType::Copilot] {
+                let accounts = collect_saved_official_accounts(handle, &app_type, None)
+                    .await
+                    .expect("registered account state");
+                assert!(accounts.is_empty());
+            }
+        });
+    }
+
+    #[test]
+    #[serial_test::serial]
     fn shared_account_state_distinguishes_unavailable_and_empty_snapshots() {
         use crate::services::workbuddy_account::{WorkBuddyAccountManager, WorkBuddyEdition};
 
@@ -230,7 +263,7 @@ mod tests {
                 .is_none());
 
             let manager = Arc::new(WorkBuddyAccountManager::new(dir.path().to_path_buf()));
-            assert!(handle.manage(crate::commands::WorkBuddyAccountState(manager.clone())));
+            assert!(handle.manage(crate::WorkBuddyAccountState(manager.clone())));
             let registered = handle.state::<WorkBuddyAccountState>();
             assert!(Arc::ptr_eq(&registered.0, &manager));
             let accounts = collect_saved_official_accounts(handle, &app_type, edition)

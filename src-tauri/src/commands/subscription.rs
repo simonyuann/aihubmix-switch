@@ -1,6 +1,7 @@
 use std::str::FromStr;
 use tauri::{Emitter, Manager, State};
 
+use crate::account_state::{AgyAccountState, XaiOAuthState};
 use crate::app_config::AppType;
 use crate::services::subscription::SubscriptionQuota;
 use crate::store::AppState;
@@ -23,7 +24,7 @@ pub async fn get_subscription_quota(
     force: Option<bool>,
     max_age_secs: Option<u64>,
 ) -> Result<SubscriptionQuota, String> {
-    let inner = match app.try_state::<crate::commands::AgyAccountState>() {
+    let inner = match app.try_state::<AgyAccountState>() {
         Some(agy) if tool == "agy" => {
             crate::commands::agy_account::agy_quota(
                 &agy.0,
@@ -34,7 +35,7 @@ pub async fn get_subscription_quota(
             .await
         }
         _ if tool == "grokbuild" => {
-            let xai = app.try_state::<crate::commands::XaiOAuthState>();
+            let xai = app.try_state::<XaiOAuthState>();
             crate::commands::xai_oauth::query_grokbuild_quota_with_managed_fallback(
                 xai.as_deref(),
                 true,

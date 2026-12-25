@@ -1,3 +1,4 @@
+use crate::account_state::{AgyAccountState, CopilotAuthState};
 use crate::app_config::AppType;
 use crate::services::ProviderService;
 #[cfg(target_os = "macos")]
@@ -125,8 +126,8 @@ fn wsl_hermes_dashboard_line(distro: &str) -> Result<String, String> {
 #[tauri::command]
 pub async fn open_provider_terminal(
     state: State<'_, crate::store::AppState>,
-    agy_accounts: State<'_, crate::commands::AgyAccountState>,
-    copilot_auth: State<'_, crate::commands::CopilotAuthState>,
+    agy_accounts: State<'_, AgyAccountState>,
+    copilot_auth: State<'_, CopilotAuthState>,
     app: String,
     #[allow(non_snake_case)] providerId: String,
     cwd: Option<String>,
@@ -776,7 +777,7 @@ pub(crate) fn open_agy_resume_terminal(
 
 /// 官方卡绑定的授权中心 GitHub 账号的 Token 和域名；没绑时为 `None`，跟着 Copilot CLI 自己的登录走。
 async fn copilot_bound_account(
-    auth: &crate::commands::CopilotAuthState,
+    auth: &CopilotAuthState,
     provider: &crate::provider::Provider,
 ) -> Result<Option<(String, String)>, String> {
     let Some(account_id) = crate::services::provider::copilot_direct::bound_account_id(provider)

@@ -1,3 +1,4 @@
+mod account_state;
 mod agy_config;
 #[cfg(all(test, unix))]
 mod agy_smoke_tests;
@@ -99,6 +100,7 @@ mod workbuddy_config;
 mod zcode_config;
 
 use crate::sync_utils::MutexExt;
+pub use account_state::*;
 pub use app_config::{AppType, InstalledSkill, McpApps, McpServer, MultiAppConfig, SkillApps};
 pub use codex_config::{
     extract_codex_experimental_bearer_token, get_codex_auth_path, get_codex_config_path,
@@ -1241,7 +1243,6 @@ pub fn run() {
             // 初始化 CopilotAuthManager
             {
                 use crate::proxy::providers::copilot_auth::CopilotAuthManager;
-                use commands::CopilotAuthState;
                 use tokio::sync::RwLock;
 
                 let app_config_dir = crate::config::get_app_config_dir();
@@ -1252,8 +1253,6 @@ pub fn run() {
 
             // 初始化 CodexOAuthManager (ChatGPT Plus/Pro 反代)
             {
-                use commands::CodexOAuthState;
-
                 let codex_oauth_manager =
                     app.state::<AppState>().codex_oauth_manager.clone();
                 app.manage(CodexOAuthState(codex_oauth_manager));
@@ -1262,8 +1261,6 @@ pub fn run() {
 
             // 初始化 xAI OAuthManager (Grok API 反代)
             {
-                use commands::XaiOAuthState;
-
                 let xai_oauth_manager = app.state::<AppState>().xai_oauth_manager.clone();
                 app.manage(XaiOAuthState(xai_oauth_manager));
                 log::info!("✓ XaiOAuthManager initialized");
@@ -1273,14 +1270,14 @@ pub fn run() {
             {
                 use crate::services::agy_account::AgyAccountManager;
                 let manager = AgyAccountManager::new(crate::config::get_app_config_dir());
-                app.manage(commands::AgyAccountState(Arc::new(manager)));
+                app.manage(AgyAccountState(Arc::new(manager)));
             }
 
             // WorkBuddy 官方账号（授权中心收录、切换桌面端登录的快照）
             {
                 use crate::services::workbuddy_account::WorkBuddyAccountManager;
                 let manager = WorkBuddyAccountManager::new(crate::config::get_app_config_dir());
-                app.manage(commands::WorkBuddyAccountState(Arc::new(manager)));
+                app.manage(WorkBuddyAccountState(Arc::new(manager)));
             }
             // CodeBuddy 官方账号（授权中心收录、切 CodeBuddy 的全局登录）
             {
@@ -1288,7 +1285,7 @@ pub fn run() {
                 let manager = Arc::new(CodebuddyAccountManager::new(
                     crate::config::get_app_config_dir(),
                 ));
-                app.manage(commands::CodebuddyAccountState(manager.clone()));
+                app.manage(CodebuddyAccountState(manager.clone()));
                 // 上次退出时终端登录还没登完：删掉 AIHub Switch 写的登出标记，恢复原来的登录
                 tauri::async_runtime::spawn(async move {
                     match manager.recover_stale_marker().await {
@@ -1304,7 +1301,7 @@ pub fn run() {
                 use crate::services::claude_account::ClaudeAccountManager;
                 let data_dir = crate::config::get_app_config_dir();
                 let manager = ClaudeAccountManager::new(data_dir.clone());
-                app.manage(commands::ClaudeAccountState(Arc::new(manager)));
+                app.manage(ClaudeAccountState(Arc::new(manager)));
                 let db = app.state::<AppState>().db.clone();
                 if !product_policy::restricted() { std::thread::spawn(move || {
                     // 上次切换登录时崩溃、断电：先补完（配置操作在前面已补完，指针已落定）
@@ -2089,7 +2086,7 @@ pub fn run() {
 /// 客户端不能一直指着代理：开机自启默认关闭，AIHubMix Switch 一关客户端就连不上了。
 pub async fn cleanup_before_exit(app_handle: &tauri::AppHandle) {
     // 「添加账号」登到一半就退出：写回被临时清空的 agy 登录
-    if let Some(agy) = app_handle.try_state::<commands::AgyAccountState>() {
+    if let Some(agy) = app_handle.try_state::<AgyAccountState>() {
         agy.0.abandon_pending_logins().await;
     }
     if let Some(state) = app_handle.try_state::<store::AppState>() {

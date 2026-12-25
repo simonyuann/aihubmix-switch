@@ -9,7 +9,7 @@ use serde::Serialize;
 use tauri::Emitter;
 use tokio::sync::Mutex;
 
-use crate::commands::account_state::AgyAccountState;
+use crate::account_state::AgyAccountState;
 use crate::commands::managed_account::{map_agy_account, ManagedAuthAccount};
 use crate::error::AppError;
 use crate::services::agy_account::{AgyAccountManager, LoginSnapshot};

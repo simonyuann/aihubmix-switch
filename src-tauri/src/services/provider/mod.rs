@@ -3899,9 +3899,7 @@ wire_api = "responses"
 
     async fn remove_codex_account(state: &AppState, id: &str) -> Result<(), String> {
         let app = tauri::test::mock_builder()
-            .manage(crate::commands::CodexOAuthState(
-                state.codex_oauth_manager.clone(),
-            ))
+            .manage(crate::CodexOAuthState(state.codex_oauth_manager.clone()))
             .build(tauri::test::mock_context(tauri::test::noop_assets()))
             .unwrap();
         crate::commands::remove_account_and_cards(app.handle(), state, &AppType::Codex, id).await

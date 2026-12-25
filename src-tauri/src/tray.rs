@@ -21,6 +21,7 @@ use tauri::menu::{
 use tauri::tray::{MouseButton, MouseButtonState, TrayIcon, TrayIconEvent};
 use tauri::{Emitter, Manager};
 
+use crate::account_state::{AgyAccountState, CodexOAuthState, CopilotAuthState, XaiOAuthState};
 use crate::app_config::AppType;
 use crate::error::AppError;
 use crate::provider::{PaceWindow, Provider};
@@ -4239,7 +4240,7 @@ fn handle_provider_click(
     }
     if *app_type == AppType::Agy {
         // 绑了号的官方卡先把 agy 的登录切过去（同主界面切换）
-        let accounts = app.state::<crate::commands::AgyAccountState>();
+        let accounts = app.state::<AgyAccountState>();
         crate::services::provider::agy_direct::switch_with_login(state, &accounts.0, provider_id)?;
     } else {
         crate::services::ProviderService::switch(state, app_type.clone(), provider_id)?;
@@ -4415,7 +4416,6 @@ pub fn schedule_tray_refresh(app: &tauri::AppHandle) {
 /// 未保存开关时与卡片一致默认启用。Antigravity 绑号的官方卡按 `AGY_TRAY_QUOTA_REUSE`
 /// 问 agy（只有 agy 现在登着的号会真的查，别的号读最后一次查到的）。
 pub(crate) async fn refresh_all_usage_in_tray(app: &tauri::AppHandle) {
-    use crate::commands::CopilotAuthState;
     use futures::future::join_all;
     if crate::product_policy::restricted() {
         return;
@@ -4481,13 +4481,13 @@ pub(crate) async fn refresh_all_usage_in_tray(app: &tauri::AppHandle) {
             let app_clone = app.clone();
             let state = app.state::<AppState>();
             let copilot_state = app.state::<CopilotAuthState>();
-            let xai_state = app.state::<crate::commands::XaiOAuthState>();
+            let xai_state = app.state::<XaiOAuthState>();
             let provider_id = current_id.clone();
             let app_str = app_type_str.to_string();
             usage_futures.push(async move {
                 let result = match source {
                     TrayUsageSource::ManagedCodex(account_id) => {
-                        let codex_state = app.state::<crate::commands::CodexOAuthState>();
+                        let codex_state = app.state::<CodexOAuthState>();
                         crate::commands::get_codex_oauth_quota(
                             app_clone,
                             state,
@@ -4516,7 +4516,7 @@ pub(crate) async fn refresh_all_usage_in_tray(app: &tauri::AppHandle) {
                     }
                     TrayUsageSource::AgyAccount(account_id) => {
                         // 只有 agy 现在登着的号会真的起 agy 查；别的号读切走前最后一次的
-                        let accounts = app.state::<crate::commands::AgyAccountState>();
+                        let accounts = app.state::<AgyAccountState>();
                         match crate::commands::agy_quota(
                             &accounts.0,
                             Some(&account_id),
@@ -4611,7 +4611,6 @@ pub(crate) async fn refresh_panel_provider_usage(app: &tauri::AppHandle) {
     if crate::product_policy::restricted() {
         return;
     }
-    use crate::commands::CopilotAuthState;
     use futures::future::join_all;
 
     let Some(app_state) = app.try_state::<AppState>() else {
@@ -4676,7 +4675,7 @@ pub(crate) async fn refresh_panel_provider_usage(app: &tauri::AppHandle) {
                 app.clone(),
                 app.state::<AppState>(),
                 app.state::<CopilotAuthState>(),
-                app.state::<crate::commands::XaiOAuthState>(),
+                app.state::<XaiOAuthState>(),
                 provider_id.clone(),
                 app_type.as_str().to_string(),
             )

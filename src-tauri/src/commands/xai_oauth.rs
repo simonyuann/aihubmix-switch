@@ -1,6 +1,6 @@
 //! xAI-specific commands.
 
-use crate::commands::account_state::XaiOAuthState;
+use crate::account_state::XaiOAuthState;
 use crate::proxy::providers::xai_oauth_auth::{XaiOAuthError, XaiOAuthManager};
 use crate::proxy::providers::XAI_API_BASE_URL;
 use crate::services::model_fetch::FetchedModel;

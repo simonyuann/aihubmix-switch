@@ -4,7 +4,7 @@
 
 use std::sync::Arc;
 
-use crate::commands::account_state::WorkBuddyAccountState;
+use crate::account_state::WorkBuddyAccountState;
 use crate::commands::managed_account::{map_workbuddy_account, ManagedAuthAccount};
 use crate::error::AppError;
 use crate::services::workbuddy_account::{WorkBuddyEdition, WorkBuddyLiveState, WorkBuddyQuota};
