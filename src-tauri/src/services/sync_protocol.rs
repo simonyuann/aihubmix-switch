@@ -3,7 +3,6 @@
 //! Shared by WebDAV, S3, and future transports. Artifact set: `db.sql` + `skills.zip`.
 
 use std::collections::BTreeMap;
-use std::fs;
 use std::future::Future;
 use std::process::Command;
 use std::sync::OnceLock;
@@ -11,7 +10,6 @@ use std::sync::OnceLock;
 use chrono::Utc;
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
-use tempfile::tempdir;
 
 use crate::error::AppError;
 use crate::services::skill::{skill_state_read_guard, skill_state_write_guard};
@@ -349,22 +347,10 @@ pub(crate) fn build_local_snapshot(
     // time. Skill writers take the matching write guard around both mutations.
     let _skill_state_guard = skill_state_read_guard();
 
-    // Export database to SQL string
-    let sql_string = db.export_sql_string_for_sync()?;
-    let db_sql = sql_string.into_bytes();
-
-    // Pack skills into deterministic ZIP
-    let tmp = tempdir().map_err(|e| {
-        io_context_localized(
-            "sync.snapshot_tmpdir_failed",
-            "创建快照临时目录失败",
-            "Failed to create temporary directory for snapshot",
-            e,
-        )
-    })?;
-    let skills_zip_path = tmp.path().join(REMOTE_SKILLS_ZIP);
-    archive::zip_skills_ssot(&skills_zip_path)?;
-    let skills_zip = fs::read(&skills_zip_path).map_err(|e| AppError::io(&skills_zip_path, e))?;
+    // Both transports finish this preflight before sending either artifact.
+    let db_sql = db.export_sql_string_for_sync()?.into_bytes();
+    validate_snapshot_size(REMOTE_DB_SQL, db_sql.len() as u64, MAX_SYNC_ARTIFACT_BYTES)?;
+    let skills_zip = archive::zip_skills_ssot()?;
 
     // Build artifact map and compute hashes
     let mut artifacts = BTreeMap::new();
@@ -408,8 +394,7 @@ pub(crate) fn build_local_snapshot(
         snapshot_id,
         encryption,
     };
-    let manifest_bytes =
-        serde_json::to_vec_pretty(&manifest).map_err(|e| AppError::JsonSerialize { source: e })?;
+    let manifest_bytes = encode_manifest(&manifest, MAX_MANIFEST_BYTES)?;
     let manifest_hash = sha256_hex(&manifest_bytes);
 
     Ok(LocalSnapshot {
@@ -421,6 +406,13 @@ pub(crate) fn build_local_snapshot(
 }
 
 // ─── Manifest handling ───────────────────────────────────────
+
+fn encode_manifest(manifest: &SyncManifest, limit: usize) -> Result<Vec<u8>, AppError> {
+    let bytes =
+        serde_json::to_vec_pretty(manifest).map_err(|e| AppError::JsonSerialize { source: e })?;
+    validate_snapshot_size(REMOTE_MANIFEST, bytes.len() as u64, limit as u64)?;
+    Ok(bytes)
+}
 
 /// Compute a deterministic snapshot identity from artifact hashes.
 ///
@@ -901,6 +893,37 @@ mod tests {
             value.get("deviceId").is_none(),
             "manifest should not contain deviceId"
         );
+    }
+
+    #[test]
+    fn upload_limits_cover_sql_and_the_exact_pretty_printed_manifest() {
+        assert!(validate_snapshot_size(
+            REMOTE_DB_SQL,
+            MAX_SYNC_ARTIFACT_BYTES,
+            MAX_SYNC_ARTIFACT_BYTES
+        )
+        .is_ok());
+        assert!(validate_snapshot_size(
+            REMOTE_DB_SQL,
+            MAX_SYNC_ARTIFACT_BYTES + 1,
+            MAX_SYNC_ARTIFACT_BYTES
+        )
+        .is_err());
+        let mut manifest =
+            manifest_with(PROTOCOL_FORMAT, PROTOCOL_VERSION, Some(DB_COMPAT_VERSION));
+        manifest.device_name = "设备".into();
+        let expected = serde_json::to_vec_pretty(&manifest).unwrap();
+        assert_eq!(
+            encode_manifest(&manifest, expected.len()).unwrap(),
+            expected
+        );
+        assert!(matches!(
+            encode_manifest(&manifest, expected.len() - 1),
+            Err(AppError::Localized {
+                key: "sync.artifact_too_large",
+                ..
+            })
+        ));
     }
 
     #[test]

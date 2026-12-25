@@ -1,6 +1,6 @@
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 use std::fs;
-use std::io::{Read, Write};
+use std::io::{Read, Seek, Write};
 use std::path::{Path, PathBuf};
 
 use tempfile::{tempdir, TempDir};
@@ -10,14 +10,52 @@ use zip::DateTime;
 use crate::error::AppError;
 use crate::services::skill::SkillService;
 
-use super::{io_context_localized, localized, MAX_SYNC_ARTIFACT_BYTES, REMOTE_SKILLS_ZIP};
+use super::{
+    io_context_localized, localized, size_label, validate_snapshot_size, MAX_SYNC_ARTIFACT_BYTES,
+    REMOTE_SKILLS_ZIP,
+};
 
-/// Maximum number of entries allowed in a zip archive.
+#[derive(Clone, Copy)]
+struct ArchiveLimits {
+    max_entries: usize,
+    max_bytes: u64,
+}
+
+/// The entry count, expanded bytes and finished ZIP must fit on both ends.
 ///
 /// skills.zip 打包的是用户已安装的全部技能，单个大型技能（如 ppt-master，13k+ 文件）
 /// 就能超过原来的 10_000；与 `services/skill.rs` 的 `MAX_ARCHIVE_ENTRIES` 保持一致，
 /// 否则技能装得上、同步却恢复不了。字节上限 `MAX_SYNC_ARTIFACT_BYTES` 仍然兜底。
-const MAX_EXTRACT_ENTRIES: usize = 30_000;
+const SKILLS_LIMITS: ArchiveLimits = ArchiveLimits {
+    max_entries: 30_000,
+    max_bytes: MAX_SYNC_ARTIFACT_BYTES,
+};
+
+impl ArchiveLimits {
+    fn check_entries(self, count: usize) -> Result<(), AppError> {
+        if count > self.max_entries {
+            return Err(localized(
+                "webdav.sync.skills_zip_too_many_entries",
+                format!(
+                    "skills.zip 条目数过多（{count}），上限 {}",
+                    self.max_entries
+                ),
+                format!(
+                    "skills.zip has too many entries ({count}), limit is {}",
+                    self.max_entries
+                ),
+            ));
+        }
+        Ok(())
+    }
+}
+
+struct ZipState {
+    limits: ArchiveLimits,
+    visited: HashSet<PathBuf>,
+    entries: usize,
+    total_bytes: u64,
+}
 
 pub(super) struct SkillsBackup {
     temporary_dir: Option<TempDir>,
@@ -26,7 +64,7 @@ pub(super) struct SkillsBackup {
     existed: bool,
 }
 
-pub(super) fn zip_skills_ssot(dest_path: &Path) -> Result<(), AppError> {
+pub(super) fn zip_skills_ssot() -> Result<Vec<u8>, AppError> {
     let source = SkillService::get_ssot_dir().map_err(|e| {
         localized(
             "webdav.sync.skills_ssot_dir_failed",
@@ -34,41 +72,48 @@ pub(super) fn zip_skills_ssot(dest_path: &Path) -> Result<(), AppError> {
             format!("Failed to resolve Skills SSOT directory: {e}"),
         )
     })?;
-    zip_skills_dir(&source, dest_path)
+    zip_skills_dir(&source, SKILLS_LIMITS)
 }
 
-fn zip_skills_dir(source: &Path, dest_path: &Path) -> Result<(), AppError> {
-    if let Some(parent) = dest_path.parent() {
-        fs::create_dir_all(parent).map_err(|e| AppError::io(parent, e))?;
-    }
-
-    let file = fs::File::create(dest_path).map_err(|e| AppError::io(dest_path, e))?;
+fn zip_skills_dir(source: &Path, limits: ArchiveLimits) -> Result<Vec<u8>, AppError> {
+    // Keep a single private file handle through finalization and the bounded read.
+    let file = tempfile::tempfile().map_err(|e| {
+        io_context_localized(
+            "sync.snapshot_tmpdir_failed",
+            "创建快照临时文件失败",
+            "Failed to create temporary snapshot file",
+            e,
+        )
+    })?;
     let mut writer = zip::ZipWriter::new(file);
     let options = SimpleFileOptions::default()
         .compression_method(zip::CompressionMethod::Deflated)
         .last_modified_time(DateTime::default());
 
-    if source.exists() {
-        let canonical_root = fs::canonicalize(source).unwrap_or_else(|_| source.to_path_buf());
-        let mut visited = HashSet::new();
-        mark_visited_dir(&canonical_root, &mut visited)?;
-        zip_dir_recursive(
-            &canonical_root,
-            &canonical_root,
-            &mut writer,
-            options,
-            &mut visited,
-        )?;
-    }
+    // get_ssot_dir creates the source. A vanished/unreadable root must not publish an empty ZIP.
+    let root = fs::canonicalize(source).map_err(|e| AppError::io(source, e))?;
+    let mut state = ZipState {
+        limits,
+        visited: HashSet::from([root.clone()]),
+        entries: 0,
+        total_bytes: 0,
+    };
+    zip_dir_recursive(&root, &root, &mut writer, options, &mut state)?;
 
-    writer.finish().map_err(|e| {
+    let mut file = writer.finish().map_err(|e| {
         localized(
             "webdav.sync.skills_zip_write_failed",
             format!("写入 skills.zip 失败: {e}"),
             format!("Failed to write skills.zip: {e}"),
         )
     })?;
-    Ok(())
+    let io_error = |e| AppError::io(REMOTE_SKILLS_ZIP, e);
+    let size = file.metadata().map_err(io_error)?.len();
+    validate_snapshot_size(REMOTE_SKILLS_ZIP, size, limits.max_bytes)?;
+    file.rewind().map_err(io_error)?;
+    let mut bytes = vec![0; size as usize];
+    file.read_exact(&mut bytes).map_err(io_error)?;
+    Ok(bytes)
 }
 
 pub(super) fn restore_skills_zip(raw: &[u8]) -> Result<(), AppError> {
@@ -110,19 +155,7 @@ fn restore_skills_zip_with_ssot(
     let extracted = tmp.path().join("skills-extracted");
     fs::create_dir_all(&extracted).map_err(|e| AppError::io(&extracted, e))?;
 
-    if archive.len() > MAX_EXTRACT_ENTRIES {
-        return Err(localized(
-            "webdav.sync.skills_zip_too_many_entries",
-            format!(
-                "skills.zip 条目数过多（{}），上限 {MAX_EXTRACT_ENTRIES}",
-                archive.len()
-            ),
-            format!(
-                "skills.zip has too many entries ({}), limit is {MAX_EXTRACT_ENTRIES}",
-                archive.len()
-            ),
-        ));
-    }
+    SKILLS_LIMITS.check_entries(archive.len())?;
 
     let mut total_bytes: u64 = 0;
     for idx in 0..archive.len() {
@@ -170,12 +203,13 @@ fn restore_skills_zip_with_ssot(
             };
             #[cfg(not(unix))]
             let mut out = fs::File::create(&out_path).map_err(|e| AppError::io(&out_path, e))?;
-            let _written = copy_entry_with_total_limit(
+            copy_entry_with_total_limit(
                 &mut entry,
                 &mut out,
                 &mut total_bytes,
-                MAX_SYNC_ARTIFACT_BYTES,
+                SKILLS_LIMITS.max_bytes,
                 &out_path,
+                |e| AppError::io(&out_path, e),
             )?;
         }
     }
@@ -380,15 +414,14 @@ fn zip_dir_recursive(
     current: &Path,
     writer: &mut zip::ZipWriter<fs::File>,
     options: SimpleFileOptions,
-    visited: &mut HashSet<PathBuf>,
+    state: &mut ZipState,
 ) -> Result<(), AppError> {
-    let mut entries: Vec<_> = fs::read_dir(current)
-        .map_err(|e| AppError::io(current, e))?
-        .collect::<Result<Vec<_>, _>>()
-        .map_err(|e| AppError::io(current, e))?;
-    entries.sort_by_key(|e| e.file_name());
-
-    for entry in entries {
+    // Bound the sort buffer by actual candidates. A directory with multiple aliases
+    // keeps the first name in lexical order, as in the sorted depth-first walk.
+    let mut directories = HashMap::<PathBuf, PathBuf>::new();
+    let mut entries = Vec::new();
+    for entry in fs::read_dir(current).map_err(|e| AppError::io(current, e))? {
+        let entry = entry.map_err(|e| AppError::io(current, e))?;
         let path = entry.path();
         let name = entry.file_name();
         let name_str = name.to_string_lossy();
@@ -419,7 +452,41 @@ fn zip_dir_recursive(
             Err(_) => path.clone(),
         };
 
-        let is_dir = real_path.is_dir();
+        let metadata = fs::symlink_metadata(&real_path).map_err(|e| AppError::io(&real_path, e))?;
+        if metadata.is_dir() {
+            if state.visited.contains(&real_path) {
+                continue;
+            }
+            let first = directories.entry(real_path).or_insert_with(|| path.clone());
+            if path < *first {
+                *first = path;
+            }
+        } else {
+            require_regular_file(&real_path, &metadata)?;
+            // Reserve files immediately, including siblings waiting while we recurse.
+            state.entries += 1;
+            entries.push((path, real_path, false));
+        }
+        state
+            .limits
+            .check_entries(state.entries + directories.len())?;
+    }
+    entries.extend(
+        directories
+            .into_iter()
+            .map(|(real, path)| (path, real, true)),
+    );
+    entries.sort_unstable_by(|a, b| a.0.cmp(&b.0));
+
+    for (path, real_path, is_dir) in entries {
+        // A preceding subtree may already have reached this directory via a link.
+        if is_dir {
+            if !state.visited.insert(real_path.clone()) {
+                continue;
+            }
+            state.entries += 1;
+            state.limits.check_entries(state.entries)?;
+        }
         // File aliases keep their own names while their contents come from real_path.
         // Directories keep canonical names to match traversal and deduplication.
         let archive_path = if is_dir { &real_path } else { &path };
@@ -433,13 +500,6 @@ fn zip_dir_recursive(
         let rel_str = rel.to_string_lossy().replace('\\', "/");
 
         if is_dir {
-            if !mark_visited_dir(&real_path, visited)? {
-                log::warn!(
-                    "[WebDAV] Skipping already visited directory: {}",
-                    real_path.display()
-                );
-                continue;
-            }
             writer
                 .add_directory(format!("{rel_str}/"), options)
                 .map_err(|e| {
@@ -449,9 +509,11 @@ fn zip_dir_recursive(
                         format!("Failed to write ZIP directory entry: {e}"),
                     )
                 })?;
-            zip_dir_recursive(root, &real_path, writer, options, visited)?;
+            zip_dir_recursive(root, &real_path, writer, options, state)?;
         } else {
-            let file_options = regular_file_zip_options(&real_path, options)?;
+            let (mut file, metadata) = open_regular_file(&real_path)?;
+            check_expanded_size(state.total_bytes, metadata.len(), state.limits.max_bytes)?;
+            let file_options = regular_file_zip_options(&metadata, options);
             writer.start_file(&rel_str, file_options).map_err(|e| {
                 localized(
                     "webdav.sync.zip_start_file_failed",
@@ -459,20 +521,49 @@ fn zip_dir_recursive(
                     format!("Failed to start ZIP file entry: {e}"),
                 )
             })?;
-            let mut file = fs::File::open(&real_path).map_err(|e| AppError::io(&real_path, e))?;
-            let mut buf = Vec::new();
-            file.read_to_end(&mut buf)
-                .map_err(|e| AppError::io(&real_path, e))?;
-            writer.write_all(&buf).map_err(|e| {
-                localized(
-                    "webdav.sync.zip_write_file_failed",
-                    format!("写入 ZIP 文件内容失败: {e}"),
-                    format!("Failed to write ZIP file content: {e}"),
-                )
-            })?;
+            copy_entry_with_total_limit(
+                &mut file,
+                writer,
+                &mut state.total_bytes,
+                state.limits.max_bytes,
+                &real_path,
+                |e| {
+                    localized(
+                        "webdav.sync.zip_write_file_failed",
+                        format!("写入 ZIP 文件内容失败: {e}"),
+                        format!("Failed to write ZIP file content: {e}"),
+                    )
+                },
+            )?;
         }
     }
     Ok(())
+}
+
+fn require_regular_file(path: &Path, metadata: &fs::Metadata) -> Result<(), AppError> {
+    if !metadata.is_file() {
+        return Err(localized(
+            "sync.skills_not_regular_file",
+            format!("无法打包 Skills 中的特殊文件 {}", path.display()),
+            format!("Cannot archive non-regular Skills file {}", path.display()),
+        ));
+    }
+    Ok(())
+}
+
+fn open_regular_file(path: &Path) -> Result<(fs::File, fs::Metadata), AppError> {
+    let mut options = fs::OpenOptions::new();
+    options.read(true);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::OpenOptionsExt;
+        // A FIFO or symlink could replace the resolved file after directory enumeration.
+        options.custom_flags(libc::O_NONBLOCK | libc::O_NOFOLLOW);
+    }
+    let file = options.open(path).map_err(|e| AppError::io(path, e))?;
+    let metadata = file.metadata().map_err(|e| AppError::io(path, e))?;
+    require_regular_file(path, &metadata)?;
+    Ok((file, metadata))
 }
 
 #[cfg(any(unix, test))]
@@ -490,23 +581,21 @@ fn sanitize_regular_file_unix_mode(raw_mode: u32) -> u32 {
 
 #[cfg(unix)]
 fn regular_file_zip_options(
-    path: &Path,
+    metadata: &fs::Metadata,
     options: SimpleFileOptions,
-) -> Result<SimpleFileOptions, AppError> {
+) -> SimpleFileOptions {
     use std::os::unix::fs::PermissionsExt;
-    let raw_mode = fs::metadata(path)
-        .map_err(|e| AppError::io(path, e))?
-        .permissions()
-        .mode();
-    Ok(options.unix_permissions(sanitize_regular_file_unix_mode(raw_mode)))
+    options.unix_permissions(sanitize_regular_file_unix_mode(
+        metadata.permissions().mode(),
+    ))
 }
 
 #[cfg(not(unix))]
 fn regular_file_zip_options(
-    _path: &Path,
+    _metadata: &fs::Metadata,
     options: SimpleFileOptions,
-) -> Result<SimpleFileOptions, AppError> {
-    Ok(options)
+) -> SimpleFileOptions {
+    options
 }
 
 fn copy_dir_recursive(src: &Path, dest: &Path) -> Result<(), AppError> {
@@ -545,9 +634,11 @@ fn copy_dir_recursive_inner(
                 continue;
             }
         }
-        if path.is_dir() {
+        let metadata = fs::metadata(&path).map_err(|e| AppError::io(&path, e))?;
+        if metadata.is_dir() {
             copy_dir_recursive_inner(&path, &dest_path, visited)?;
         } else {
+            require_regular_file(&path, &metadata)?;
             fs::copy(&path, &dest_path).map_err(|e| AppError::io(&dest_path, e))?;
         }
     }
@@ -567,69 +658,225 @@ fn mark_visited_dir(path: &Path, visited: &mut HashSet<PathBuf>) -> Result<bool,
     Ok(visited.insert(canonical))
 }
 
+fn check_expanded_size(total: u64, incoming: u64, max_bytes: u64) -> Result<(), AppError> {
+    if incoming > max_bytes.saturating_sub(total) {
+        let limit = size_label(max_bytes);
+        return Err(localized(
+            "webdav.sync.skills_zip_too_large",
+            format!("skills.zip 解压后体积超过上限（{limit}）"),
+            format!("skills.zip extracted size exceeds limit ({limit})"),
+        ));
+    }
+    Ok(())
+}
+
 fn copy_entry_with_total_limit<R: Read, W: Write>(
     reader: &mut R,
     writer: &mut W,
     total_bytes: &mut u64,
     max_total_bytes: u64,
-    out_path: &Path,
-) -> Result<u64, AppError> {
+    path: &Path,
+    write_error: impl Fn(std::io::Error) -> AppError,
+) -> Result<(), AppError> {
     let mut buffer = [0u8; 16 * 1024];
-    let mut written = 0u64;
     loop {
-        let n = reader
-            .read(&mut buffer)
-            .map_err(|e| AppError::io(out_path, e))?;
+        // Metadata can be stale. Read at most one byte beyond the remaining budget.
+        let remaining = max_total_bytes.saturating_sub(*total_bytes);
+        let probe = remaining.saturating_add(1).min(buffer.len() as u64) as usize;
+        let n = match reader.read(&mut buffer[..probe]) {
+            Ok(n) => n,
+            Err(e) if e.kind() == std::io::ErrorKind::Interrupted => continue,
+            Err(e) => return Err(AppError::io(path, e)),
+        };
         if n == 0 {
             break;
         }
 
-        if total_bytes.saturating_add(n as u64) > max_total_bytes {
-            let max_mb = max_total_bytes / 1024 / 1024;
-            return Err(localized(
-                "webdav.sync.skills_zip_too_large",
-                format!("skills.zip 解压后体积超过上限（{max_mb} MB）"),
-                format!("skills.zip extracted size exceeds limit ({max_mb} MB)"),
-            ));
-        }
-
-        writer
-            .write_all(&buffer[..n])
-            .map_err(|e| AppError::io(out_path, e))?;
+        check_expanded_size(*total_bytes, n as u64, max_total_bytes)?;
+        writer.write_all(&buffer[..n]).map_err(&write_error)?;
         *total_bytes += n as u64;
-        written += n as u64;
     }
-    Ok(written)
+    Ok(())
 }
 
 #[cfg(test)]
 mod tests {
-    use super::{copy_entry_with_total_limit, mark_visited_dir};
+    use super::{
+        copy_entry_with_total_limit, mark_visited_dir, zip_skills_dir, AppError, ArchiveLimits,
+        SKILLS_LIMITS,
+    };
     use std::collections::HashSet;
+    use std::fs;
     use std::io::Cursor;
     use std::path::Path;
     use tempfile::tempdir;
 
+    #[test]
+    fn upload_distinguishes_an_empty_skills_directory_from_a_missing_one() {
+        let source = tempdir().unwrap();
+        let raw = zip_skills_dir(source.path(), SKILLS_LIMITS).unwrap();
+        assert!(zip::ZipArchive::new(Cursor::new(raw)).unwrap().is_empty());
+        assert!(zip_skills_dir(&source.path().join("gone"), SKILLS_LIMITS).is_err());
+    }
+
+    #[test]
+    fn upload_counts_directories_and_files_and_accumulates_bytes_across_subtrees() {
+        let source = tempdir().unwrap();
+        let root = source.path();
+        fs::create_dir(root.join("nested")).unwrap();
+        fs::write(root.join("a"), vec![1; 512]).unwrap();
+        fs::write(root.join("nested/b"), vec![2; 512]).unwrap();
+        fs::write(root.join(".ignored"), vec![3; 1025]).unwrap();
+        let limits = ArchiveLimits {
+            max_entries: 3,
+            max_bytes: 1024,
+        };
+        let raw = zip_skills_dir(root, limits).unwrap();
+        assert_eq!(raw, zip_skills_dir(root, limits).unwrap());
+        let archive = zip::ZipArchive::new(Cursor::new(raw)).unwrap();
+        assert_eq!(archive.len(), 3);
+        assert!(matches!(
+            zip_skills_dir(
+                root,
+                ArchiveLimits {
+                    max_entries: 2,
+                    ..limits
+                }
+            ),
+            Err(AppError::Localized {
+                key: "webdav.sync.skills_zip_too_many_entries",
+                ..
+            })
+        ));
+        fs::write(root.join("nested/b"), vec![2; 513]).unwrap();
+        assert!(matches!(
+            zip_skills_dir(root, limits),
+            Err(AppError::Localized {
+                key: "webdav.sync.skills_zip_too_large",
+                ..
+            })
+        ));
+        assert_eq!(fs::read(root.join("nested/b")).unwrap(), vec![2; 513]);
+    }
+
+    #[test]
+    fn upload_checks_finished_zip_size_including_the_central_directory() {
+        let source = tempdir().unwrap();
+        fs::write(source.path().join("empty"), []).unwrap();
+        let raw = zip_skills_dir(source.path(), SKILLS_LIMITS).unwrap();
+        let size = raw.len() as u64;
+        let limits = ArchiveLimits {
+            max_entries: 1,
+            max_bytes: size,
+        };
+        assert_eq!(zip_skills_dir(source.path(), limits).unwrap(), raw);
+        assert!(matches!(
+            zip_skills_dir(
+                source.path(),
+                ArchiveLimits {
+                    max_bytes: size - 1,
+                    ..limits
+                }
+            ),
+            Err(AppError::Localized {
+                key: "sync.artifact_too_large",
+                ..
+            })
+        ));
+    }
+
     #[cfg(unix)]
     mod zip_symlinks {
-        use super::super::zip_dir_recursive;
         use super::*;
-        use std::fs;
         use std::io::Read;
         use std::os::unix::fs::symlink;
-        use zip::write::SimpleFileOptions;
 
-        fn archive_dir(source: &Path, destination: &Path) -> zip::ZipArchive<fs::File> {
-            let root = fs::canonicalize(source).unwrap();
-            let mut writer = zip::ZipWriter::new(fs::File::create(destination).unwrap());
-            let options = SimpleFileOptions::default()
-                .compression_method(zip::CompressionMethod::Deflated)
-                .last_modified_time(zip::DateTime::default());
-            let mut visited = HashSet::new();
-            mark_visited_dir(&root, &mut visited).unwrap();
-            zip_dir_recursive(&root, &root, &mut writer, options, &mut visited).unwrap();
-            writer.finish().unwrap();
-            zip::ZipArchive::new(fs::File::open(destination).unwrap()).unwrap()
+        fn archive_dir(source: &Path) -> zip::ZipArchive<Cursor<Vec<u8>>> {
+            zip::ZipArchive::new(Cursor::new(zip_skills_dir(source, SKILLS_LIMITS).unwrap()))
+                .unwrap()
+        }
+
+        #[test]
+        fn upload_charges_file_aliases_but_skips_duplicate_directories_and_broken_links() {
+            let source = tempdir().unwrap();
+            let root = source.path();
+            fs::create_dir(root.join("target")).unwrap();
+            fs::write(root.join("target/file"), vec![0; 512]).unwrap();
+            symlink("target", root.join("alias")).unwrap();
+            symlink("file", root.join("target/alias")).unwrap();
+            symlink("gone", root.join("broken")).unwrap();
+            let limits = ArchiveLimits {
+                max_entries: 3,
+                max_bytes: 1024,
+            };
+            assert!(zip_skills_dir(root, limits).is_ok());
+            assert!(matches!(
+                zip_skills_dir(
+                    root,
+                    ArchiveLimits {
+                        max_bytes: 1023,
+                        ..limits
+                    }
+                ),
+                Err(AppError::Localized {
+                    key: "webdav.sync.skills_zip_too_large",
+                    ..
+                })
+            ));
+        }
+
+        #[test]
+        fn upload_preserves_sorted_traversal_when_a_subtree_reaches_a_sibling_first() {
+            let source = tempdir().unwrap();
+            let root = source.path();
+            fs::create_dir(root.join("a")).unwrap();
+            fs::create_dir(root.join("z")).unwrap();
+            fs::write(root.join("middle"), b"m").unwrap();
+            fs::write(root.join("z/file"), b"z").unwrap();
+            symlink("../z", root.join("a/link")).unwrap();
+            let limits = ArchiveLimits {
+                max_entries: 4,
+                max_bytes: 1024,
+            };
+            let raw = zip_skills_dir(root, limits).unwrap();
+            let mut archive = zip::ZipArchive::new(Cursor::new(raw)).unwrap();
+            let names: Vec<_> = (0..archive.len())
+                .map(|index| archive.by_index(index).unwrap().name().to_owned())
+                .collect();
+            assert_eq!(names, ["a/", "z/", "z/file", "middle"]);
+        }
+
+        #[test]
+        fn upload_rejects_fifos_and_aliases_without_reading_them() {
+            use std::os::unix::ffi::OsStrExt;
+            let source = tempdir().unwrap();
+            let path = source.path().join(".pipe");
+            let fifo = std::ffi::CString::new(path.as_os_str().as_bytes()).unwrap();
+            // SAFETY: fifo is a live NUL-terminated path inside this test's private directory.
+            assert_eq!(unsafe { libc::mkfifo(fifo.as_ptr(), 0o600) }, 0);
+            let visible = source.path().join("visible");
+            symlink(".pipe", &visible).unwrap();
+            let backup = tempdir().unwrap();
+            assert!(matches!(
+                super::super::copy_dir_recursive(source.path(), backup.path()),
+                Err(AppError::Localized {
+                    key: "sync.skills_not_regular_file",
+                    ..
+                })
+            ));
+            for alias in [true, false] {
+                if !alias {
+                    fs::remove_file(&visible).unwrap();
+                    fs::rename(&path, &visible).unwrap();
+                }
+                assert!(matches!(
+                    zip_skills_dir(source.path(), SKILLS_LIMITS),
+                    Err(AppError::Localized {
+                        key: "sync.skills_not_regular_file",
+                        ..
+                    })
+                ));
+            }
         }
 
         #[test]
@@ -644,7 +891,7 @@ mod tests {
                 symlink("AGENTS.md", skill.join(name)).unwrap();
             }
 
-            let mut archive = archive_dir(&source, &temp.path().join("skills.zip"));
+            let mut archive = archive_dir(&source);
             assert_eq!(archive.len(), 5);
             for name in ["00-alias.md", "AGENTS.md", "CLAUDE.md", "GEMINI.md"] {
                 let mut entry = archive.by_name(&format!("example/{name}")).unwrap();
@@ -664,7 +911,7 @@ mod tests {
             fs::write(temp.path().join("outside.md"), "excluded").unwrap();
             symlink("../outside.md", source.join("outside.md")).unwrap();
 
-            let mut archive = archive_dir(&source, &temp.path().join("skills.zip"));
+            let mut archive = archive_dir(&source);
             assert_eq!(archive.len(), 1);
             assert_eq!(archive.by_index(0).unwrap().name(), "inside.md");
         }
@@ -679,7 +926,7 @@ mod tests {
             symlink("target", source.join("alias")).unwrap();
             symlink("..", target.join("loop")).unwrap();
 
-            let mut archive = archive_dir(&source, &temp.path().join("skills.zip"));
+            let mut archive = archive_dir(&source);
             assert_eq!(archive.len(), 2);
             assert!(archive.by_name("target/").unwrap().is_dir());
             let mut content = String::new();
@@ -704,7 +951,7 @@ mod tests {
             symlink("../missing-skill", source.join("broken")).unwrap();
             symlink("missing.md", skill.join("gone.md")).unwrap();
 
-            let mut archive = archive_dir(&source, &temp.path().join("skills.zip"));
+            let mut archive = archive_dir(&source);
             let names: Vec<String> = (0..archive.len())
                 .map(|index| archive.by_index(index).unwrap().name().to_string())
                 .collect();
@@ -756,6 +1003,7 @@ mod tests {
             &mut total_bytes,
             8,
             Path::new("skills-extracted/file.bin"),
+            |e| AppError::io("skills-extracted/file.bin", e),
         )
         .expect_err("stream larger than limit should be rejected");
         assert!(
@@ -767,6 +1015,34 @@ mod tests {
             0,
             "should not write when the first chunk exceeds limit"
         );
+        assert_eq!(reader.position(), 9);
+        assert_eq!(total_bytes, 0);
+    }
+
+    #[test]
+    fn cumulative_copy_checks_actual_stream_bytes_even_after_a_full_chunk() {
+        let mut reader = Cursor::new(vec![1; 16 * 1024 + 10]);
+        let mut writer = Vec::new();
+        let mut total = 7;
+        let cap = 7 + 16 * 1024 + 2;
+        let result = copy_entry_with_total_limit(
+            &mut reader,
+            &mut writer,
+            &mut total,
+            cap,
+            Path::new("file"),
+            |e| AppError::io("file", e),
+        );
+        assert!(matches!(
+            result,
+            Err(AppError::Localized {
+                key: "webdav.sync.skills_zip_too_large",
+                ..
+            })
+        ));
+        assert_eq!(reader.position(), cap - 7 + 1);
+        assert_eq!(writer.len(), 16 * 1024);
+        assert_eq!(total, 7 + writer.len() as u64);
     }
 
     #[derive(Default)]
@@ -1175,7 +1451,7 @@ mod tests {
 
     #[cfg(unix)]
     mod zip_unix_permissions {
-        use super::super::{restore_skills_zip_with_ssot, zip_skills_dir};
+        use super::super::{restore_skills_zip_with_ssot, zip_skills_dir, SKILLS_LIMITS};
         use std::fs;
         use std::io::{Cursor, Write};
         use std::os::unix::fs::{OpenOptionsExt, PermissionsExt};
@@ -1213,11 +1489,9 @@ mod tests {
             fs::write(&doc_path, "# My Skill\n").unwrap();
             fs::set_permissions(&doc_path, fs::Permissions::from_mode(0o644)).unwrap();
 
-            let zip_path = temp.path().join("skills.zip");
-            zip_skills_dir(&src_ssot, &zip_path).unwrap();
+            let raw = zip_skills_dir(&src_ssot, SKILLS_LIMITS).unwrap();
 
             let dst_ssot = temp.path().join("dst-skills");
-            let raw = fs::read(&zip_path).unwrap();
             restore_skills_zip_with_ssot(&raw, || Ok(dst_ssot.clone())).unwrap();
 
             let restored_script_mode = fs::metadata(dst_ssot.join("my-skill/scripts/check.sh"))
@@ -1326,10 +1600,7 @@ mod tests {
                 fs::set_permissions(&full_path, fs::Permissions::from_mode(src_mode)).unwrap();
             }
 
-            let zip_path = temp.path().join("skills.zip");
-            zip_skills_dir(&src_ssot, &zip_path).unwrap();
-
-            let raw = fs::read(&zip_path).unwrap();
+            let raw = zip_skills_dir(&src_ssot, SKILLS_LIMITS).unwrap();
             {
                 let mut archive = ZipArchive::new(Cursor::new(raw.as_slice())).unwrap();
                 for (rel_path, expected_archive_mode, _) in cases {
