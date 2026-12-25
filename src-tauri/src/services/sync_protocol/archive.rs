@@ -416,6 +416,8 @@ fn zip_dir_recursive(
     options: SimpleFileOptions,
     state: &mut ZipState,
 ) -> Result<(), AppError> {
+    // The parent sorted canonical destinations. Recheck each one before entering it.
+    require_archive_directory(current)?;
     // Bound the sort buffer by actual candidates. A directory with multiple aliases
     // keeps the first name in lexical order, as in the sorted depth-first walk.
     let mut directories = HashMap::<PathBuf, PathBuf>::new();
@@ -550,18 +552,26 @@ fn require_regular_file(path: &Path, metadata: &fs::Metadata) -> Result<(), AppE
     Ok(())
 }
 
-fn open_regular_file(path: &Path) -> Result<(fs::File, fs::Metadata), AppError> {
-    // O_NOFOLLOW only guards the final component. Recheck its canonical parent
-    // after sorting, including for plain files that could not be canonicalized.
-    let parent = path.parent().unwrap_or(path);
-    let resolved = fs::canonicalize(parent).map_err(|e| AppError::io(parent, e))?;
-    if resolved.as_path() != parent {
+fn require_archive_directory(path: &Path) -> Result<(), AppError> {
+    let metadata = fs::symlink_metadata(path).map_err(|e| AppError::io(path, e))?;
+    if !metadata.is_dir()
+        || fs::canonicalize(path)
+            .map_err(|e| AppError::io(path, e))?
+            .as_path()
+            != path
+    {
         return Err(localized(
             "sync.skills_path_changed",
             "打包期间 Skills 文件路径发生变化，请重试。",
             "A Skills file path changed during archiving. Please retry.",
         ));
     }
+    Ok(())
+}
+
+fn open_regular_file(path: &Path) -> Result<(fs::File, fs::Metadata), AppError> {
+    // O_NOFOLLOW only guards the final component.
+    require_archive_directory(path.parent().unwrap_or(path))?;
     let metadata = fs::symlink_metadata(path).map_err(|e| AppError::io(path, e))?;
     require_regular_file(path, &metadata)?;
     let mut options = fs::OpenOptions::new();
@@ -723,6 +733,43 @@ mod tests {
     use std::path::Path;
     use tempfile::tempdir;
 
+    // Enter the recursive walk with the path that was queued before the directory changed.
+    fn assert_queued_directory_rejected(root: &Path, queued: &Path) {
+        let mut writer = zip::ZipWriter::new(tempfile::tempfile().unwrap());
+        let mut state = super::ZipState {
+            limits: SKILLS_LIMITS,
+            visited: HashSet::from([root.to_owned(), queued.to_owned()]),
+            entries: 1,
+            total_bytes: 0,
+        };
+        let result = super::zip_dir_recursive(
+            root,
+            queued,
+            &mut writer,
+            super::SimpleFileOptions::default(),
+            &mut state,
+        );
+        assert!(matches!(
+            result,
+            Err(AppError::Localized {
+                key: "sync.skills_path_changed",
+                ..
+            })
+        ));
+        assert_eq!(state.total_bytes, 0);
+    }
+
+    #[test]
+    fn upload_rejects_a_queued_directory_replaced_by_a_file() {
+        let temp = tempdir().unwrap();
+        let root = fs::canonicalize(temp.path()).unwrap();
+        let queued = root.join("queued");
+        fs::create_dir(&queued).unwrap();
+        fs::remove_dir(&queued).unwrap();
+        fs::write(&queued, b"changed").unwrap();
+        assert_queued_directory_rejected(&root, &queued);
+    }
+
     #[test]
     fn upload_distinguishes_an_empty_skills_directory_from_a_missing_one() {
         let source = tempdir().unwrap();
@@ -856,6 +903,22 @@ mod tests {
                 .map(|index| archive.by_index(index).unwrap().name().to_owned())
                 .collect();
             assert_eq!(names, ["a/", "z/", "z/file", "middle"]);
+        }
+
+        #[test]
+        fn upload_rejects_a_queued_directory_redirected_to_a_sibling() {
+            let temp = tempdir().unwrap();
+            let root = fs::canonicalize(temp.path()).unwrap();
+            let queued = root.join("a");
+            let sibling = root.join("b");
+            fs::create_dir_all(queued.join("child")).unwrap();
+            fs::create_dir_all(sibling.join("child")).unwrap();
+            fs::write(sibling.join("child/file"), b"belongs to b").unwrap();
+            fs::rename(&queued, root.join("previous")).unwrap();
+            symlink(&sibling, &queued).unwrap();
+            assert_queued_directory_rejected(&root, &queued);
+            // The leaf is a real directory here, only its parent was redirected.
+            assert_queued_directory_rejected(&root, &queued.join("child"));
         }
 
         #[test]
