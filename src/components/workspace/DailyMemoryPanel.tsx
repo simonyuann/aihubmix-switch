@@ -6,6 +6,7 @@ import React, {
   useMemo,
 } from "react";
 import { useTranslation } from "react-i18next";
+import { useDarkMode } from "@/hooks/useDarkMode";
 import { toast } from "@/lib/toast";
 import { Calendar, Trash2, Plus, Search, X, FolderOpen } from "lucide-react";
 import { AnimatePresence, motion } from "framer-motion";
@@ -69,20 +70,7 @@ const DailyMemoryPanel: React.FC<DailyMemoryPanelProps> = ({
   const searchInputRef = useRef<HTMLInputElement>(null);
   const debounceTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
 
-  // Dark mode
-  const [isDarkMode, setIsDarkMode] = useState(false);
-
-  useEffect(() => {
-    setIsDarkMode(document.documentElement.classList.contains("dark"));
-    const observer = new MutationObserver(() => {
-      setIsDarkMode(document.documentElement.classList.contains("dark"));
-    });
-    observer.observe(document.documentElement, {
-      attributes: true,
-      attributeFilter: ["class"],
-    });
-    return () => observer.disconnect();
-  }, []);
+  const isDarkMode = useDarkMode();
 
   // Whether we are in active search mode (search open with a non-empty term)
   const isActiveSearch = useMemo(

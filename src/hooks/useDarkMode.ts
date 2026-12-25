@@ -1,29 +1,33 @@
-import { useEffect, useState } from "react";
+import { useSyncExternalStore } from "react";
 
-/**
- * Subscribe to the presence of `class="dark"` on `<html>`. The theme-provider
- * toggles this class whenever the effective theme changes (including when the
- * OS changes theme while the app is in "system" mode), so observing the class
- * is the simplest way to drive components that need a boolean `darkMode` prop
- * (e.g. CodeMirror-based editors that don't consume the theme context).
- */
-export function useDarkMode(): boolean {
-  const [isDark, setIsDark] = useState(() =>
-    typeof document !== "undefined"
-      ? document.documentElement.classList.contains("dark")
-      : false,
-  );
+const listeners = new Set<() => void>();
+let observer: MutationObserver | undefined;
 
-  useEffect(() => {
-    const observer = new MutationObserver(() => {
-      setIsDark(document.documentElement.classList.contains("dark"));
+function subscribe(listener: () => void) {
+  listeners.add(listener);
+  if (!observer) {
+    observer = new MutationObserver(() => {
+      for (const notify of listeners) notify();
     });
     observer.observe(document.documentElement, {
       attributes: true,
       attributeFilter: ["class"],
     });
-    return () => observer.disconnect();
-  }, []);
+  }
+  return () => {
+    listeners.delete(listener);
+    if (!listeners.size) {
+      observer?.disconnect();
+      observer = undefined;
+    }
+  };
+}
 
-  return isDark;
+function isDark() {
+  return document.documentElement.classList.contains("dark");
+}
+
+/** Share the effective theme applied by ThemeProvider, including system changes. */
+export function useDarkMode(): boolean {
+  return useSyncExternalStore(subscribe, isDark, () => false);
 }
