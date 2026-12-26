@@ -54,3 +54,9 @@ Use the owner names in the [map](README.md) to choose non-overlapping work. The 
 * Investigate native credential-bearing provider responses and outside callers before deleting or restricting an existing IPC surface. Preserve externally consumed fields until the contract is established.
 * Keep the current database, live state, secrets storage and upstream protocol versions. Splitting the Rust crate, changing file formats or removing cross-platform support requires a separate migration decision.
 * Review the remaining native group of 222 files. Prioritize the three database notifications to auto-sync services and the pricing bootstrap. Moving those effects requires checking initialization order, notification lifetime and on-disk migration behavior. The inventory grants no cycle exceptions.
+
+## Review after the 1.3.1 candidate
+
+* Remote restore currently means fetching the latest valid snapshot. The queue rejects local profile changes while waiting, but a different device could change a snapshot after preview. Decide whether confirming a preview must pin that exact manifest. Cover preview drift, legacy callers, both backends and overwrite behavior together. Atomic cross-device writes would also need conditional remote storage operations.
+* Review how persistent database diagnostics are presented in sync settings. Keep local recovery locations useful while preventing sensitive diagnostic text from leaking into screenshots or logs.
+* The Apps page reuses completed versions during a manual refresh. Test a partially finished refresh that crosses the ten-minute cache lifetime and check installation metadata after an external upgrade.
