@@ -16,7 +16,7 @@ use serde_json::{json, Value};
 use sha2::{Digest, Sha256};
 
 use super::{
-    account_provider, account_region, credential_path, identify, lock, network_error,
+    account_provider, account_region, credential_path, device_request, lock, network_error,
     parse_credential, read_config, request, response_json, Endpoints, KimiRegion, PROVIDER_ID,
 };
 use crate::config::atomic_write_private;
@@ -151,7 +151,7 @@ pub(super) async fn fetch_identity(
     device_id: &str,
 ) -> Result<Identity, String> {
     let endpoint = format!("{base_url}/me");
-    let response = identify(crate::proxy::http_client::get().get(&endpoint), device_id)
+    let response = device_request(reqwest::Method::GET, &endpoint, device_id)
         .bearer_auth(access_token)
         .send()
         .await
@@ -459,7 +459,7 @@ pub(super) async fn quota(
 /// 账号的 Kimi Code 套餐名：`/me` 的 `user_level_name`（实测「Free」「Allegretto」）。
 async fn fetch_plan(base_url: &str, access_token: &str, device_id: &str) -> Option<String> {
     let endpoint = format!("{base_url}/me");
-    let response = identify(crate::proxy::http_client::get().get(&endpoint), device_id)
+    let response = device_request(reqwest::Method::GET, &endpoint, device_id)
         .bearer_auth(access_token)
         .send()
         .await

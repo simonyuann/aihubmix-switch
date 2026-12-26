@@ -475,13 +475,19 @@ fn create_device_id(path: &Path) -> Result<String, String> {
 }
 
 fn request(endpoints: &Endpoints, path: &str, device_id: &str) -> reqwest::RequestBuilder {
-    identify(
-        crate::proxy::http_client::get().post(format!("{}{path}", endpoints.oauth_host)),
+    device_request(
+        reqwest::Method::POST,
+        &format!("{}{path}", endpoints.oauth_host),
         device_id,
     )
 }
 
-fn identify(request: reqwest::RequestBuilder, device_id: &str) -> reqwest::RequestBuilder {
+fn device_request(
+    method: reqwest::Method,
+    endpoint: &str,
+    device_id: &str,
+) -> reqwest::RequestBuilder {
+    let request = crate::proxy::http_client::get_for_url(endpoint).request(method, endpoint);
     let hostname = std::env::var("COMPUTERNAME")
         .or_else(|_| std::env::var("HOSTNAME"))
         .unwrap_or_else(|_| "Unknown".into());
@@ -855,8 +861,9 @@ impl KimiOAuthManager {
                 account::identify_accounts(&flow.home, &flow.store).await;
             }
         }
-        let response = identify(
-            crate::proxy::http_client::get().get(format!("{}/models", flow.endpoints.base_url)),
+        let response = device_request(
+            reqwest::Method::GET,
+            &format!("{}/models", flow.endpoints.base_url),
             &flow.device_id,
         )
         .bearer_auth(required_string(credential, "access_token")?)
@@ -986,14 +993,11 @@ async fn models_at(
             return Err("Sign in to this Kimi account again in the Authorization Center".into())
         }
     };
-    let response = identify(
-        crate::proxy::http_client::get().get(format!("{base_url}/models")),
-        &device,
-    )
-    .bearer_auth(token)
-    .send()
-    .await
-    .map_err(|e| network_error("Kimi model discovery failed", base_url, e))?;
+    let response = device_request(reqwest::Method::GET, &format!("{base_url}/models"), &device)
+        .bearer_auth(token)
+        .send()
+        .await
+        .map_err(|e| network_error("Kimi model discovery failed", base_url, e))?;
     let (status, payload) = response_json(response).await?;
     if status != 200 {
         return Err(format!("Kimi model discovery failed (HTTP {status})"));
@@ -1160,11 +1164,7 @@ mod tests {
         resume: Notify,
     }
 
-    // OAuth, model discovery and quota share the app's HTTP client. Keep the
-    // local server tests serialized with proxy editors and restore the previous
-    // environment and client even if an assertion unwinds.
     struct Server {
-        _proxy: crate::proxy::http_client::test_support::SystemProxyEnv,
         state: Arc<MockState>,
         endpoints: Endpoints,
         task: tokio::task::JoinHandle<()>,
@@ -1176,8 +1176,6 @@ mod tests {
     }
 
     async fn server(mode: usize) -> Server {
-        let proxy = crate::proxy::http_client::test_support::SystemProxyEnv::enter();
-        crate::proxy::http_client::apply_proxy(None).expect("use loopback for the OAuth fixture");
         let state = Arc::new(MockState::default());
         state.mode.store(mode, Ordering::SeqCst);
         let router = Router::new()
@@ -1241,7 +1239,6 @@ mod tests {
             axum::serve(listener, router).await.unwrap();
         });
         Server {
-            _proxy: proxy,
             state,
             endpoints: Endpoints {
                 oauth_host: host.clone(),
@@ -1456,6 +1453,30 @@ mod tests {
 
     #[tokio::test]
     #[serial_test::serial]
+    async fn loopback_device_flow_bypasses_cached_and_explicit_proxies() {
+        use crate::proxy::http_client::{apply_proxy, test_support::SystemProxyEnv};
+
+        let env = SystemProxyEnv::enter();
+        let unavailable = "http://127.0.0.1:1";
+        env.set(Some(unavailable));
+        for configured in [None, Some(unavailable)] {
+            apply_proxy(configured).unwrap();
+            let server = server(0).await;
+            let dir = tempfile::tempdir().unwrap();
+            let store = dir.path().join("accounts.json");
+            let manager = KimiOAuthManager::with_store(store.clone());
+            login_as(&manager, &server, dir.path(), 1).await;
+            // Identity lookup is best effort, so login success alone is insufficient.
+            assert_eq!(store_of(dir.path()).accounts[PROVIDER_ID].user_id, "user-1");
+            assert!(!models_at(dir.path(), &store, PROVIDER_ID)
+                .await
+                .unwrap()
+                .is_empty());
+            assert_eq!(server.state.models.load(Ordering::SeqCst), 2);
+        }
+    }
+
+    #[tokio::test]
     async fn multiple_logins_isolate_credentials_models_reauthentication_and_removal() {
         let server = server(0).await;
         let dir = tempfile::tempdir().unwrap();
@@ -1631,7 +1652,6 @@ mod tests {
     }
 
     #[tokio::test]
-    #[serial_test::serial]
     async fn relogin_with_a_different_account_never_overwrites_the_target() {
         let server = server(0).await;
         let dir = tempfile::tempdir().unwrap();
@@ -1663,7 +1683,6 @@ mod tests {
     }
 
     #[tokio::test]
-    #[serial_test::serial]
     async fn login_without_identity_still_saves_the_account() {
         let server = server(0).await;
         server.state.account_mode.store(2, Ordering::SeqCst);
@@ -1694,7 +1713,6 @@ mod tests {
     }
 
     #[tokio::test]
-    #[serial_test::serial]
     async fn model_catalog_for_the_editor_uses_the_accounts_slot_and_saves_nothing() {
         let server = server(0).await;
         let dir = tempfile::tempdir().unwrap();
@@ -1725,7 +1743,6 @@ mod tests {
 
     #[cfg(unix)]
     #[tokio::test]
-    #[serial_test::serial]
     async fn quota_refreshes_an_expired_token_under_kimis_lock() {
         let server = server(0).await;
         let dir = tempfile::tempdir().unwrap();
@@ -1772,7 +1789,6 @@ mod tests {
 
     #[cfg(unix)]
     #[tokio::test]
-    #[serial_test::serial]
     async fn rejected_refresh_writes_kimis_tombstone_unless_another_process_rotated_it() {
         let server = server(0).await;
         server.state.account_mode.store(1, Ordering::SeqCst);
@@ -1921,7 +1937,6 @@ mod tests {
     }
 
     #[tokio::test]
-    #[serial_test::serial]
     async fn official_device_flow_obeys_interval_slowdown_and_provisions_native_login() {
         let server = server(1).await;
         let dir = tempfile::tempdir().unwrap();
@@ -1968,7 +1983,6 @@ mod tests {
     }
 
     #[tokio::test]
-    #[serial_test::serial]
     async fn cancellation_during_model_discovery_prevents_all_login_writes() {
         let server = server(3).await;
         let dir = tempfile::tempdir().unwrap();
@@ -1992,7 +2006,6 @@ mod tests {
     }
 
     #[tokio::test]
-    #[serial_test::serial]
     async fn retry_after_model_failure_does_not_redeem_device_grant_twice() {
         let server = server(5).await;
         let dir = tempfile::tempdir().unwrap();
@@ -2015,7 +2028,6 @@ mod tests {
     }
 
     #[tokio::test]
-    #[serial_test::serial]
     async fn denied_expired_and_replaced_flows_do_not_save_credentials() {
         for (mode, reason) in [(2, "denied"), (4, "expired")] {
             let server = server(mode).await;
