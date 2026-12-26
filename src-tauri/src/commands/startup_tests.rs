@@ -356,7 +356,10 @@ fn manual_projection_fixture() -> (
     crate::settings::reload_settings().unwrap();
     let state = AppState::new(Arc::new(Database::memory().unwrap()));
     let guard = tauri::async_runtime::block_on(state.proxy_service.lock_switch_for_app("claude"));
-    let switch = Arc::clone(tokio::sync::OwnedMutexGuard::mutex(&guard));
+    // SQLite callbacks require UnwindSafe. This probe only tries to acquire
+    // a unit lock. It never reads or mutates protected application data.
+    let switch =
+        std::panic::AssertUnwindSafe(Arc::clone(tokio::sync::OwnedMutexGuard::mutex(&guard)));
     drop(guard);
 
     // Sample the active switch lock at the provider read. Deny all reads so
