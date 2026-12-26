@@ -80,3 +80,19 @@ Paths below start at `src/` for TypeScript and `src-tauri/src/` for Rust. The re
 2. Capture a focused baseline. Use an isolated home for native tests. Reproduce failure and success paths with synthetic fixtures. Never point tests at a live provider or a real configuration directory.
 3. Change the owner and all consumers, remove obsolete helpers, and keep compatibility at the serialization or IPC boundary. Split work when two changes can be safely reverted independently. Avoid speculative abstraction around protocol differences.
 4. Have a separate reader check the diff and caller search. Run affected tests, then the integration gates in [the verification log](progress.md). Record retained exceptions and decisions. Review combined diffs before merging lanes that touched shared modules.
+
+## Inspect dependencies before editing
+
+Run these commands at the repository root with the isolated test environment described in [the verification log](progress.md). Set the report path in each terminal if the suites run separately.
+
+```sh
+export AIHUB_ARCH_REPORT_DIR="$(mktemp -d)"
+pnpm exec vitest run tests/lib/frontendArchitecture.test.ts
+cargo test --manifest-path src-tauri/Cargo.toml --locked --test integration architecture::native_ownership
+node scripts/architecture-map.mjs "$AIHUB_ARCH_REPORT_DIR"
+node scripts/architecture-map.mjs "$AIHUB_ARCH_REPORT_DIR" services::sync_protocol
+```
+
+The first two tests enforce ownership and export their exact inputs. The first Node invocation creates `architecture.json` with each side's modules, edges and cyclic groups. The last invocation prints a single module's path, dependencies, dependants and group. Use the module ID from the inventory. The reports are generated outside Git to avoid committing a second version of source structure.
+
+Renderer cycles include eager imports. Type references and lazy dependencies remain visible. The Rust pass maps explicit paths to their longest file prefix, combining platform configurations. Macro expansion, trait dispatch and the target of a reexport can change actual reachability. Review each cross-owner edge at its call site before splitting work.

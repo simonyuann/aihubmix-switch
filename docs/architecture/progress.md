@@ -83,3 +83,15 @@ The response review added cases for unsupported coding, multiple gzip members, t
 ### G1. Native checks
 
 An independent test executable now walks Rust module declarations from `lib.rs` including explicit paths, nested inline modules, grouped imports and aliases. The first run caught a leftover desktop command in the image installation service. Removing the duplicate made the three ownership checks pass. This is a static cross-platform inventory of explicit paths. It does not expand macros or resolve reexports, and should not be interpreted as a runtime call graph.
+
+### G1. Comparable graph and remaining dependencies
+
+Recomputed both inventories using the checked-in analyzer described in [the map](README.md). This replaces the exploratory Rust count above. At `f836271` it found 484 native files, 2,769 directed pairs and cyclic groups of 209, 5, 2, 2 and 2. At `09e1d5c` it found 507 native files, 2,828 pairs and one group of 222. Explicit imports of commands from outside commands, startup and tray went from 18 to zero. Database to service pairs fell from 13 to four. The large group grew and needs per-edge review. The remaining four edges cover three synchronization notifications and pricing initialization.
+
+The renderer at `09e1d5c` had 627 modules, 3,119 eager, 541 type and 20 lazy edges. The eager graph had no cycles. Seven renderer architecture cases and three native ownership cases passed. The graph command uses the test inventories directly. Node fixtures cover membership and direction.
+
+### 1.3.1 integration checks
+
+The first candidate at `6660539` passed 6,289 unit and 263 integration cases locally, with 18 ignored. The WebSocket fallback fixture passed 40 ordinary runs and 40 with an unavailable system proxy. GitHub Actions found one failure among 6,053 renderer tests. A remount waited for an old manual refresh. Reproduced the failure before changing the cache admission condition and keeping the existing timing assertions.
+
+The next candidate passed 191 combined Apps, hook, storage settings and renderer architecture cases. The remaining checks run on the integrated revision. Check the [workflow runs](https://github.com/simonyuann/aihubmix-switch/actions/workflows/build.yml) against the actual draft commit for platform evidence. Manual branch builds create artifacts and leave public distribution untouched.

@@ -55,3 +55,13 @@ S3 and WebDAV share the snapshot format, archive policy and bounded transfer. Th
 ## 012. Treat representation changes as a boundary
 
 Inspect complete decoded data only. An opaque response can be forwarded without mutation if its coding survives removal of hop-by-hop headers. It cannot drive a semantic retry, SSE parsing or a cost calculation. A protocol conversion needs readable data. Limits apply to the full decoded document including all gzip members. Explicitly reject over-budget output. Do not use a second decoding strategy to bypass a size error.
+
+## 013. Keep first load separate from refresh
+
+A tool version scan with no completed result can keep the Apps page loading. Once a snapshot exists, remounts can render it while a background probe finishes. The shared cache owns freshness and request generations. Page lifetimes only govern subscriptions. Retaining a loading flag across every remount allowed an old manual refresh to block a new page indefinitely.
+
+## 014. Bind transfer confirmation to the destination
+
+A queued upload or restore can outlive changes to its remote profile. Compare the requested settings to the admitted configuration under the shared transfer lock. Ignore the previous operation's status fields so successful transfers can be followed by a queued transfer. Cancel on target or credential drift. Both storage backends use the same admission policy.
+
+An interrupted caller can miss the result of a restore worker. Persist a distinct `manual_restore` error source when application fails. Display it on the next settings render without suggesting a scheduled retry. Keep the original automatic and transfer error behavior. Log a retained local recovery directory if rollback fails.

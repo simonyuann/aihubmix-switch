@@ -33,19 +33,19 @@ Use the owner names in the [map](README.md) to choose non-overlapping work. The 
 | Work | Status | Next evidence |
 | --- | --- | --- |
 | B1, B2, U1, U2, U3, Q1, Q2 | Migrated and focused tests passed | Combined renderer typecheck, build and suites |
-| C1, C2 | 399 named commands and typed platform operation map | Check dispatcher operation drift independently from Tauri registration |
+| C1, C2 | 399 named commands and typed platform operation map | Dispatch payload and operation fixtures landed in `20ed625`. Run with every contract change |
 | U4 | Shared theme and install state migrated | Verify CSP and both production entry points |
 | N1, R1, I1, E1, D1, L1 | Native owners migrated | Rerun integrated native tests after the new guard and policy changes |
-| N2 | Decoded, opaque and rewritten paths migrated | Check pooled WebSocket handshake fixture and compressed response tests |
+| N2 | Decoded, opaque and rewritten paths migrated | WebSocket repeated 80 times at `6660539`. Keep compressed and opaque responses covered |
 | D2 | Import, merge, projection and database replacement gates migrated | Verify contention and lock order under combined suites |
 | R2 | Tooling, serial jobs, terminal, image hook, pricing and classification migrated | Inspect residual DB bootstrap, storage and command references separately |
 | R3 | Journal and account reconciliation cases implemented | Verify inaccessible, missing, incompatible and partially committed cases |
 | S1 | Both storage providers migrated | Check archive bounds, transport errors and backward compatibility |
-| G1 | Renderer and native guards run in the existing test targets | Publish reproducible inventories. Rerun graph scan on the integrated head |
+| G1 | Renderer and native guards run in the existing test targets | [Generate the inventory](README.md#inspect-dependencies-before-editing) and inspect the remaining native group |
 
 ## Open accounting findings
 
-* Inspect a failure during archive backfill when one historical price is invalid. A malformed row must not erase recoverable costs for unrelated models. Test DB errors independently from arithmetic errors.
+* `66897e1` isolates malformed decimal rows during pre-prune backfill and preserves database errors. Check tier synthesis errors separately before extending the skip policy.
 * A session and its matching proxy log may fall on different sides of a rollup cutoff. Validate overlap at midnight and after a rebuild. Avoid retroactive changes to totals that lack request-level evidence.
 
 ## Decisions needing explicit evaluation
@@ -53,4 +53,4 @@ Use the owner names in the [map](README.md) to choose non-overlapping work. The 
 * A recovery view can run before account initialization. Changing logged-out grants, native menu access or updater authorization could expose privileged commands. Evaluate a minimal recovery-only policy with product approval before widening access.
 * Investigate native credential-bearing provider responses and outside callers before deleting or restricting an existing IPC surface. Preserve externally consumed fields until the contract is established.
 * Keep the current database, live state, secrets storage and upstream protocol versions. Splitting the Rust crate, changing file formats or removing cross-platform support requires a separate migration decision.
-* The initial native syntax scan joins a large set of modules through root paths, callbacks and reexports. Treat this as unresolved work. Inspect directed links individually before changing ownership. No cycle is approved by this inventory.
+* Review the remaining native group of 222 files. Prioritize the three database notifications to auto-sync services and the pricing bootstrap. Moving those effects requires checking initialization order, notification lifetime and on-disk migration behavior. The inventory grants no cycle exceptions.
