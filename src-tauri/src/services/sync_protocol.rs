@@ -797,6 +797,7 @@ mod tests {
     use super::*;
 
     #[tokio::test]
+    #[serial_test::serial]
     async fn sync_operation_waits_for_the_shared_snapshot_lock() {
         let guard = sync_mutex().lock().await;
         let operation = run_with_sync_lock(async { Ok(42) });

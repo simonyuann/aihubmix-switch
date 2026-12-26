@@ -293,6 +293,7 @@ mod tests {
     }
 
     #[tokio::test]
+    #[serial_test::serial]
     async fn manual_restore_starts_blocking_work_after_global_lock_acquisition() {
         let guard = sync_mutex().lock().await;
         let entered = Arc::new(AtomicBool::new(false));
@@ -319,6 +320,7 @@ mod tests {
     }
 
     #[tokio::test(flavor = "current_thread")]
+    #[serial_test::serial]
     async fn cancelled_manual_restore_keeps_the_sync_gate_until_worker_exit() {
         let (entered, ready) = tokio::sync::oneshot::channel();
         let (finish, blocked) = std::sync::mpsc::channel();
