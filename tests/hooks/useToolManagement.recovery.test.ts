@@ -304,6 +304,30 @@ describe("tool detection recovery", () => {
     expect(api.getToolVersions).toHaveBeenCalledTimes(toolCount);
   });
 
+  it("keeps cached versions usable on remount when startup joins a manual refresh", async () => {
+    const { checkToolUpdatesInBackground } = await import(
+      "@/hooks/useToolInstallState"
+    );
+    const first = await mountTools();
+    const pending = deferred<ToolVersion[]>();
+    api.getToolVersions.mockReturnValueOnce(pending.promise);
+    let refresh!: Promise<void>;
+    act(() => {
+      refresh = first.result.current.checkForUpdates();
+    });
+    expect(first.result.current.isLoadingTools).toBe(true);
+    first.unmount();
+    const background = checkToolUpdatesInBackground();
+    const second = await mountTools();
+    expect(second.result.current.isLoadingTools).toBe(false);
+    expect(api.getToolVersions).toHaveBeenCalledTimes(2 * toolCount);
+    await act(async () => {
+      pending.resolve([version(TOOL_NAMES[0])]);
+      await Promise.all([refresh, background]);
+    });
+    expect(api.getToolVersions).toHaveBeenCalledTimes(2 * toolCount);
+  });
+
   it("keeps a pending manual probe when starting a background refresh", async () => {
     const { checkToolUpdatesInBackground } = await import(
       "@/hooks/useToolInstallState"

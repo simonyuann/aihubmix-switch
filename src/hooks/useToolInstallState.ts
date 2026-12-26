@@ -674,7 +674,11 @@ export function useToolVersionProbes({
         }
       };
 
-      if (!force && backgroundToolCheck) {
+      // Only the initial scan (at = 0 until complete) should keep a remount
+      // loading. A later refresh can finish against the shared cache.
+      const needsInitialScan =
+        !force && !toolManagementState.toolVersionsCache?.at;
+      if (needsInitialScan && backgroundToolCheck) {
         await runTracked(() => backgroundToolCheck!);
       }
 
@@ -683,8 +687,7 @@ export function useToolVersionProbes({
         force || !cache || Date.now() - cache.at >= TOOL_VERSIONS_CACHE_TTL_MS;
       const names = staleToolNames(force);
       if (names.length === 0) {
-        // 快速重挂（含 StrictMode）复用已在途的全量探测，避免重复触发。
-        if (!force && inflightToolVersionsLoad) {
+        if (needsInitialScan && inflightToolVersionsLoad) {
           await runTracked(() => inflightToolVersionsLoad!);
         } else if (pendingVersionLoads.current === 0) {
           setIsLoadingTools(false);
