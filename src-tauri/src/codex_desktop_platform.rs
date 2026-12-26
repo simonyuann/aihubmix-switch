@@ -359,14 +359,26 @@ mod tests {
         assert!(detected_codex_cli(Some(path)).is_err());
     }
 
+    async fn launch_chinese(executable_path: Option<&str>) -> LaunchOutcome {
+        let db = crate::database::Database::memory().unwrap();
+        let state = crate::store::AppState::new(std::sync::Arc::new(db));
+        let platform = crate::aihubmix::Platform::default();
+        launch(&state, &platform, "zh-CN", false, executable_path)
+            .await
+            .unwrap()
+    }
+
     #[tokio::test]
+    #[serial_test::serial]
     async fn invalid_selection_returns_before_launching_or_writing_preferences() {
-        let result = launch("zh-CN", false, Some("/bin/sh")).await.unwrap();
+        let _home = crate::test_support::TempUserHome::new();
+        let result = launch_chinese(Some("/bin/sh")).await;
         assert_eq!(result.status, "not_installed");
         assert_eq!(result.locale, "not_requested");
     }
 
     #[tokio::test]
+    #[serial_test::serial]
     #[ignore = "requires an isolated Linux graphical desktop with Codex installed"]
     async fn installed_linux_desktop_renders_chinese() {
         let home =
@@ -376,7 +388,7 @@ mod tests {
             std::env::var_os("HOME"),
             "run under an isolated desktop account"
         );
-        let result = launch("zh-CN", false, None).await.unwrap();
+        let result = launch_chinese(None).await;
         assert_eq!(result.status, "started", "{}", result.message);
         assert_eq!(result.locale, "applied");
     }
