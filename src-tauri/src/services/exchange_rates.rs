@@ -9,7 +9,7 @@ use std::collections::BTreeMap;
 use std::time::Duration;
 
 /// 界面「币种」下拉里除美元以外的币种，也是这里要保留的键
-/// （前端 `src/components/usage/format.ts` 的 `DISPLAY_CURRENCIES` 去掉 USD，两边要一起改）
+/// （前端 `src/lib/usageFormat.ts` 的 `DISPLAY_CURRENCIES` 去掉 USD，两边要一起改）
 pub const TARGET_CURRENCIES: [&str; 7] = ["CNY", "EUR", "JPY", "TWD", "TRY", "KRW", "THB"];
 
 const OPEN_ER_API_URL: &str = "https://open.er-api.com/v6/latest/USD";
