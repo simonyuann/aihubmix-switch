@@ -152,7 +152,7 @@ impl VisibleApps {
 }
 
 /// WebDAV 同步状态（持久化同步进度信息）
-#[derive(Debug, Clone, Serialize, Deserialize, Default)]
+#[derive(Debug, Clone, Serialize, Deserialize, Default, PartialEq, Eq)]
 #[serde(rename_all = "camelCase")]
 pub struct WebDavSyncStatus {
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -177,7 +177,7 @@ fn default_profile() -> String {
 }
 
 /// WebDAV 同步设置
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(rename_all = "camelCase")]
 pub struct WebDavSyncSettings {
     #[serde(default)]
@@ -256,7 +256,7 @@ impl WebDavSyncSettings {
 }
 
 /// S3 同步设置
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(rename_all = "camelCase")]
 pub struct S3SyncSettings {
     #[serde(default)]

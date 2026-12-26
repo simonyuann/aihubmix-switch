@@ -13,7 +13,7 @@ use crate::store::AppState;
 /// the shared logic below; a backend only supplies its settings, service
 /// calls, and messages.
 pub(crate) trait SyncBackend: 'static {
-    type Settings: Send + Sync + 'static;
+    type Settings: Send + Sync + PartialEq + 'static;
     /// Used in the "connection ok" message and the log prefix.
     const NAME: &'static str;
     /// `(key, zh, en)` of the "not configured" error.
@@ -79,12 +79,23 @@ fn resolve_secret_for_request<B: SyncBackend>(
     incoming
 }
 
-// Read credentials only after admission. A clear or settings change that
-// completed while a transfer was queued must take effect before its first GET.
+// A queued action may carry the user's overwrite confirmation. It only applies
+// to the configuration it was started with. Status writes from a preceding
+// operation are harmless and must survive a queued transfer.
 async fn begin_transfer<B: SyncBackend>(
 ) -> Result<(tokio::sync::MutexGuard<'static, ()>, B::Settings), String> {
+    let mut requested = require_enabled_settings::<B>()?;
     let guard = sync_mutex().lock().await;
-    Ok((guard, require_enabled_settings::<B>()?))
+    let mut current = require_enabled_settings::<B>()?;
+    *B::status_mut(&mut requested) = B::status_mut(&mut current).clone();
+    if requested != current {
+        return Err(localized_error([
+            "sync.settings_changed",
+            "等待期间同步配置已更改，本次操作已取消。请核对远端位置后重试。",
+            "Sync settings changed while waiting. Check the destination and try again.",
+        ]));
+    }
+    Ok((guard, current))
 }
 
 // Network I/O is cancellable. From the first write on, a detached waiter must
@@ -602,6 +613,36 @@ mod tests {
         ($name:ident, $backend:ty, $sample:expr, $secret_field:expr, $is_suppressed:path) => {
             mod $name {
                 use super::*;
+
+                #[tokio::test]
+                #[serial]
+                async fn queued_confirmation_cannot_follow_a_changed_target_or_credential() {
+                    let _home = TestHome::new();
+                    for change in ["profile", "credential", "status"] {
+                        <$backend>::store(Some($sample(true))).unwrap();
+                        let guard = sync_mutex().lock().await;
+                        let operation = begin_transfer::<$backend>();
+                        tokio::pin!(operation);
+                        assert!(futures::poll!(operation.as_mut()).is_pending());
+                        let mut next = $sample(true);
+                        match change {
+                            "profile" => next.profile = "another-destination".into(),
+                            "credential" => *<$backend>::secret_mut(&mut next) = "changed".into(),
+                            _ => next.status.last_sync_at = Some(123),
+                        }
+                        <$backend>::store(Some(next)).unwrap();
+                        drop(guard);
+                        let result = operation.await;
+                        if change == "status" {
+                            assert_eq!(result.unwrap().1.status.last_sync_at, Some(123));
+                        } else {
+                            assert!(
+                                result.is_err(),
+                                "stale confirmation survived {change} change"
+                            );
+                        }
+                    }
+                }
 
                 #[tokio::test]
                 #[serial]
