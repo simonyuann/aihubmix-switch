@@ -76,6 +76,12 @@ test('manifest binds all installation formats and every package has a valid sign
   }
 })
 
+test('the main webview can check for updates but installation goes through the native policy', async () => {
+  const capability = JSON.parse(await readFile('src-tauri/capabilities/default.json', 'utf8'))
+  const permissions = capability.permissions.map(p => typeof p === 'string' ? p : p.identifier)
+  assert.deepEqual(permissions.filter(p => p.startsWith('updater:')), ['updater:allow-check'])
+})
+
 test('production updater checks only the download station', async () => {
   const config = JSON.parse(await readFile('src-tauri/tauri.conf.json', 'utf8'))
   assert.deepEqual(config.plugins.updater.endpoints, [

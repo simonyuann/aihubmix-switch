@@ -171,7 +171,15 @@ pub(crate) fn updater_builder<R: Runtime>(app: &AppHandle<R>) -> Result<UpdaterB
     }
     let builder = app.updater_builder();
     Ok(if crate::init_status::in_database_recovery() {
-        builder.timeout(Duration::from_secs(20))
+        // The manifest timeout does not carry over to Update::download. Bound
+        // idle reads separately so a slow, progressing transfer can complete.
+        builder
+            .timeout(Duration::from_secs(20))
+            .configure_client(|client| {
+                client
+                    .connect_timeout(Duration::from_secs(8))
+                    .read_timeout(Duration::from_secs(20))
+            })
     } else {
         builder
     })
@@ -271,7 +279,7 @@ mod tests {
     use super::*;
 
     #[test]
-    fn recovery_can_prepare_the_updater_without_an_app_database() {
+    fn recovery_verifies_signed_packages_without_an_app_database() {
         let mut context = tauri::test::mock_context(tauri::test::noop_assets());
         context.config_mut().plugins.0.insert(
             "updater".into(),
@@ -284,7 +292,19 @@ mod tests {
         let app = tauri::test::mock_builder().build(context).unwrap();
         assert!(updater_builder(app.handle()).is_err());
         register(app.handle());
-        assert!(updater_builder(app.handle()).is_ok());
+        let updater = updater_builder(app.handle()).unwrap().build().unwrap();
+        // Verify the repository's signed fixture without downloading or installing anything.
+        let update = updater
+            .restore_update(serde_json::json!({
+                "version": "0.2.3",
+                "url": "https://example.invalid/package",
+                "signature": include_str!("../fixtures/updater/payload.sig").trim()
+            }))
+            .unwrap()
+            .expect("test package is newer than the mock app");
+        let payload = include_bytes!("../fixtures/updater/payload.bin");
+        update.verify(payload).unwrap();
+        assert!(update.verify(&payload[1..]).is_err());
     }
 
     #[test]
