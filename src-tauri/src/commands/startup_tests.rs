@@ -343,15 +343,50 @@ fn remaining_database_commands_yield_during_session_sync_contention() {
     .is_err());
 }
 
-#[test]
-#[serial_test::serial]
-fn manual_provider_sync_queues_behind_database_replacement() {
-    let _home = TestHome::new();
+fn manual_projection_fixture() -> (
+    test_support::TempUserHome,
+    tauri::App<tauri::test::MockRuntime>,
+    mpsc::Receiver<bool>,
+) {
+    use rusqlite::hooks::{AuthAction, AuthContext, Authorization};
+
+    // TempUserHome restores the environment without reloading the caller's settings.
+    let home = test_support::TempUserHome::new();
+    assert!(crate::config::get_app_config_dir().starts_with(home.path()));
+    crate::settings::reload_settings().unwrap();
     let state = AppState::new(Arc::new(Database::memory().unwrap()));
+    let guard = tauri::async_runtime::block_on(state.proxy_service.lock_switch_for_app("claude"));
+    let switch = Arc::clone(tokio::sync::OwnedMutexGuard::mutex(&guard));
+    drop(guard);
+
+    // Sample the active switch lock at the provider read. Deny all reads so
+    // DSH, providers, MCP and Skills cannot reach their file writers.
+    let (send, reads) = mpsc::channel();
+    state
+        .db
+        .conn
+        .lock()
+        .unwrap()
+        .authorizer(Some(move |ctx: AuthContext<'_>| {
+            if let AuthAction::Read { table_name, .. } = ctx.action {
+                if table_name == "providers" {
+                    let _ = send.send(switch.try_lock().is_err());
+                }
+                return Authorization::Deny;
+            }
+            Authorization::Allow
+        }));
     let app = tauri::test::mock_builder()
         .manage(state)
         .build(tauri::test::mock_context(tauri::test::noop_assets()))
         .unwrap();
+    (home, app, reads)
+}
+
+#[test]
+#[serial_test::serial]
+fn manual_provider_sync_queues_behind_database_replacement() {
+    let (_home, app, reads) = manual_projection_fixture();
     tauri::async_runtime::block_on(async {
         let gate = crate::services::sync_protocol::sync_mutex();
         let guard = gate.lock().await;
@@ -370,6 +405,20 @@ fn manual_provider_sync_queues_behind_database_replacement() {
                 .unwrap(),
         );
     });
+    assert!(reads.try_recv().is_err());
+}
+
+#[test]
+#[serial_test::serial]
+fn manual_provider_sync_reads_under_the_active_app_switch_lock() {
+    let (_home, app, reads) = manual_projection_fixture();
+    let error = tauri::async_runtime::block_on(super::sync_current_providers_live(app.state()))
+        .expect_err("the fixture denies all projection reads");
+    assert!(error.contains("provider/claude:"), "{error}");
+    assert!(
+        reads.try_iter().any(|locked| locked),
+        "no provider read held the active AppState's Claude switch lock"
+    );
 }
 
 /// Pi and Oh My Pi read their state behind the app's switch lock, which a
