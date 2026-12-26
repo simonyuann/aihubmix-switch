@@ -15,18 +15,23 @@ import { Button } from "@/components/ui/button";
 import type { InitErrorPayload } from "@/lib/api/host";
 import { settingsApi } from "@/lib/api/settings";
 
-const RELEASES_URL = "https://github.com/simonyuann/aihubmix-switch/releases";
-
 interface DatabaseUpgradeProps {
   payload: InitErrorPayload;
 }
 
 // checking: 启动时检查是否有可用更新
-// upgradable: 有可用更新，升级应用即可解决
+// upgradable: 允许尝试自动更新
+// manual: 便携版需从发布页手动下载
 // incompatible: 已是最新版本但数据库仍过新（可能来自第三方客户端），升级无法解决
 // updating: 正在下载/安装更新
 // error: 升级过程出错
-type Phase = "checking" | "upgradable" | "incompatible" | "updating" | "error";
+type Phase =
+  | "checking"
+  | "upgradable"
+  | "manual"
+  | "incompatible"
+  | "updating"
+  | "error";
 
 interface DownloadProgress {
   downloaded: number;
@@ -47,27 +52,27 @@ export function DatabaseUpgrade({ payload }: DatabaseUpgradeProps) {
   const [availableVersion, setAvailableVersion] = useState<string | null>(null);
   const [progress, setProgress] = useState<DownloadProgress | null>(null);
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
+  const [opening, setOpening] = useState(false);
+  const [openError, setOpenError] = useState<string | null>(null);
   const unlistenRef = useRef<(() => void) | null>(null);
 
   const dbVersion = payload.db_version;
   const supportedVersion = payload.supported_version;
 
-  // 启动时检查可用更新，决定 upgradable / incompatible
+  // 只有明确返回 null 才表示已是最新版。网络失败时保留升级和手动下载入口。
   useEffect(() => {
     let cancelled = false;
     (async () => {
-      try {
-        const version = await settingsApi.checkAppUpdateAvailable();
-        if (cancelled) return;
-        if (version) {
-          setAvailableVersion(version);
-          setPhase("upgradable");
-        } else {
-          setPhase("incompatible");
-        }
-      } catch {
-        // 检查失败（如离线）：仍允许尝试升级，避免完全卡死
-        if (!cancelled) setPhase("upgradable");
+      const [version, portable] = await Promise.all([
+        settingsApi.checkAppUpdateAvailable().catch(() => undefined),
+        settingsApi.isPortable().catch(() => false),
+      ]);
+      if (cancelled) return;
+      if (version === null) {
+        setPhase("incompatible");
+      } else {
+        setAvailableVersion(version ?? null);
+        setPhase(portable ? "manual" : "upgradable");
       }
     })();
     return () => {
@@ -85,6 +90,7 @@ export function DatabaseUpgrade({ payload }: DatabaseUpgradeProps) {
     setPhase("updating");
     setProgress(null);
     setErrorMsg(null);
+    setOpenError(null);
     try {
       unlistenRef.current?.();
       unlistenRef.current = await listen<DownloadProgress>(
@@ -108,6 +114,27 @@ export function DatabaseUpgrade({ payload }: DatabaseUpgradeProps) {
     }
   }, []);
 
+  const openTarget = async (target: "releases" | "config") => {
+    setOpening(true);
+    setOpenError(null);
+    try {
+      if (target === "releases") {
+        await settingsApi.checkUpdates();
+      } else {
+        await settingsApi.openAppConfigFolder();
+      }
+    } catch {
+      setOpenError(
+        target === "releases"
+          ? t("settings.installDocsOpenFailed", "无法打开官方下载页面。")
+          : t("settings.backupStorage.revealFailed", "打开文件夹失败"),
+      );
+    } finally {
+      setOpening(false);
+    }
+  };
+
+  const busy = phase === "updating" || opening;
   const percent =
     progress && progress.total && progress.total > 0
       ? Math.min(100, Math.round((progress.downloaded / progress.total) * 100))
@@ -176,6 +203,12 @@ export function DatabaseUpgrade({ payload }: DatabaseUpgradeProps) {
           </p>
         )}
 
+        {phase === "manual" && (
+          <p className="text-sm text-fg-2">
+            {t("settings.portableMode", "当前为便携版，更新需手动下载。")}
+          </p>
+        )}
+
         {phase === "upgradable" && availableVersion && (
           <p className="text-sm text-fg-2">
             {t("dbUpgrade.updateAvailable", {
@@ -231,16 +264,21 @@ export function DatabaseUpgrade({ payload }: DatabaseUpgradeProps) {
           </div>
         )}
 
-        {phase === "error" && errorMsg && (
-          <p className="rounded-lg border border-transparent bg-danger-soft p-3 text-sm text-danger-text">
-            {errorMsg}
-          </p>
+        {(errorMsg || openError) && (
+          <div
+            role="alert"
+            className="space-y-1 rounded-lg border border-transparent bg-danger-soft p-3 text-sm text-danger-text"
+          >
+            {errorMsg && <p>{errorMsg}</p>}
+            {openError && <p>{openError}</p>}
+          </div>
         )}
 
         <div className="flex flex-wrap items-center gap-2">
           {(phase === "upgradable" || phase === "error") && (
             <Button
               onClick={startUpgrade}
+              disabled={busy}
               className="gap-2 bg-warning text-white hover:bg-warning"
             >
               {phase === "error" ? (
@@ -254,22 +292,21 @@ export function DatabaseUpgrade({ payload }: DatabaseUpgradeProps) {
             </Button>
           )}
 
-          {(phase === "incompatible" || phase === "error") && (
-            <Button
-              variant="outline"
-              className="gap-2"
-              onClick={() => void settingsApi.openExternal(RELEASES_URL)}
-            >
-              <ExternalLink className="h-4 w-4" />
-              {t("dbUpgrade.openReleases", "打开发布页")}
-            </Button>
-          )}
+          <Button
+            variant="outline"
+            className="gap-2"
+            onClick={() => openTarget("releases")}
+            disabled={busy}
+          >
+            <ExternalLink className="h-4 w-4" />
+            {t("dbUpgrade.openReleases", "打开发布页")}
+          </Button>
 
           <Button
             variant="outline"
             className="gap-2"
-            onClick={() => void settingsApi.openAppConfigFolder()}
-            disabled={phase === "updating"}
+            onClick={() => openTarget("config")}
+            disabled={busy}
           >
             <FolderOpen className="h-4 w-4" />
             {t("dbUpgrade.openConfigDir", "打开配置目录")}

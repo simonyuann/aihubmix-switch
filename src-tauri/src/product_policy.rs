@@ -209,6 +209,15 @@ pub fn require_provider(app: &AppType, p: &Provider) -> Result<(), AppError> {
     }
 }
 pub fn ipc_allowed(command: &str) -> Result<(), String> {
+    // Recovery starts before login. These commands take no caller-supplied URL,
+    // package or path and work without the application database.
+    if matches!(
+        command,
+        "check_app_update_available" | "install_update_and_restart" | "open_app_config_folder"
+    ) && crate::init_status::in_database_recovery()
+    {
+        return Ok(());
+    }
     command_allowed(command, authenticated(), !restricted())
 }
 fn command_allowed(command: &str, signed_in: bool, other_providers: bool) -> Result<(), String> {

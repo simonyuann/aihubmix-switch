@@ -1,6 +1,8 @@
 use serde::Serialize;
 use std::sync::{OnceLock, RwLock};
 
+pub(crate) const DB_VERSION_TOO_NEW: &str = "db_version_too_new";
+
 #[derive(Debug, Clone, Serialize)]
 pub struct InitErrorPayload {
     pub path: String,
@@ -32,6 +34,19 @@ pub fn set_init_error(payload: InitErrorPayload) {
 
 pub fn get_init_error() -> Option<InitErrorPayload> {
     cell().read().ok()?.clone()
+}
+
+/// Only the native database preflight can enter this mode, before a session exists.
+pub(crate) fn in_database_recovery() -> bool {
+    matches!(
+        get_init_error(),
+        Some(InitErrorPayload {
+            kind: Some(kind),
+            db_version: Some(db),
+            supported_version: Some(supported),
+            ..
+        }) if kind == DB_VERSION_TOO_NEW && db > supported
+    )
 }
 
 // ============================================================
@@ -107,7 +122,9 @@ mod tests {
     use super::*;
 
     #[test]
+    #[serial_test::serial]
     fn init_error_roundtrip() {
+        let previous = cell().write().unwrap().take();
         let payload = InitErrorPayload {
             path: "/tmp/config.json".into(),
             error: "broken json".into(),
@@ -117,7 +134,66 @@ mod tests {
         };
         set_init_error(payload.clone());
         let got = get_init_error().expect("should get payload back");
+        *cell().write().unwrap() = previous;
         assert_eq!(got.path, payload.path);
         assert_eq!(got.error, payload.error);
+    }
+
+    #[test]
+    #[serial_test::serial]
+    fn signed_out_recovery_allows_only_the_required_extra_commands() {
+        use crate::product_policy::{authenticated, ipc_allowed, set_session};
+
+        let previous = cell().write().unwrap().take();
+        let signed_in = authenticated();
+        set_session(0);
+        let recovery_commands = [
+            "check_app_update_available",
+            "install_update_and_restart",
+            "open_app_config_folder",
+        ];
+        let normal = recovery_commands.map(ipc_allowed);
+        let mut payload = InitErrorPayload {
+            path: "cc-switch.db".into(),
+            error: "test".into(),
+            kind: None,
+            db_version: Some(31),
+            supported_version: Some(24),
+        };
+        set_init_error(payload.clone());
+        let unrelated_error = recovery_commands.map(ipc_allowed);
+        payload.kind = Some(DB_VERSION_TOO_NEW.into());
+        payload.supported_version = Some(31);
+        set_init_error(payload.clone());
+        let same_version = recovery_commands.map(ipc_allowed);
+        payload.supported_version = Some(24);
+        set_init_error(payload);
+        let recovery = recovery_commands.map(ipc_allowed);
+        let manual = ipc_allowed("check_for_updates");
+        let blocked = [
+            "open_external",
+            "set_app_config_dir_override",
+            "restore_db_backup",
+            "download_app_update",
+            "get_providers",
+            "start_proxy_server",
+        ];
+        let denied = blocked.map(ipc_allowed);
+        *cell().write().unwrap() = previous;
+        set_session(u64::from(signed_in));
+
+        for (i, command) in recovery_commands.iter().enumerate() {
+            assert!(normal[i].is_err(), "{command}");
+            assert!(unrelated_error[i].is_err(), "{command}");
+            assert!(same_version[i].is_err(), "{command}");
+            assert!(recovery[i].is_ok(), "{command}: {:?}", recovery[i]);
+        }
+        assert!(manual.is_ok());
+        for (command, result) in blocked.into_iter().zip(denied) {
+            assert!(
+                result.unwrap_err().starts_with("AUTH_REQUIRED"),
+                "{command}"
+            );
+        }
     }
 }
