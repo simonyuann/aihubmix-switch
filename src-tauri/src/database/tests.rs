@@ -288,6 +288,33 @@ fn schema_migration_sets_user_version_when_missing() {
 }
 
 #[test]
+fn recovery_preflight_only_flags_newer_schemas_and_preserves_the_file() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("cc-switch.db");
+    assert_eq!(
+        Database::stored_user_version_exceeds_supported(&path).unwrap(),
+        None
+    );
+    assert!(!path.exists());
+
+    let conn = Connection::open(&path).unwrap();
+    conn.execute_batch("CREATE TABLE sentinel (id INTEGER); INSERT INTO sentinel VALUES (1);")
+        .unwrap();
+    for (version, expected) in [
+        (SCHEMA_VERSION, None),
+        (SCHEMA_VERSION + 1, Some(SCHEMA_VERSION + 1)),
+    ] {
+        Database::set_user_version(&conn, version).unwrap();
+        let before = std::fs::read(&path).unwrap();
+        assert_eq!(
+            Database::stored_user_version_exceeds_supported(&path).unwrap(),
+            expected
+        );
+        assert_eq!(std::fs::read(&path).unwrap(), before);
+    }
+}
+
+#[test]
 fn schema_migration_rejects_future_version() {
     let conn = Connection::open_in_memory().expect("open memory db");
     Database::create_tables_on_conn(&conn).expect("create tables");

@@ -444,12 +444,11 @@ pub fn run() {
             if let tauri::WindowEvent::CloseRequested { api, .. } = event {
                 log::info!("收到窗口关闭请求: label={}", window.label());
                 // 数据库版本过新的恢复模式下没有托盘可唤回，关闭即退出，避免应用隐身后台
-                let in_db_recovery = crate::init_status::get_init_error()
-                    .map(|p| p.kind.as_deref() == Some("db_version_too_new"))
-                    .unwrap_or(false);
-                if in_db_recovery {
+                if crate::init_status::in_database_recovery() {
                     api.prevent_close();
-                    window.app_handle().exit(0);
+                    if !crate::app_update::is_installing() {
+                        window.app_handle().exit(0);
+                    }
                     return;
                 }
 
@@ -557,15 +556,7 @@ pub fn run() {
 
             // 注册 Updater 插件（桌面端）；放在 logger 之后，确保失败可诊断。
             #[cfg(desktop)]
-            {
-                if let Err(e) = app
-                    .handle()
-                    .plugin(tauri_plugin_updater::Builder::new().build())
-                {
-                    // 若配置不完整（如缺少 pubkey），跳过 Updater 而不中断应用
-                    log::warn!("初始化 Updater 插件失败，已跳过：{e}");
-                }
-            }
+            crate::app_update::register(app.handle());
 
             // 注入 AppHandle 给 usage_events，让无 AppHandle 持有的写日志路径
             // 也能向前端推送 `usage-log-recorded`。
@@ -627,7 +618,7 @@ pub fn run() {
                             "数据库版本过新（{version}），当前应用仅支持 {}，请升级应用后再尝试。",
                             crate::database::SCHEMA_VERSION
                         ),
-                        kind: Some("db_version_too_new".to_string()),
+                        kind: Some(crate::init_status::DB_VERSION_TOO_NEW.to_string()),
                         db_version: Some(version),
                         supported_version: Some(crate::database::SCHEMA_VERSION),
                     });

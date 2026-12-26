@@ -12,8 +12,8 @@ use std::sync::Mutex;
 use std::time::Duration;
 
 use serde::Serialize;
-use tauri::{AppHandle, Emitter};
-use tauri_plugin_updater::{Update, Updater, UpdaterExt};
+use tauri::{AppHandle, Emitter, Manager, Runtime};
+use tauri_plugin_updater::{Update, Updater, UpdaterBuilder, UpdaterExt};
 
 /// 待安装的版本变了就发给前端：载荷是 `Option<ReadyUpdate>`，`null` 表示缓存作废了
 /// （版本被撤回），提示要收起。
@@ -152,10 +152,33 @@ pub fn begin_install() -> Option<InstallGuard> {
     }
 }
 
+// The plugin's updater_builder() panics if its private state was never registered.
+struct UpdaterReady;
+
+#[cfg(desktop)]
+pub(crate) fn register<R: Runtime>(app: &AppHandle<R>) {
+    match app.plugin(tauri_plugin_updater::Builder::new().build()) {
+        Ok(()) => {
+            app.manage(UpdaterReady);
+        }
+        Err(error) => log::warn!("初始化 Updater 插件失败，已跳过：{error}"),
+    }
+}
+
+pub(crate) fn updater_builder<R: Runtime>(app: &AppHandle<R>) -> Result<UpdaterBuilder, String> {
+    if app.try_state::<UpdaterReady>().is_none() {
+        return Err("更新器不可用，请从发布页手动下载安装包".into());
+    }
+    let builder = app.updater_builder();
+    Ok(if crate::init_status::in_database_recovery() {
+        builder.timeout(Duration::from_secs(20))
+    } else {
+        builder
+    })
+}
+
 pub fn build_updater(app: &AppHandle) -> Result<Updater, String> {
-    let builder = app
-        .updater_builder()
-        .target(crate::product::automatic_update_target()?);
+    let builder = updater_builder(app)?.target(crate::product::automatic_update_target()?);
     // Windows 上 updater 以 `msiexec /passive /promptrestart` 安装 MSI。passive 没有模态框、
     // 未指定重启选项时，安装目录里有文件被占用，Windows Installer 会不经确认直接重启系统
     // （#8534）。`/promptrestart` 只对应 REBOOTPROMPT，挡不住这一点，因此显式追加
@@ -246,6 +269,23 @@ pub fn spawn_background_loop(app: AppHandle) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn recovery_can_prepare_the_updater_without_an_app_database() {
+        let mut context = tauri::test::mock_context(tauri::test::noop_assets());
+        context.config_mut().plugins.0.insert(
+            "updater".into(),
+            serde_json::json!({
+                "pubkey": include_str!("../fixtures/updater/public.key").trim(),
+                "endpoints": ["https://example.invalid/latest.json"],
+                "requireSignedVersion": true
+            }),
+        );
+        let app = tauri::test::mock_builder().build(context).unwrap();
+        assert!(updater_builder(app.handle()).is_err());
+        register(app.handle());
+        assert!(updater_builder(app.handle()).is_ok());
+    }
 
     #[test]
     fn only_one_install_runs_at_a_time_and_failure_releases_it() {
