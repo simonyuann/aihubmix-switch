@@ -181,33 +181,54 @@ describe("WebdavSyncSection", () => {
     });
   });
 
-  it("shows auto sync error callout when last auto sync failed", () => {
-    renderSection({
-      ...baseConfig,
-      status: {
-        lastError: "network timeout",
-        lastErrorSource: "auto",
-      },
+  describe.each(["webdavSync", "s3Sync"])("%s error status", (provider) => {
+    function renderStatus(lastErrorSource: string, lastError: string) {
+      const status = { lastErrorSource, lastError };
+      if (provider === "s3Sync") {
+        renderSection(undefined, { ...baseS3Config, status });
+      } else {
+        renderSection({ ...baseConfig, status });
+      }
+    }
+
+    const autoTitle = `settings.${provider}.autoSyncLastErrorTitle`;
+    const autoHint = `settings.${provider}.autoSyncLastErrorHint`;
+    const restoreTitle = "settings.backupManager.restoreFailed";
+
+    it("shows the automatic sync error and retry hint", () => {
+      renderStatus("auto", "network timeout");
+
+      expect(screen.getByText(autoTitle)).toBeInTheDocument();
+      expect(screen.getByText(autoHint)).toBeInTheDocument();
+      expect(screen.getByText("network timeout")).toBeInTheDocument();
+      expect(screen.queryByText(restoreTitle)).not.toBeInTheDocument();
     });
 
-    expect(
-      screen.getByText("settings.webdavSync.autoSyncLastErrorTitle"),
-    ).toBeInTheDocument();
-    expect(screen.getByText("network timeout")).toBeInTheDocument();
-  });
+    it("shows a saved manual restore failure as plain text without retry advice", () => {
+      renderStatus("manual_restore", "  <b>restore error</b>  ");
 
-  it("does not show auto sync error callout for manual sync errors", () => {
-    renderSection({
-      ...baseConfig,
-      status: {
-        lastError: "manual upload failed",
-        lastErrorSource: "manual",
-      },
+      expect(screen.getByText(restoreTitle)).toBeInTheDocument();
+      expect(screen.getByText("<b>restore error</b>")).toBeInTheDocument();
+      expect(screen.queryByText(autoTitle)).not.toBeInTheDocument();
+      expect(screen.queryByText(autoHint)).not.toBeInTheDocument();
     });
 
-    expect(
-      screen.queryByText("settings.webdavSync.autoSyncLastErrorTitle"),
-    ).not.toBeInTheDocument();
+    it.each(["manual upload failed", "network timeout"])(
+      "keeps ordinary manual errors hidden (%s)",
+      (message) => {
+        renderStatus("manual", message);
+
+        expect(screen.queryByText(message)).not.toBeInTheDocument();
+        expect(screen.queryByText(autoTitle)).not.toBeInTheDocument();
+        expect(screen.queryByText(restoreTitle)).not.toBeInTheDocument();
+      },
+    );
+
+    it("hides blank restore errors", () => {
+      renderStatus("manual_restore", "   ");
+
+      expect(screen.queryByText(restoreTitle)).not.toBeInTheDocument();
+    });
   });
 
   it("does not show auto sync error callout when source is missing", () => {
@@ -221,6 +242,9 @@ describe("WebdavSyncSection", () => {
 
     expect(
       screen.queryByText("settings.webdavSync.autoSyncLastErrorTitle"),
+    ).not.toBeInTheDocument();
+    expect(
+      screen.queryByText("legacy error without source"),
     ).not.toBeInTheDocument();
   });
 

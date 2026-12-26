@@ -40,6 +40,7 @@ import type {
   RemoteSnapshotInfo,
   S3SyncSettings,
   WebDavSyncSettings,
+  WebDavSyncStatus,
 } from "@/types";
 
 // ─── WebDAV service presets ─────────────────────────────────
@@ -1159,9 +1160,6 @@ export function WebdavSyncSection({
   const lastSyncDisplay = lastSyncAt
     ? new Date(lastSyncAt * 1000).toLocaleString()
     : null;
-  const lastError = config?.status?.lastError?.trim();
-  const showAutoSyncError =
-    !!lastError && config?.status?.lastErrorSource === "auto";
   const currentRemotePath = `/${form.remoteRoot.trim() || "cc-switch-sync"}/v3/db-v6/${form.profile.trim() || "default"}`;
   const currentS3RemotePath = `${s3Bucket.trim() || "bucket"}/${s3RemoteRoot.trim() || "cc-switch-sync"}/v3/db-v6/${s3Profile.trim() || "default"}`;
   const remoteDbCompatDisplay = formatDbCompatVersion(
@@ -1181,9 +1179,30 @@ export function WebdavSyncSection({
   const s3LastSyncDisplay = s3LastSyncAt
     ? new Date(s3LastSyncAt * 1000).toLocaleString()
     : null;
-  const s3LastError = s3Config?.status?.lastError?.trim();
-  const s3ShowAutoSyncError =
-    !!s3LastError && s3Config?.status?.lastErrorSource === "auto";
+
+  function renderSyncError(
+    status: WebDavSyncStatus | undefined,
+    autoTitle: string,
+    autoHint: string,
+  ) {
+    const message = status?.lastError?.trim();
+    const isAuto = status?.lastErrorSource === "auto";
+    if (!message || (!isAuto && status?.lastErrorSource !== "manual_restore")) {
+      return null;
+    }
+
+    return (
+      <div className="selectable rounded-lg border border-transparent bg-danger-soft px-3 py-2 text-xs text-danger-text">
+        <p className="font-medium">
+          {isAuto ? autoTitle : t("settings.backupManager.restoreFailed")}
+        </p>
+        <p className="mt-1 break-all whitespace-pre-wrap">{message}</p>
+        {isAuto && (
+          <p className="mt-1 text-[11px] text-danger-text">{autoHint}</p>
+        )}
+      </div>
+    );
+  }
 
   // ─── Render ─────────────────────────────────────────────
 
@@ -1381,16 +1400,10 @@ export function WebdavSyncSection({
               {t("settings.webdavSync.lastSync", { time: lastSyncDisplay })}
             </p>
           )}
-          {showAutoSyncError && (
-            <div className="selectable rounded-lg border border-transparent bg-danger-soft px-3 py-2 text-xs text-danger-text">
-              <p className="font-medium">
-                {t("settings.webdavSync.autoSyncLastErrorTitle")}
-              </p>
-              <p className="mt-1 break-all whitespace-pre-wrap">{lastError}</p>
-              <p className="mt-1 text-[11px] text-danger-text">
-                {t("settings.webdavSync.autoSyncLastErrorHint")}
-              </p>
-            </div>
+          {renderSyncError(
+            config?.status,
+            t("settings.webdavSync.autoSyncLastErrorTitle"),
+            t("settings.webdavSync.autoSyncLastErrorHint"),
           )}
 
           {/* Config buttons + save status */}
@@ -1727,18 +1740,10 @@ export function WebdavSyncSection({
               {t("settings.s3Sync.lastSync", { time: s3LastSyncDisplay })}
             </p>
           )}
-          {s3ShowAutoSyncError && (
-            <div className="selectable rounded-lg border border-transparent bg-danger-soft px-3 py-2 text-xs text-danger-text">
-              <p className="font-medium">
-                {t("settings.s3Sync.autoSyncLastErrorTitle")}
-              </p>
-              <p className="mt-1 break-all whitespace-pre-wrap">
-                {s3LastError}
-              </p>
-              <p className="mt-1 text-[11px] text-danger-text">
-                {t("settings.s3Sync.autoSyncLastErrorHint")}
-              </p>
-            </div>
+          {renderSyncError(
+            s3Config?.status,
+            t("settings.s3Sync.autoSyncLastErrorTitle"),
+            t("settings.s3Sync.autoSyncLastErrorHint"),
           )}
 
           {/* Config buttons + save status */}
