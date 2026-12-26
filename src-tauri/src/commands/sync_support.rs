@@ -55,7 +55,13 @@ fn persist_sync_error<B: SyncBackend>(settings: &mut B::Settings, error: &AppErr
     let status = B::status_mut(settings);
     status.last_error = Some(error.to_string());
     status.last_error_source = Some(source.to_string());
-    let _ = B::store_status(status.clone());
+    if B::store_status(status.clone()).is_err() {
+        // The original error can contain request data. Do not print it or the credentials.
+        log::warn!(
+            "[{}] Failed to persist {source} synchronization error",
+            B::NAME
+        );
+    }
 }
 
 fn require_enabled_settings<B: SyncBackend>() -> Result<B::Settings, String> {
@@ -116,7 +122,8 @@ async fn commit_download<B: SyncBackend>(
         .await
         .unwrap_or_else(|error| Err(AppError::Message(error.to_string())));
         let result = map_sync_result(applied, |error| {
-            persist_sync_error::<B>(&mut settings, error, "manual");
+            log::warn!("[{}] Failed to apply the downloaded snapshot", B::NAME);
+            persist_sync_error::<B>(&mut settings, error, "manual_restore");
         })?;
 
         // After a successful import, projection failure is only a warning.
@@ -430,13 +437,14 @@ mod tests {
             .await
             .unwrap();
         let saved = S3Backend::load().unwrap().status;
-        assert_eq!(saved.last_error_source.as_deref(), Some("manual"));
+        assert_eq!(saved.last_error_source.as_deref(), Some("manual_restore"));
         assert!(saved.last_error.unwrap().contains("saved-location"));
     }
 
     #[tokio::test(flavor = "current_thread")]
     #[serial]
     async fn cancellation_during_apply_still_projects_before_unlocking() {
+        let _home = TestHome::new();
         let deadline = Duration::from_secs(5);
         let (applying, started) = tokio::sync::oneshot::channel();
         let (finish, blocked) = std::sync::mpsc::channel();

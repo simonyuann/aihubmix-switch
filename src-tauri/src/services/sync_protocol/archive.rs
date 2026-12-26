@@ -403,6 +403,9 @@ impl SkillsBackup {
         let recovery_container = self.temporary_dir.take().map(TempDir::keep);
         if let Err(rollback_error) = rollback(&self) {
             let recovery_path = self.backup_dir.clone();
+            // This is a locally generated temporary path, never a remote URL.
+            // A cancelled waiter may be unable to display the recovery message.
+            log::error!("[Sync] Skills rollback failed. Recovery directory {recovery_path:?}");
             return localized(
                 "sync.db_import_and_rollback_failed",
                 format!("导入数据库失败: {db_error}; 同时回滚 Skills 失败: {rollback_error}; 导入前的 Skills 快照保留在 {}", recovery_path.display()),
