@@ -4,12 +4,12 @@
 //! - 支持三应用开关（Claude/Codex/Gemini）
 //! - SSOT 存储在 ~/.aihubmix-switch/skills/
 
-use crate::app_config::{AppType, InstalledSkill, SkillRepo, UnmanagedSkill};
+use crate::app_config::{AppType, InstalledSkill, SkillRepo, SkillStorageLocation, UnmanagedSkill};
 use crate::error::AppError;
 use crate::services::skill::{
     DiscoverableSkill, ImportSkillSelection, MigrationResult, SkillAppSyncOutcome,
-    SkillBackupEntry, SkillDiscoveryResult, SkillService, SkillStorageLocation,
-    SkillUninstallResult, SkillUpdateCheckResult, SkillsShSearchResult, ZipInstallResult,
+    SkillBackupEntry, SkillDiscoveryResult, SkillService, SkillUninstallResult,
+    SkillUpdateCheckResult, SkillsShSearchResult, ZipInstallResult,
 };
 use crate::services::skill_repo_tokens::RepoTokenList;
 use crate::store::AppState;

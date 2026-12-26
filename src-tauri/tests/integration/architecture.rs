@@ -237,6 +237,7 @@ fn native_ownership() {
         ("database::schema", &["services"]),
         ("database::backup", &["services"]),
         ("app_config", &["commands", "services"]),
+        ("settings", &["commands", "services"]),
         ("session_manager", &["commands"]),
         ("codex_desktop", &["commands"]),
         ("codex_desktop_platform", &["commands"]),
@@ -319,10 +320,7 @@ fn imports_respect_groups_aliases_and_nested_modules() {
         .map(String::from)
         .into()
     );
-    assert!(!within(
-        "commands::account_state_test",
-        "commands::account_state"
-    ));
+    assert!(!within("account_state_test", "account_state"));
 }
 
 #[test]

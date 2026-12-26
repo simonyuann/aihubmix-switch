@@ -138,6 +138,30 @@ app_flags!(
     SkillApps
 );
 
+/// Skill 同步方式
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
+#[serde(rename_all = "lowercase")]
+pub enum SyncMethod {
+    /// 自动选择：优先 symlink，失败时回退到 copy
+    #[default]
+    Auto,
+    /// 符号链接（推荐，节省磁盘空间）
+    Symlink,
+    /// 文件复制（兼容模式）
+    Copy,
+}
+
+/// Skill 存储位置（SSOT 目录选择）
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
+#[serde(rename_all = "snake_case")]
+pub enum SkillStorageLocation {
+    /// CC Switch 管理目录 (~/.aihubmix-switch/skills/)
+    #[default]
+    CcSwitch,
+    /// Agent Skills 统一标准目录 (~/.agents/skills/)
+    Unified,
+}
+
 /// 仓库配置
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct SkillRepo {
@@ -1235,6 +1259,38 @@ mod tests {
     use serial_test::serial;
     use std::env;
     use std::fs;
+
+    #[test]
+    fn skill_preferences_retain_saved_values_and_defaults() {
+        assert_eq!(SyncMethod::default(), SyncMethod::Auto);
+        assert_eq!(
+            SkillStorageLocation::default(),
+            SkillStorageLocation::CcSwitch
+        );
+        for (method, value) in [
+            (SyncMethod::Auto, "auto"),
+            (SyncMethod::Copy, "copy"),
+            (SyncMethod::Symlink, "symlink"),
+        ] {
+            let encoded = serde_json::to_value(method).unwrap();
+            assert_eq!(encoded, value);
+            assert_eq!(
+                serde_json::from_value::<SyncMethod>(encoded).unwrap(),
+                method
+            );
+        }
+        for (location, value) in [
+            (SkillStorageLocation::CcSwitch, "cc_switch"),
+            (SkillStorageLocation::Unified, "unified"),
+        ] {
+            let encoded = serde_json::to_value(location).unwrap();
+            assert_eq!(encoded, value);
+            assert_eq!(
+                serde_json::from_value::<SkillStorageLocation>(encoded).unwrap(),
+                location
+            );
+        }
+    }
 
     #[test]
     fn skill_store_preserves_legacy_state_and_only_defaults_missing_hosts() {

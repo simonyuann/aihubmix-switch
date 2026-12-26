@@ -18,7 +18,8 @@ use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 use tokio::time::timeout;
 
 use crate::app_config::{
-    default_repo_host, AppType, InstalledSkill, SkillApps, SkillRepo, UnmanagedSkill, GITHUB_HOST,
+    default_repo_host, AppType, InstalledSkill, SkillApps, SkillRepo, SkillStorageLocation,
+    SyncMethod, UnmanagedSkill, GITHUB_HOST,
 };
 use crate::config::get_app_config_dir;
 use crate::database::Database;
@@ -61,30 +62,6 @@ pub(crate) fn skill_state_write_guard() -> RwLockWriteGuard<'static, ()> {
 }
 
 // ========== 数据结构 ==========
-
-/// Skill 同步方式
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
-#[serde(rename_all = "lowercase")]
-pub enum SyncMethod {
-    /// 自动选择：优先 symlink，失败时回退到 copy
-    #[default]
-    Auto,
-    /// 符号链接（推荐，节省磁盘空间）
-    Symlink,
-    /// 文件复制（兼容模式）
-    Copy,
-}
-
-/// Skill 存储位置（SSOT 目录选择）
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
-#[serde(rename_all = "snake_case")]
-pub enum SkillStorageLocation {
-    /// CC Switch 管理目录 (~/.aihubmix-switch/skills/)
-    #[default]
-    CcSwitch,
-    /// Agent Skills 统一标准目录 (~/.agents/skills/)
-    Unified,
-}
 
 /// 可发现的技能（来自仓库）
 #[derive(Debug, Clone, Serialize, Deserialize)]
