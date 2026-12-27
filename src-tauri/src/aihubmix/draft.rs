@@ -849,23 +849,35 @@ mod tests {
         assert!(catalog("codex", "openai", "fixture-key", &hidden, "fixture").is_err());
     }
     #[test]
-    fn codex_antigravity_keeps_the_relay_responses_route_and_gemini_model() {
+    fn codex_gemini_and_antigravity_keep_the_relay_responses_route_and_model() {
         let model = super::super::types::Model {
             id: "gemini-3.5-flash".into(),
             name: "Gemini 3.5 Flash".into(),
             ..Default::default()
         };
-        let provider = catalog("codex", "antigravity", "fixture-key", &[model], "fixture")
-            .expect("Antigravity model should use the native Codex provider configuration");
-        let config: toml::Value =
-            toml::from_str(provider.settings_config["config"].as_str().unwrap()).unwrap();
-        let route = &config["model_providers"]["custom"];
-        assert_eq!(route["base_url"].as_str(), Some("https://csmy.fun/v1"));
-        assert_eq!(route["wire_api"].as_str(), Some("responses"));
-        assert_eq!(
-            provider.settings_config["modelCatalog"]["models"][0]["model"],
-            "gemini-3.5-flash"
-        );
+        for platform in ["antigravity", "gemini"] {
+            let provider = catalog(
+                "codex",
+                platform,
+                "fixture-key",
+                std::slice::from_ref(&model),
+                "fixture",
+            )
+            .expect("Gemini model should use the native Codex provider configuration");
+            let config: toml::Value =
+                toml::from_str(provider.settings_config["config"].as_str().unwrap()).unwrap();
+            let route = &config["model_providers"]["custom"];
+            assert_eq!(
+                route["base_url"].as_str(),
+                Some("https://csmy.fun/v1"),
+                "{platform}"
+            );
+            assert_eq!(route["wire_api"].as_str(), Some("responses"), "{platform}");
+            assert_eq!(
+                provider.settings_config["modelCatalog"]["models"][0]["model"], "gemini-3.5-flash",
+                "{platform}"
+            );
+        }
     }
 
     #[test]
