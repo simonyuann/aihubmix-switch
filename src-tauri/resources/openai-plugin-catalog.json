@@ -1,5 +1,5 @@
 {
-  "revision": "981b02c0c44058b595f3b4180002c3ae3c806d40",
+  "revision": "e9ae26d8afef9899c8e7cf6b3d50b1755d337cf3",
   "plugins": [
     {
       "name": "linear",
@@ -1051,8 +1051,8 @@
         "authentication": "ON_USE"
       },
       "path": "plugins/product-design",
-      "tree": "4d41e3b08997d258c5fede8ddf000a550832a74f",
-      "bytes": 1173548,
+      "tree": "837b262bcaa678fc64e189ac897a8aa01cba258a",
+      "bytes": 1173418,
       "displayName": "Product Design",
       "version": "0.1.52",
       "description": "Explore and prototype ideas",
@@ -1068,8 +1068,8 @@
         "authentication": "ON_USE"
       },
       "path": "plugins/data-analytics",
-      "tree": "be5ecedc3431b1249e3d2b8175821bce9e627676",
-      "bytes": 4913341,
+      "tree": "b0079aa3a06b2e80b08ca29c9f346e062fffe204",
+      "bytes": 4915979,
       "displayName": "Data Analytics",
       "version": "0.2.8",
       "description": "Answer product and business questions with data",
@@ -1270,16 +1270,16 @@
         "installation": "AVAILABLE",
         "authentication": "ON_INSTALL"
       },
-      "displayName": "AWS Core",
-      "version": "1.4.0",
-      "description": "AWS 的基础设施、核心服务和部署技能。连接 AWS 服务需要 uvx 和 AWS 凭据。",
-      "requiresAuth": true,
       "gitSource": {
         "source": "git-subdir",
         "url": "https://github.com/aws/agent-toolkit-for-aws.git",
         "path": "plugins/aws-core",
         "sha": "b4b2d109de8a9a6d13453de3afe0eebb8e9736ae"
-      }
+      },
+      "displayName": "AWS Core",
+      "version": "1.4.0",
+      "description": "AWS 的基础设施、核心服务和部署技能。连接 AWS 服务需要 uvx 和 AWS 凭据。",
+      "requiresAuth": true
     }
   ]
 }
