@@ -1175,8 +1175,8 @@ mod tests {
             .unwrap();
         let menu: serde_json::Value = serde_json::from_slice(&output).unwrap();
         let rows = menu["models"].as_array().unwrap();
-        assert_eq!(rows.len(), 3);
-        for (index, name) in [" GPT-6.3 Astra", " GPT-6.2 Astra", " GPT-6.2 Sol"]
+        assert_eq!(rows.len(), 4);
+        for (index, name) in [" GPT-6.3 Astra", " GPT-6.2 Astra", " GPT-6.2 Sol", "custom"]
             .iter()
             .enumerate()
         {
@@ -1224,12 +1224,13 @@ mod tests {
         let output = patch.apply(path, Some(&input)).unwrap();
         let menu: Value = serde_json::from_slice(&output).unwrap();
         assert_eq!(menu["models"].as_array().unwrap().len(), 4);
-        assert_eq!(menu["models"][0]["display_name"], " GPT-6.3 Astra");
-        assert_eq!(menu["models"][0]["context_window"], 256000);
-        assert_eq!(menu["models"][1]["display_name"], " GPT-6.2 Astra");
+        assert_eq!(menu["models"][0]["display_name"], "Old first model");
+        assert_eq!(menu["models"][2]["display_name"], " GPT-6.3 Astra");
+        assert_eq!(menu["models"][2]["context_window"], 256000);
+        assert_eq!(menu["models"][1]["display_name"], "Old Astra");
         assert_eq!(menu["models"][1]["tools"], json!(["image_generation"]));
         assert_eq!(
-            menu["models"][2]["input_modalities"],
+            menu["models"][0]["input_modalities"],
             json!(["image", "text"])
         );
         assert_eq!(menu["models"][3]["slug"], "gpt-5.6-sol");

@@ -42,7 +42,9 @@ use crate::services::provider::{agy_direct, claude_direct, gemini_direct, grok_d
 use crate::store::AppState;
 
 mod aihub_codex;
-pub(crate) use aihub_codex::{resume_codex_route, set_codex_connection, start_codex_card};
+pub(crate) use aihub_codex::{
+    codex_menu_target, resume_codex_route, set_codex_connection, start_codex_card,
+};
 
 use super::contract;
 use super::current::{self, Purpose};
@@ -922,6 +924,15 @@ fn platform_codex_route(mode: &ModeState) -> Result<bool, String> {
 /// Called only after the desktop launcher has checked for an existing process.
 /// A launch should never turn a direct provider into a local route.
 pub(crate) async fn prepare_codex_launch(
+    state: &AppState,
+    platform: &crate::aihubmix::Platform,
+) -> Result<(), String> {
+    ensure_codex_route(state, platform).await?;
+    platform.refresh_codex_menu(state).await;
+    Ok(())
+}
+
+async fn ensure_codex_route(
     state: &AppState,
     platform: &crate::aihubmix::Platform,
 ) -> Result<(), String> {

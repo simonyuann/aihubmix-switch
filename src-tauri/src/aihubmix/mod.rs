@@ -1,5 +1,6 @@
 //! Independent account state; native configuration and activation are delegated to CC.
 pub(crate) mod claude_models;
+mod codex_menu;
 pub(crate) use draft::normalize_openai_chat_menu;
 mod draft;
 pub(crate) mod identity;

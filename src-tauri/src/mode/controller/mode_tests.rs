@@ -7186,6 +7186,87 @@ fn native_image_card(group: i64) -> Provider {
 
 #[tokio::test(flavor = "multi_thread")]
 #[serial]
+async fn aihub_codex_launch_refresh_only_updates_the_bound_catalog() {
+    let _home = Home::new();
+    set_preservation(true);
+    let login = chatgpt_login("original");
+    seed_codex(CODEX_USER_LIVE, Some(&login));
+    let mut card = native_image_card(4);
+    card.settings_config["modelCatalog"]["models"] = json!([{"model":"gpt-6.1-terra"}]);
+    let state = state_with(AppType::Codex, &[card.clone()], &card.id).await;
+    start_codex_card(&state, 17, &card.id).await.unwrap();
+    let config = crate::codex_config::get_codex_config_path();
+    let path = crate::codex_config::get_codex_model_catalog_path();
+    for direct in [false, true] {
+        if direct {
+            set_codex_connection(&state, 17, Some(&card.id), true, Ok(()))
+                .await
+                .unwrap();
+        }
+        let saved = codex_text();
+        assert!(codex_menu_target(&state, 18).is_none());
+        let (mut active, mode) = codex_menu_target(&state, 17).expect("owned platform menu");
+        assert_eq!(mode.is_proxy(), !direct);
+        active.settings_config["modelCatalog"]["models"] = json!([
+            {"model":"gpt-6.1-terra"},{"model":"gpt-test-new","groupWindow":[99000,128000]}
+        ]);
+        let rendered = codex_direct::render_provider_catalog(&active)
+            .unwrap()
+            .unwrap();
+        let fingerprint = || crate::live::engine::digest(Some(&fs::read(&path).unwrap()));
+        let previous = fingerprint();
+        assert!(
+            codex_direct::publish_bound_catalog(&state.db, previous.clone(), rendered.clone())
+                .unwrap()
+        );
+        assert!(
+            codex_direct::publish_bound_catalog(&state.db, previous, rendered.clone()).is_err()
+        );
+        assert!(!codex_direct::publish_bound_catalog(&state.db, fingerprint(), rendered).unwrap());
+        let menu: Value = crate::config::read_json_file(&path).unwrap();
+        assert_eq!(menu["models"][1]["slug"], "gpt-test-new");
+        assert_eq!(menu["models"][1]["context_window"], 99000);
+        assert_eq!(codex_text(), saved);
+        assert_eq!(codex_login_file().as_ref(), Some(&login));
+        for foreign in [
+            format!("profile = 'mine'\n{saved}"),
+            saved.replace("cc-switch-model-catalog.json", "external.json"),
+            saved.replace("experimental_bearer_token", "some_other_key"),
+        ] {
+            fs::write(&config, foreign).unwrap();
+            assert!(codex_menu_target(&state, 17).is_none());
+        }
+        fs::write(&config, saved).unwrap();
+    }
+}
+
+#[tokio::test(flavor = "multi_thread")]
+#[serial]
+async fn aihub_codex_launch_accepts_only_the_bound_local_gemini_override() {
+    let _home = Home::new();
+    set_preservation(true);
+    seed_codex(CODEX_USER_LIVE, Some(&chatgpt_login("original")));
+    let mut card = native_image_card(4);
+    card.settings_config["config"] = json!("model_provider = 'custom'\n[model_providers.custom]\nname = 'AIHubMix'\nbase_url = 'https://csmy.fun/v1'\nwire_api = 'responses'\n");
+    card.settings_config["modelCatalog"]["models"] = json!([{"model":"gemini-pro"}]);
+    let state = state_with(AppType::Codex, &[card.clone()], &card.id).await;
+    start_codex_card(&state, 17, &card.id).await.unwrap();
+    let config = crate::codex_config::get_codex_config_path();
+    let local = codex_direct::configured_proxy_base_url(&state.db);
+    let pointer = crate::codex_config::get_codex_model_catalog_path();
+    let live = format!(
+        "openai_base_url = '{local}'\nmodel_catalog_json = '{}'\n",
+        pointer.display()
+    );
+    fs::write(&config, &live).unwrap();
+    assert!(codex_menu_target(&state, 17).is_some());
+    fs::write(&config, live.replace(&local, "https://example.org/v1")).unwrap();
+    assert!(codex_menu_target(&state, 17).is_none());
+    exit(&state, &AppType::Codex).await.unwrap();
+}
+
+#[tokio::test(flavor = "multi_thread")]
+#[serial]
 async fn aihub_codex_direct_survives_quit_and_group_changes_until_acceleration_is_selected() {
     let _home = Home::new();
     set_preservation(true);

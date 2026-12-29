@@ -1561,15 +1561,38 @@ pub(crate) fn refresh_catalog(db: &Database, provider: &Provider) -> Result<bool
     if !codex_bundled_models_loaded() || !live_catalog_is_ours(&read_config_text()) {
         return Ok(false);
     }
-    let projection = project(provider)?;
-    let Some(catalog) = provider_catalog(provider, &projection.catalog_input_text())? else {
+    let Some(catalog) = render_provider_catalog(provider)? else {
         return Ok(false);
     };
-    let patch = WholeFile::Write(sorted_json_bytes(&catalog)?);
+    publish_catalog(db, &WholeFile::Write(catalog))
+}
+
+pub(crate) fn render_provider_catalog(provider: &Provider) -> Result<Option<Vec<u8>>, AppError> {
+    let projection = project(provider)?;
+    provider_catalog(provider, &projection.catalog_input_text())?
+        .map(|catalog| sorted_json_bytes(&catalog))
+        .transpose()
+}
+
+pub(crate) fn publish_bound_catalog(
+    db: &Database,
+    expected_pre: Option<String>,
+    catalog: Vec<u8>,
+) -> Result<bool, AppError> {
+    publish_catalog(
+        db,
+        &Guarded {
+            expected_pre,
+            then: WholeFile::Write(catalog),
+        },
+    )
+}
+
+fn publish_catalog(db: &Database, patch: &dyn LivePatch) -> Result<bool, AppError> {
     let write = AppWrite::begin(db, app())?;
     let changes = [FileChange {
         file: LiveFile::shared(get_codex_model_catalog_path()),
-        patch: &patch,
+        patch,
     }];
     let report = write.run(op::APPLY, &changes, PendingTarget::default());
     super::codex_client_catalog::observe(&write.store);

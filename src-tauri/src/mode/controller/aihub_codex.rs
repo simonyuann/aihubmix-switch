@@ -83,28 +83,73 @@ pub(crate) async fn resume_codex_route(
     result
 }
 
+pub(crate) fn codex_menu_target(state: &AppState, user: i64) -> Option<(Provider, ModeState)> {
+    let app = &AppType::Codex;
+    let mode = current::mode_state(app);
+    if mode.attached != mode.is_proxy() || (mode.is_proxy() && !platform_codex_route(&mode).ok()?) {
+        return None;
+    }
+    let provider = current::provider_in_use(&state.db, app).ok()??;
+    if !crate::product_policy::own_provider_for_account(app, &provider, user) {
+        return None;
+    }
+    let config = std::fs::read_to_string(crate::codex_config::get_codex_config_path()).ok()?;
+    let path = crate::codex_config::get_codex_model_catalog_path();
+    let referenced = crate::codex_config::resolve_cc_switch_catalog_path(
+        &config,
+        &crate::codex_config::get_codex_config_dir(),
+    )?;
+    if path.is_symlink()
+        || referenced != path.canonicalize().unwrap_or(path)
+        || !matches_route(state, user, &mode, &config, Some(&provider)).ok()?
+    {
+        return None;
+    }
+    Some((provider, mode))
+}
+
 fn can_resume_config(state: &AppState, user: i64, mode: &ModeState) -> Result<bool, String> {
-    use crate::codex_config::{
-        active_provider_str, extract_codex_auth_api_key, get_codex_config_path,
+    let Ok(config) = std::fs::read_to_string(crate::codex_config::get_codex_config_path()) else {
+        return Ok(false);
     };
-    let config = match std::fs::read_to_string(get_codex_config_path()) {
-        Ok(text) => text,
-        Err(_) => return Ok(false),
-    };
+    matches_route(state, user, mode, &config, None)
+}
+
+fn matches_route(
+    state: &AppState,
+    user: i64,
+    mode: &ModeState,
+    config: &str,
+    menu_card: Option<&Provider>,
+) -> Result<bool, String> {
+    use crate::codex_config::{active_provider_str, extract_codex_auth_api_key};
+    if config.trim().is_empty() {
+        return Ok(false);
+    }
     let Ok(doc) = config.parse::<toml::Value>() else {
         return Ok(false);
     };
-    // Do not claim a profile or a top-level OpenAI override. Neither is
-    // written by the platform card, and either can change the live target.
-    if doc.get("openai_base_url").is_some()
-        || doc
-            .get("profile")
-            .is_some_and(|v| v.as_str().is_none_or(|name| !name.trim().is_empty()))
+    if doc
+        .get("profile")
+        .is_some_and(|v| v.as_str().is_none_or(|name| !name.trim().is_empty()))
     {
         return Ok(false);
     }
     let base = active_provider_str(&doc, "base_url");
     let token = active_provider_str(&doc, "experimental_bearer_token");
+    if let Some(override_url) = doc.get("openai_base_url") {
+        return Ok(mode.attached
+            && menu_card.is_some_and(|card| {
+                mode.routes_to(&card.id) && !crate::aihubmix::native_imagegen::supported(card)
+            })
+            && doc
+                .get("model_provider")
+                .is_none_or(|id| id.as_str() == Some("openai"))
+            && base.is_none()
+            && token.is_none()
+            && override_url.as_str()
+                == Some(codex_direct::configured_proxy_base_url(&state.db).as_str()));
+    }
     if mode.attached {
         let local = codex_direct::configured_proxy_base_url(&state.db);
         return Ok(base == Some(local.as_str())

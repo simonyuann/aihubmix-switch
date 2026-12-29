@@ -776,59 +776,30 @@ pub(super) async fn dispatch(
         };
         let (status, value) = backend.raw(Method::GET, path, None, Some(&key)).await?;
         let listing = service::unwrap_response(status, value)?;
-        let mut models = service::parse_models(&listing);
-        let mut group_manifest = Value::Null;
-        let previous = existing.as_ref().filter(|p| {
-            app == AppType::Codex
-                && crate::codex_config::extract_codex_auth_api_key(&p.settings_config["auth"])
-                    .as_deref()
-                    == Some(key.as_str())
-        });
-        if app == AppType::Codex {
-            if let Ok((200, manifest)) = backend
+        let (mut p, models) = if app == AppType::Codex {
+            let manifest = match backend
                 .raw(Method::GET, service::CODEX_MODELS_PATH, None, Some(&key))
                 .await
             {
-                if openai_codex {
-                    group_manifest = manifest;
-                } else {
-                    service::fill_group_windows(&mut models, &manifest);
-                }
+                Ok((200, manifest)) => manifest,
+                _ => Value::Null,
+            };
+            super::codex_menu::group_catalog(
+                &kind,
+                &id,
+                &key,
+                existing.as_ref(),
+                &listing,
+                &manifest,
+            )?
+        } else {
+            let models = service::parse_models(&listing);
+            if models.is_empty() {
+                return Err("此 API 没有可用模型，请检查 Key 与模型服务".into());
             }
-            // An unavailable manifest must not erase the same card's known windows.
-            if let Some(previous) = previous {
-                let previous_rows = previous.settings_config["modelCatalog"]["models"].as_array();
-                let windows: std::collections::HashMap<_, _> = previous_rows
-                    .into_iter()
-                    .flatten()
-                    .filter_map(|row| {
-                        Some((row["model"].as_str()?, row["contextWindow"].as_u64()?))
-                    })
-                    .collect();
-                for model in &mut models {
-                    if model.context_window.is_none() {
-                        model.context_window =
-                            windows.get(model.id.as_str()).copied().filter(|n| *n > 0);
-                    }
-                }
-            }
-        }
-        if models.is_empty() {
-            return Err("此 API 没有可用模型，请检查 Key 与模型服务".into());
-        }
-        let mut p = super::draft::catalog(&app_name, &kind, &key, &models, &id)?;
-        if openai_codex {
-            service::attach_group_windows(
-                &mut p.settings_config["modelCatalog"],
-                &group_manifest,
-                previous.map(|p| &p.settings_config["modelCatalog"]),
-            );
-            super::draft::apply_model_display(
-                &mut p.settings_config,
-                &listing["aihub_model_display"],
-                previous.map(|p| &p.settings_config),
-            );
-        }
+            let provider = super::draft::catalog(&app_name, &kind, &key, &models, &id)?;
+            (provider, models)
+        };
         p.name = format!("AIHubMix · {}", string(group, "name"));
         if app == AppType::Codex
             && existing
