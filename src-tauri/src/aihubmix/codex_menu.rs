@@ -2,7 +2,10 @@ use super::{draft, native_imagegen, origin, service, types::Model, Platform, Pla
 use crate::{
     app_config::AppType,
     codex_config::extract_codex_auth_api_key,
+    config::sorted_json_bytes,
     live::engine::{digest, read_current},
+    live::patch::{toml::TomlPatch, Guarded, KeyPath, WholeFile},
+    live::project::codex::live_catalog_is_ours,
     mode::{controller, state::ModeState},
     product_policy,
     provider::Provider,
@@ -69,6 +72,96 @@ pub(super) fn group_catalog(
         );
     }
     Ok((card, models))
+}
+
+fn visible_model<'a>(menu: &'a Value, id: &str) -> Option<&'a Value> {
+    menu["models"]
+        .as_array()?
+        .iter()
+        .find(|row| row["slug"] == id && row["visibility"] != "hide")
+}
+
+fn group_default<'a>(listing: &Value, menu: &'a Value) -> Option<&'a Value> {
+    let model = listing["default_model"].as_str()?;
+    visible_model(menu, model).filter(|_| draft::is_openai_chat_model(model))
+}
+
+fn default_config(
+    text: &str,
+    listing: &Value,
+    menu: &Value,
+    keep_selection: bool,
+) -> Option<String> {
+    let entry = group_default(listing, menu)?;
+    let model = entry["slug"].as_str()?;
+    let mut doc = text.parse::<toml_edit::DocumentMut>().ok()?;
+    let current = match doc.get("model") {
+        Some(value) => Some(value.as_str()?),
+        None => None,
+    };
+    if keep_selection && current.is_some_and(|id| visible_model(menu, id).is_some()) {
+        return None;
+    }
+    let mut patch = TomlPatch::default();
+    patch
+        .set
+        .push((KeyPath::new(&["model"]), toml_edit::value(model)));
+    let effort_key = KeyPath::new(&["model_reasoning_effort"]);
+    if let Some(effort) = listing["default_reasoning_effort"]
+        .as_str()
+        .filter(|effort| codex_direct::catalog_entry_efforts(entry).any(|level| level == *effort))
+    {
+        patch.set.push((effort_key, toml_edit::value(effort)));
+    } else if current != Some(model) {
+        patch.remove.push(effort_key);
+    }
+    patch
+        .apply_to(&crate::codex_config::get_codex_config_path(), &mut doc)
+        .ok()?;
+    Some(doc.to_string())
+}
+
+pub(super) fn apply_group_default(card: &mut Provider, listing: &Value) {
+    if !listing["default_model"].is_string() {
+        return;
+    }
+    let Ok(Some(menu)) = codex_direct::render_provider_catalog(card) else {
+        return;
+    };
+    update_card_default(card, listing, &menu, false);
+}
+
+fn update_card_default(card: &mut Provider, listing: &Value, menu: &Value, keep_selection: bool) {
+    if group_default(listing, menu).is_none() {
+        if let Some(settings) = card.settings_config.as_object_mut() {
+            settings.remove("aihubLaunchDefault");
+        }
+        return;
+    }
+    card.settings_config["aihubLaunchDefault"] = Value::Bool(true);
+    if let Some(config) = card.settings_config["config"]
+        .as_str()
+        .and_then(|text| default_config(text, listing, menu, keep_selection))
+    {
+        card.settings_config["config"] = Value::String(config);
+    }
+}
+
+fn launch_fallback(listing: &Value, menu: &Value) -> Option<Guarded> {
+    if !listing["default_model"].is_string()
+        || crate::codex_config::get_codex_config_path().is_symlink()
+    {
+        return None;
+    }
+    let text = codex_direct::read_config_text();
+    if !live_catalog_is_ours(&text) {
+        return None;
+    }
+    let config = default_config(&text, listing, menu, true)?;
+    Some(Guarded {
+        expected_pre: digest(Some(text.as_bytes())),
+        then: WholeFile::Write(config.into_bytes()),
+    })
 }
 
 fn group_kind(card: &Provider) -> &'static str {
@@ -213,16 +306,23 @@ impl Platform {
             ),
         );
         let manifest = manifest.ok().flatten().unwrap_or(Value::Null);
+        let listing = listing?;
         let (fresh, _) =
-            group_catalog(kind, &card.id, &key, Some(card), &listing?, &manifest).ok()?;
+            group_catalog(kind, &card.id, &key, Some(card), &listing, &manifest).ok()?;
         let mut updated = card.clone();
         merge_menu(&mut updated, fresh);
         if !product_policy::own_provider_for_account(&AppType::Codex, &updated, selected.user) {
             return None;
         }
-        let (updated, catalog) = tokio::task::spawn_blocking(move || {
-            let catalog = codex_direct::render_provider_catalog(&updated).ok()??;
-            Some((updated, catalog))
+        let (updated, catalog, fallback) = tokio::task::spawn_blocking(move || {
+            let menu = codex_direct::render_provider_catalog(&updated).ok()??;
+            let fallback = if kind == "openai" {
+                update_card_default(&mut updated, &listing, &menu, true);
+                launch_fallback(&listing, &menu)
+            } else {
+                None
+            };
+            Some((updated, sorted_json_bytes(&menu).ok()?, fallback))
         })
         .await
         .ok()??;
@@ -236,8 +336,13 @@ impl Platform {
         {
             return None;
         }
-        codex_direct::publish_bound_catalog(&state.db, digest(previous.as_deref()), catalog)
-            .ok()?;
+        codex_direct::publish_bound_catalog(
+            &state.db,
+            digest(previous.as_deref()),
+            catalog,
+            fallback.as_ref(),
+        )
+        .ok()?;
         if updated.settings_config != card.settings_config {
             state
                 .db
@@ -322,6 +427,108 @@ mod tests {
             .unwrap()
             .0;
         assert!(other.settings_config["modelCatalog"]["models"][0]["groupWindow"].is_null());
+    }
+
+    #[test]
+    fn activation_uses_the_visible_group_default_and_its_supported_effort() {
+        let mut listing = json!({
+            "object": "list",
+            "data": [
+                {"id":"gpt-6.1-terra"},
+                {"id":"gpt-new","supported_reasoning_levels":[{"effort":"low"},{"effort":"high"}]},
+                {"id":"gpt-hidden","hidden":true},
+                {"id":"codex-auto-review"}
+            ],
+            "aihub_model_display":[{"id":"gpt-new","name":"New name"}],
+            "default_model":"gpt-new",
+            "default_reasoning_effort":"high"
+        });
+        let activate = |listing: &Value, previous: Option<&Provider>| {
+            let mut card = group_catalog("openai", ID, "fixture", previous, listing, &Value::Null)
+                .unwrap()
+                .0;
+            apply_group_default(&mut card, listing);
+            card
+        };
+        let config = |card: &Provider| {
+            card.settings_config["config"]
+                .as_str()
+                .unwrap()
+                .parse::<toml::Value>()
+                .unwrap()
+        };
+        let first = activate(&listing, None);
+        assert_eq!(first.settings_config["aihubLaunchDefault"], true);
+        assert_eq!(config(&first)["model"].as_str(), Some("gpt-new"));
+        assert_eq!(
+            config(&first)["model_reasoning_effort"].as_str(),
+            Some("high")
+        );
+        listing["default_reasoning_effort"] = json!("low");
+        let again = activate(&listing, Some(&first));
+        assert_eq!(
+            config(&again)["model_reasoning_effort"].as_str(),
+            Some("low")
+        );
+        for effort in [Value::Null, json!("ultra"), json!("bad")] {
+            listing["default_reasoning_effort"] = effort;
+            let value = config(&activate(&listing, Some(&first)));
+            assert_eq!(value["model"].as_str(), Some("gpt-new"));
+            assert!(value.get("model_reasoning_effort").is_none());
+        }
+        listing["default_reasoning_effort"] = json!("high");
+        for model in [
+            "gpt-hidden",
+            "codex-auto-review",
+            "unavailable",
+            "New name",
+            "",
+        ] {
+            listing["default_model"] = json!(model);
+            let value = config(&activate(&listing, None));
+            assert_eq!(value["model"].as_str(), Some("gpt-6.1-terra"));
+            assert_eq!(value["model_reasoning_effort"].as_str(), Some("medium"));
+        }
+    }
+
+    #[test]
+    fn launch_preserves_a_visible_choice_and_only_repairs_a_missing_model() {
+        let listing = json!({
+            "data":[{"id":"gpt-6.1-terra"},{"id":"gpt-new"}],
+            "aihub_model_display":[{"id":"gpt-new","name":"My new model"}],
+            "default_model":"gpt-6.1-terra","default_reasoning_effort":"high"
+        });
+        let mut card = existing();
+        let fresh = group_catalog("openai", ID, "fixture", Some(&card), &listing, &Value::Null)
+            .unwrap()
+            .0;
+        merge_menu(&mut card, fresh);
+        let menu = codex_direct::render_provider_catalog(&card)
+            .unwrap()
+            .unwrap();
+        assert_eq!(menu["models"][0]["slug"], "gpt-new");
+        assert_eq!(menu["models"][0]["display_name"], "My new model");
+        let saved = card.settings_config["config"].clone();
+        update_card_default(&mut card, &listing, &menu, true);
+        assert_eq!(card.settings_config["config"], saved);
+        assert_eq!(card.settings_config["aihubLaunchDefault"], true);
+        update_card_default(&mut card, &json!({}), &menu, true);
+        assert!(card.settings_config.get("aihubLaunchDefault").is_none());
+        let config = "model = 'gpt-new' # chosen\nmodel_reasoning_effort = 'low'\n[agents]\nmax_threads = 3\n";
+        for chosen in ["gpt-new", "gpt-6.1-terra"] {
+            assert!(
+                default_config(&config.replace("gpt-new", chosen), &listing, &menu, true).is_none()
+            );
+        }
+        let stale = config.replace("gpt-new", "gpt-old");
+        let updated = default_config(&stale, &listing, &menu, true).unwrap();
+        assert_eq!(updated, "model = \"gpt-6.1-terra\" # chosen\nmodel_reasoning_effort = \"high\"\n[agents]\nmax_threads = 3\n");
+        assert!(default_config(&updated, &listing, &menu, true).is_none());
+        assert!(default_config(&stale, &json!({}), &menu, true).is_none());
+        assert!(default_config("bad =", &listing, &menu, true).is_none());
+        assert!(default_config("model = 3", &listing, &menu, true).is_none());
+        let missing = default_config("approval_policy = 'never'\n", &listing, &menu, true).unwrap();
+        assert!(missing.contains("model = \"gpt-6.1-terra\""));
     }
 
     #[test]

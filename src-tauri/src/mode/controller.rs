@@ -583,7 +583,10 @@ async fn write_proxy(
                 .await
                 .map_err(err)?;
             let planned = codex_direct::plan(&state.db, &owner, &spec, &prepared).map_err(err)?;
-            let unchanged = !force && live_now.has_contract(&planned.contract.key);
+            let reapply_default =
+                op_name == op::ENTER && !stack.enabled && planned.same_group_default;
+            let unchanged =
+                !force && !reapply_default && live_now.has_contract(&planned.contract.key);
             target.contract = Some(planned.contract.clone());
             let pending = pending(target);
             if unchanged {

@@ -7210,19 +7210,26 @@ async fn aihub_codex_launch_refresh_only_updates_the_bound_catalog() {
         active.settings_config["modelCatalog"]["models"] = json!([
             {"model":"gpt-6.1-terra"},{"model":"gpt-test-new","groupWindow":[99000,128000]}
         ]);
-        let rendered = codex_direct::render_provider_catalog(&active)
+        let catalog = codex_direct::render_provider_catalog(&active)
             .unwrap()
             .unwrap();
+        let rendered = crate::config::sorted_json_bytes(&catalog).unwrap();
         let fingerprint = || crate::live::engine::digest(Some(&fs::read(&path).unwrap()));
         let previous = fingerprint();
+        assert!(codex_direct::publish_bound_catalog(
+            &state.db,
+            previous.clone(),
+            rendered.clone(),
+            None
+        )
+        .unwrap());
         assert!(
-            codex_direct::publish_bound_catalog(&state.db, previous.clone(), rendered.clone())
-                .unwrap()
+            codex_direct::publish_bound_catalog(&state.db, previous, rendered.clone(), None)
+                .is_err()
         );
         assert!(
-            codex_direct::publish_bound_catalog(&state.db, previous, rendered.clone()).is_err()
+            !codex_direct::publish_bound_catalog(&state.db, fingerprint(), rendered, None).unwrap()
         );
-        assert!(!codex_direct::publish_bound_catalog(&state.db, fingerprint(), rendered).unwrap());
         let menu: Value = crate::config::read_json_file(&path).unwrap();
         assert_eq!(menu["models"][1]["slug"], "gpt-test-new");
         assert_eq!(menu["models"][1]["context_window"], 99000);
@@ -7238,6 +7245,101 @@ async fn aihub_codex_launch_refresh_only_updates_the_bound_catalog() {
         }
         fs::write(&config, saved).unwrap();
     }
+}
+
+#[tokio::test(flavor = "multi_thread")]
+#[serial]
+async fn aihub_codex_group_default_applies_on_reenable_but_not_resume_or_key_save() {
+    let _home = Home::new();
+    set_preservation(true);
+    let login = chatgpt_login("original");
+    seed_codex(CODEX_USER_LIVE, Some(&login));
+    let mut card = native_image_card(4);
+    card.settings_config["aihubLaunchDefault"] = json!(true);
+    card.settings_config["modelCatalog"]["models"] =
+        json!([{"model":"gpt-5.5"},{"model":"gpt-new"}]);
+    let initial = card.settings_config["config"].as_str().unwrap();
+    card.settings_config["config"] = json!(format!("model_reasoning_effort = 'high'\n{initial}"));
+    let state = state_with(AppType::Codex, std::slice::from_ref(&card), &card.id).await;
+    let choice = || {
+        let config = codex_text().parse::<toml::Value>().unwrap();
+        format!(
+            "{}:{}",
+            config["model"].as_str().unwrap(),
+            config["model_reasoning_effort"].as_str().unwrap()
+        )
+    };
+    for direct in [false, true] {
+        if direct {
+            set_codex_connection(&state, 17, Some(&card.id), true, Ok(()))
+                .await
+                .unwrap();
+        }
+        start_codex_card(&state, 17, &card.id).await.unwrap();
+        assert_eq!(choice(), "gpt-5.5:high");
+        let picked = codex_text()
+            .replace("gpt-5.5", "gpt-new")
+            .replace("high", "low");
+        fs::write(codex_config_path(), &picked).unwrap();
+        if !direct {
+            state.proxy_service.stop().await.unwrap();
+            resume_codex_route(&state, 17, |_| Ok(())).await.unwrap();
+            assert_eq!(choice(), "gpt-new:low");
+            detach_all(&state).await;
+            resume_codex_route(&state, 17, |_| Ok(())).await.unwrap();
+            assert_eq!(choice(), "gpt-new:low");
+        }
+        card.settings_config["auth"]["OPENAI_API_KEY"] =
+            json!(if direct { "test-direct" } else { "test-proxy" });
+        ProviderService::update(&state, AppType::Codex, None, card.clone()).unwrap();
+        assert_eq!(choice(), "gpt-new:low");
+        start_codex_card(&state, 17, &card.id).await.unwrap();
+        assert_eq!(choice(), "gpt-5.5:high");
+        assert_eq!(codex_login_file().as_ref(), Some(&login));
+    }
+}
+
+#[tokio::test(flavor = "multi_thread")]
+#[serial]
+async fn aihub_codex_launch_commits_fallback_with_catalog_or_neither() {
+    use crate::live::engine::digest;
+    use crate::live::patch::{Guarded, WholeFile};
+
+    let _home = Home::new();
+    set_preservation(true);
+    let login = chatgpt_login("original");
+    seed_codex(CODEX_USER_LIVE, Some(&login));
+    let card = native_image_card(4);
+    let state = state_with(AppType::Codex, &[card.clone()], &card.id).await;
+    start_codex_card(&state, 17, &card.id).await.unwrap();
+    let path = crate::codex_config::get_codex_model_catalog_path();
+    let original = fs::read(&path).unwrap();
+    let saved = codex_text();
+    let updated = saved.replace("gpt-5.5", "gpt-new");
+    assert_ne!(saved, updated);
+    let fallback = Guarded {
+        expected_pre: digest(Some(saved.as_bytes())),
+        then: WholeFile::Write(updated.as_bytes().to_vec()),
+    };
+    let new_menu = br#"{"models":[{"slug":"gpt-new"}]}"#;
+    let publish = || {
+        codex_direct::publish_bound_catalog(
+            &state.db,
+            digest(Some(&original)),
+            new_menu.to_vec(),
+            Some(&fallback),
+        )
+    };
+    let edited = format!("# manual edit\n{saved}");
+    fs::write(codex_config_path(), &edited).unwrap();
+    assert!(publish().is_err());
+    assert_eq!(fs::read(&path).unwrap(), original);
+    assert_eq!(codex_text(), edited);
+    fs::write(codex_config_path(), &saved).unwrap();
+    assert!(publish().unwrap());
+    assert_eq!(fs::read(path).unwrap(), new_menu);
+    assert_eq!(codex_text(), updated);
+    assert_eq!(codex_login_file().as_ref(), Some(&login));
 }
 
 #[tokio::test(flavor = "multi_thread")]

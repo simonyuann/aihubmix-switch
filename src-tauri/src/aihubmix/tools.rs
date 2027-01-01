@@ -801,6 +801,9 @@ pub(super) async fn dispatch(
             (provider, models)
         };
         p.name = format!("AIHubMix · {}", string(group, "name"));
+        if openai_codex {
+            super::codex_menu::apply_group_default(&mut p, &listing);
+        }
         if app == AppType::Codex
             && existing
                 .as_ref()

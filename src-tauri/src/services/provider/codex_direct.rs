@@ -589,6 +589,7 @@ fn row_auth(provider: &Provider) -> Value {
 pub(crate) struct Planned {
     config: CodexConfigPatch,
     native_image: bool,
+    pub(crate) same_group_default: bool,
     /// 第三方路由表的凭据来源：写入时按盘上有没有登录定 `requires_openai_auth`。
     stamp: Option<RouteAuth>,
     catalog: Option<Vec<u8>>,
@@ -868,6 +869,14 @@ pub(crate) fn plan(
     Ok(Planned {
         config,
         native_image,
+        same_group_default: provider.is_some_and(|card| {
+            card.settings_config["aihubLaunchDefault"] == true
+                && owner
+                    .provider()
+                    .is_some_and(|current| current.id == card.id)
+                && crate::product_policy::own_provider(&AppType::Codex, card)
+                && !matches!(target, Target::Proxy { stack, .. } if !stack.is_empty())
+        }),
         stamp,
         openai_route,
         catalog,
@@ -1062,7 +1071,7 @@ fn official_subagent_choices(
 }
 
 /// 目录条目支持的推理强度（`supported_reasoning_levels[].effort`）。
-fn catalog_entry_efforts(entry: &Value) -> impl Iterator<Item = &str> {
+pub(crate) fn catalog_entry_efforts(entry: &Value) -> impl Iterator<Item = &str> {
     entry
         .get("supported_reasoning_levels")
         .and_then(Value::as_array)
@@ -1283,6 +1292,21 @@ fn guarded(pre: Option<&[u8]>, then: WholeFile) -> Guarded {
     }
 }
 
+fn keep_group_selection(config: &mut CodexConfigPatch, text: &str) {
+    let Ok(doc) = text.parse::<toml_edit::DocumentMut>() else {
+        return;
+    };
+    if doc.get("model").and_then(Item::as_str).is_none() || !live_catalog_is_ours(text) {
+        return;
+    }
+    for key in ["model", "model_reasoning_effort"] {
+        config.top.retain(|(name, _)| name != key);
+        if let Some(value) = doc.get(key).and_then(Item::as_value) {
+            config.top.push((key.into(), value.clone()));
+        }
+    }
+}
+
 /// 执行一次 Codex 写入：拿写锁，决定 `auth.json` 的去向，和 `config.toml`、模型目录、
 /// 托管账号标记、登录暂存一起提交，最后落定 `pending`（指针、模式状态）。
 pub(crate) fn run(
@@ -1397,6 +1421,10 @@ pub(crate) fn run_with_edits(
         }
     };
     let mut config = planned.config;
+    if planned.same_group_default && matches!(op, op::ATTACH | op::DETACH | op::CATALOG | op::APPLY)
+    {
+        keep_group_selection(&mut config, &config_text);
+    }
     if let Some(base_url) = planned.openai_route.filter(|_| login) {
         config.route = RouteWrite::OfficialProxy {
             base_url,
@@ -1564,20 +1592,19 @@ pub(crate) fn refresh_catalog(db: &Database, provider: &Provider) -> Result<bool
     let Some(catalog) = render_provider_catalog(provider)? else {
         return Ok(false);
     };
-    publish_catalog(db, &WholeFile::Write(catalog))
+    publish_catalog(db, &WholeFile::Write(sorted_json_bytes(&catalog)?), None)
 }
 
-pub(crate) fn render_provider_catalog(provider: &Provider) -> Result<Option<Vec<u8>>, AppError> {
+pub(crate) fn render_provider_catalog(provider: &Provider) -> Result<Option<Value>, AppError> {
     let projection = project(provider)?;
-    provider_catalog(provider, &projection.catalog_input_text())?
-        .map(|catalog| sorted_json_bytes(&catalog))
-        .transpose()
+    provider_catalog(provider, &projection.catalog_input_text())
 }
 
 pub(crate) fn publish_bound_catalog(
     db: &Database,
     expected_pre: Option<String>,
     catalog: Vec<u8>,
+    config: Option<&Guarded>,
 ) -> Result<bool, AppError> {
     publish_catalog(
         db,
@@ -1585,15 +1612,26 @@ pub(crate) fn publish_bound_catalog(
             expected_pre,
             then: WholeFile::Write(catalog),
         },
+        config,
     )
 }
 
-fn publish_catalog(db: &Database, patch: &dyn LivePatch) -> Result<bool, AppError> {
+fn publish_catalog(
+    db: &Database,
+    patch: &dyn LivePatch,
+    config: Option<&Guarded>,
+) -> Result<bool, AppError> {
     let write = AppWrite::begin(db, app())?;
-    let changes = [FileChange {
+    let mut changes = vec![FileChange {
         file: LiveFile::shared(get_codex_model_catalog_path()),
         patch,
     }];
+    if let Some(config) = config {
+        changes.push(FileChange {
+            file: LiveFile::private(get_codex_config_path()),
+            patch: config,
+        });
+    }
     let report = write.run(op::APPLY, &changes, PendingTarget::default());
     super::codex_client_catalog::observe(&write.store);
     report.map(|report| !report.changed.is_empty())
